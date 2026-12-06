@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest';
 import type { CanonicalTrack } from '../types/index.js';
 import {
   detectVersion,
+  diagnoseTrackSearch,
   extractBaseStem,
   mergeAndDedupeTracks,
+  rankNamedEntities,
   rankPersonalizedTracks,
+  rankTracksForQuery,
   scoreTrack,
 } from './search.js';
 
@@ -183,6 +186,111 @@ describe('ranking: fuzzy typo tolerance', () => {
     expect(scoreTrack('mamasota', ranked[0]!).score).toBeGreaterThan(
       scoreTrack('mamasota', ranked[1]!).score
     );
+  });
+});
+
+describe('ranking: explainable features', () => {
+  it('marks a supported correction as a corrected title', () => {
+    const ranked = rankTracksForQuery([track('1', 'Mamazota', 'Arlene MC')], 'mamasota', {
+      correctedQuery: 'mamazota',
+      correctionConfidence: 0.9,
+    });
+    expect(ranked[0]?.features.correctedTitle).toBe(true);
+    expect(ranked[0]?.features.exactTitle).toBe(false);
+    expect(ranked[0]?.correction).toBe('mamazota');
+    expect(ranked[0]?.matchReasons.some((r) => r.startsWith('typo_corrected_title'))).toBe(true);
+  });
+
+  it('adds the artist-confirmation feature when the artist is in the corrected query', () => {
+    const ranked = rankTracksForQuery([track('1', 'Mamazota', 'Arlene MC')], 'mamazota arlen', {
+      correctedQuery: 'mamazota arlene',
+      correctionConfidence: 0.9,
+    });
+    expect(ranked[0]?.features.correctedTitle).toBe(true);
+    expect(ranked[0]?.features.correctedTitleArtistConfirmed).toBe(true);
+  });
+
+  it('does not confirm the artist when it is absent from the query', () => {
+    const ranked = rankTracksForQuery([track('1', 'Mamazota', 'Arlene MC')], 'mamasota', {
+      correctedQuery: 'mamazota',
+      correctionConfidence: 0.9,
+    });
+    expect(ranked[0]?.features.correctedTitleArtistConfirmed).toBe(false);
+  });
+
+  it('keeps an exact literal match ahead of a low-confidence correction', () => {
+    const exact = track('1', 'Mamasota', 'Pitbull');
+    const corrected = track('2', 'Mamazota', 'Arlene MC');
+    const ranked = rankTracksForQuery([corrected, exact], 'mamasota', {
+      correctedQuery: 'mamazota',
+      correctionConfidence: 0.01,
+    });
+    expect(ranked[0]?.track.id).toBe('1');
+  });
+});
+
+describe('ranking: diagnostics', () => {
+  it('explains every candidate with evidence and its final position', () => {
+    const rows = diagnoseTrackSearch(
+      [track('1', 'Hello', 'Lionel Richie'), track('2', 'Mamazota', 'Arlene MC')],
+      'mamasota',
+      { correctedQuery: 'mamazota' }
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.finalPosition).toBe(1);
+    expect(rows[0]?.trackId).toBe('2');
+    expect(rows[0]?.matchType).toBe('corrected_title');
+    expect(rows[0]?.normalizedTitle).toBe('mamazota');
+    expect(rows[0]?.normalizedArtist).toBe('arlene mc');
+    expect(rows[0]?.dedupeIdentity).toMatch(/^itunes:2$/);
+    expect(rows[0]?.relevanceScore).toBeGreaterThan(rows[1]?.relevanceScore ?? 0);
+    expect(rows[1]?.finalPosition).toBe(2);
+  });
+
+  it('reports isrc identity when it is the dedupe key', () => {
+    const rows = diagnoseTrackSearch(
+      [track('1', 'Blinding Lights', 'The Weeknd', { isrc: 'USUM71924612' })],
+      'USUM71924612'
+    );
+    expect(rows[0]?.dedupeIdentity).toBe('isrc:USUM71924612');
+    expect(rows[0]?.matchType).toBe('isrc_identity');
+  });
+});
+
+describe('ranking: shared entity pipeline', () => {
+  const artists = [
+    { id: 'a', name: 'Arlie Cole', popularity: 0.1 },
+    { id: 'b', name: 'Arlene MC', popularity: 0.9 },
+    { id: 'c', name: 'Arlene MC Tribute', popularity: 0.2 },
+  ];
+
+  it('ranks a typo artist query with the intended artist first', () => {
+    const ranked = rankNamedEntities(artists, 'arlen mc', {
+      namesOf: (artist) => [artist.name],
+      popularityOf: (artist) => artist.popularity,
+    });
+    expect(ranked[0]?.item.id).toBe('b');
+  });
+
+  it('uses a corrected query without replacing the literal one', () => {
+    const ranked = rankNamedEntities(artists, 'arln mc', {
+      namesOf: (artist) => [artist.name],
+      correctedQuery: 'arlene mc',
+    });
+    expect(ranked[0]?.item.id).toBe('b');
+    expect(ranked[0]?.matchType).toBe('corrected');
+  });
+
+  it('keeps popularity from rescuing an unrelated entity', () => {
+    const ranked = rankNamedEntities(
+      [
+        { id: 'hit', name: 'Completely Different', popularity: 1 },
+        { id: 'match', name: 'Thriller', popularity: 0 },
+      ],
+      'thriller',
+      { namesOf: (item) => [item.name], popularityOf: (item) => item.popularity }
+    );
+    expect(ranked[0]?.item.id).toBe('match');
   });
 });
 

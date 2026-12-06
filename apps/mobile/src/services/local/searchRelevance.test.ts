@@ -27,7 +27,10 @@ function rankLikeSearch(pool: CanonicalTrack[], query: string) {
   );
   return {
     correction,
-    ranked: rankTracksForQuery(pool, query, { correctedQuery: correction?.corrected }),
+    ranked: rankTracksForQuery(pool, query, {
+      correctedQuery: correction?.corrected,
+      correctionConfidence: correction?.confidence,
+    }),
   };
 }
 

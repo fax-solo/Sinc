@@ -2,28 +2,27 @@ package com.sinc.app.modules
 
 import java.io.File
 import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.max
 
 /**
- * Makes a finished download acceptable to Android's MediaStore before it is
- * published.
+ * The publication pipeline shared by both download paths.
  *
- * Why this exists: `MediaStore.Audio.Media` only accepts MIME types that
- * Android's `MimeTypeMap` knows. `audio/webm` is not registered, and a
- * `.webm` display name resolves to `video/webm`, which does not belong to the
- * audio collection. MediaProvider therefore throws
- * `IllegalArgumentException: Unsupported MIME type audio/webm` at insert time,
- * even though the bytes are perfectly valid audio. Relabelling the file as
- * MP3 would be a lie, so the container is converted first:
+ * A finished download is only useful if Android can index it. MediaProvider
+ * validates the MIME type against its own MimeTypeMap and against the media
+ * family of the display-name extension; a container it cannot describe is
+ * rejected at insert time regardless of how valid the audio is.
  *
- *  1. lossless remux of the audio stream into Ogg (`-c:a copy`), which covers
- *     WebM/Opus -> Ogg Opus and WebM/Vorbis -> Ogg Vorbis;
- *  2. only if that fails, a real AAC/MP4 transcode (`-c:a aac`).
- *
- * Every candidate is written to a temporary file and probed (readable audio
- * stream, real duration close to the source) before it replaces the original.
- * A failed conversion never deletes the original file.
+ * This engine therefore:
+ *  1. identifies the real format from bytes and the audio probe;
+ *  2. asks the platform (injectable [MimeLookup]) whether it can be published;
+ *  3. if not, converts to the best supported container (lossless Ogg remux
+ *     when the codec allows it, validated AAC/MP4 otherwise);
+ *  4. publishes, and if MediaStore still rejects the container, converts once
+ *     more to a different supported container and publishes once more;
+ *  5. never deletes the private audio unless a validated replacement exists,
+ *     and never reports success without a real MediaStore URI.
  */
 object SincAudioPublication {
   const val REMUX_TIMEOUT_MS = 120_000L
@@ -33,8 +32,10 @@ object SincAudioPublication {
   const val DURATION_TOLERANCE_MS = 2_000L
   const val DURATION_TOLERANCE_RATIO = 0.02
 
-  /** AAC bitrate for the lossy fallback (Opus/Vorbis sources are already lossy). */
   const val TRANSCODE_BITRATE = "192k"
+
+  /** One initial publication plus one converted fallback. */
+  const val MAX_PUBLISH_ATTEMPTS = 2
 
   data class FfmpegOutcome(val code: Int, val stderr: String = "")
 
@@ -42,146 +43,292 @@ object SincAudioPublication {
     val readable: Boolean,
     val hasAudioStream: Boolean,
     val durationMs: Long,
+    val codec: String? = null,
   )
 
-  data class Target(val extension: String, val mimeType: String, val lossless: Boolean)
+  data class Conversion(
+    val file: File,
+    val format: AudioFormat,
+    val lossless: Boolean,
+    /** True when [file] is a converted replacement of the downloaded file. */
+    val converted: Boolean = false,
+  )
+
+  /** One call into MediaStore. */
+  data class PublishAttempt(
+    val success: Boolean,
+    val displayName: String? = null,
+    val uri: String? = null,
+    val mimeType: String? = null,
+    val error: String? = null,
+    val cancelled: Boolean = false,
+  )
 
   data class Outcome(
+    val published: Boolean,
     val file: File,
-    val extension: String,
-    val mimeType: String,
+    val format: AudioFormat,
+    val displayName: String? = null,
+    val publishedUri: String? = null,
+    val error: String? = null,
+    val cancelled: Boolean = false,
+    val attempts: Int = 0,
     val converted: Boolean = false,
     val lossless: Boolean = false,
-    /**
-     * Conversion was required but every strategy failed. [file] is still the
-     * untouched original; callers must report this instead of publishing.
-     */
-    val error: String? = null,
   )
 
-  /**
-   * MediaStore's audio collection cannot describe WebM reliably on Android.
-   * Kept as a pure rule so the strategy is testable without a device.
-   */
-  fun requiresConversion(extension: String): Boolean =
-    SincAudioContainer.normalizeExtension(extension) == "webm"
-
-  /** MIME types the Android audio stack (MediaStore + ExoPlayer) understands. */
-  fun isAndroidAudioMime(mime: String): Boolean =
-    mime in
-      setOf(
-        "audio/mpeg",
-        "audio/mp4",
-        "audio/ogg",
-        "audio/flac",
-        "audio/wav",
-        "audio/aac",
-      )
-
-  /** Strategy order: always prefer the lossless Ogg remux. */
-  fun conversionTargets(): List<Target> =
-    listOf(
-      Target("ogg", "audio/ogg", lossless = true),
-      Target("m4a", "audio/mp4", lossless = false),
-    )
+  /** Targets are ordered by preference and filtered by actual platform support. */
+  fun conversionTargets(
+    source: AudioContainer,
+    platform: MimeLookup,
+    tried: Set<AudioContainer>,
+  ): List<AudioContainer> {
+    val preferred =
+      if (source == AudioContainer.WEBM) {
+        listOf(AudioContainer.OGG, AudioContainer.M4A, AudioContainer.MP3)
+      } else {
+        listOf(AudioContainer.M4A, AudioContainer.MP3, AudioContainer.OGG)
+      }
+    return preferred.filter { container ->
+      container != source &&
+        container !in tried &&
+        SincAudioContainer.isPlatformPublishable(AudioFormat(container), platform)
+    }
+  }
 
   /**
-   * Executes the publication strategy with injected IO so container handling
-   * can be tested on the JVM without MediaStore, FFmpeg or a device.
+   * True when a publication error describes a container/MIME rejection rather
+   * than a real IO failure. MediaProvider's message is the only reliable
+   * signal the bridge exposes.
    */
+  fun isContainerRejection(error: String?): Boolean {
+    val message = error?.lowercase() ?: return false
+    return message.contains("unsupported mime") ||
+      message.contains("mime type") ||
+      message.contains("rejected this audio container")
+  }
+
   class Processor(
     private val runFfmpeg: (args: List<String>, timeoutMs: Long) -> FfmpegOutcome,
     private val probe: (File) -> ProbeOutcome,
+    private val platform: MimeLookup,
   ) {
-    fun prepare(file: File): Outcome {
-      val extension =
-        SincAudioContainer.detectExtension(file)
-          ?: SincAudioContainer.normalizeExtension(file.extension)
-      val mime = SincAudioContainer.mimeForExtension(extension)
-      if (!requiresConversion(extension)) {
-        return Outcome(file, extension, mime)
-      }
-      if (!file.isFile || file.length() == 0L) {
-        return Outcome(
-          file,
-          extension,
-          mime,
-          error = "The downloaded WebM file is missing or empty",
-        )
-      }
-      val source = probe(file)
-      if (!source.readable || !source.hasAudioStream) {
-        return Outcome(
-          file,
-          extension,
-          mime,
-          error = "The downloaded WebM file is not readable audio",
-        )
-      }
+    private val sequence = AtomicLong(0)
 
-      // A killed process may have left an unvalidated partial conversion.
-      cleanupPartials(file)
+    /** Format from bytes only; the codec is added when a probe runs. */
+    fun identify(file: File): AudioFormat = SincAudioContainer.detectFormat(file)
 
-      val base = file.nameWithoutExtension
-      for (target in conversionTargets()) {
-        val temp = File(file.parentFile, "$base.partial.${target.extension}")
+    /**
+     * Produces the best publishable version of [source] without touching
+     * MediaStore. Returns null when nothing supported can be produced; the
+     * original file is then still intact.
+     */
+    fun prepare(source: File, jobId: String, generation: Long): Conversion? {
+      var current = source
+      var format = identify(source)
+      var lossless = false
+      var converted = false
+      val tried = mutableSetOf<AudioContainer>()
+      while (!SincAudioContainer.isPlatformPublishable(format, platform)) {
+        val target = conversionTargets(format.container, platform, tried).firstOrNull()
+          ?: return null
+        val conversion = convert(current, format, target, jobId, generation)
+        if (conversion == null) {
+          tried += target
+          continue
+        }
+        current = conversion.file
+        format = conversion.format
+        lossless = lossless || conversion.lossless
+        converted = true
+      }
+      return Conversion(current, format, lossless, converted)
+    }
+
+    /**
+     * Runs the bounded publication sequence on an already prepared file.
+     *
+     * [publish] must perform the actual MediaStore transaction (generation
+     * checked by the caller) and report success only with a real URI.
+     */
+    fun publishPrepared(
+      prepared: Conversion,
+      jobId: String,
+      generation: Long,
+      isStopped: () -> Boolean,
+      displayNameFor: (AudioFormat) -> String,
+      publish: (file: File, displayName: String, format: AudioFormat) -> PublishAttempt,
+    ): Outcome {
+      var current = prepared.file
+      var format = prepared.format
+      var converted = prepared.converted
+      var lossless = prepared.lossless
+      var attempts = 0
+      val tried = mutableSetOf<AudioContainer>()
+      var lastError: String? = null
+
+      while (true) {
+        if (isStopped()) {
+          return Outcome(
+            published = false,
+            file = current,
+            format = format,
+            cancelled = true,
+            attempts = attempts,
+            converted = converted,
+            lossless = lossless,
+          )
+        }
+        tried += format.container
+        attempts += 1
+        val displayName = displayNameFor(format)
+        val attempt = publish(current, displayName, format)
+        if (attempt.cancelled) {
+          return Outcome(
+            published = false,
+            file = current,
+            format = format,
+            cancelled = true,
+            attempts = attempts,
+            converted = converted,
+            lossless = lossless,
+          )
+        }
+        if (attempt.success) {
+          return Outcome(
+            published = true,
+            file = current,
+            format = format,
+            displayName = attempt.displayName ?: displayName,
+            publishedUri = attempt.uri,
+            attempts = attempts,
+            converted = converted,
+            lossless = lossless,
+          )
+        }
+
+        lastError = attempt.error ?: "Publication failed"
+        if (!isContainerRejection(attempt.error) || attempts >= MAX_PUBLISH_ATTEMPTS) {
+          return fail(current, format, lastError, attempts, converted, lossless)
+        }
+        // MediaStore rejected the container: try a genuinely different one.
+        val target = conversionTargets(format.container, platform, tried).firstOrNull()
+          ?: return fail(current, format, lastError, attempts, converted, lossless)
+        val conversion = convert(current, format, target, jobId, generation)
+          ?: return fail(
+            current,
+            format,
+            "$lastError (fallback conversion to ${target.name.lowercase()} failed)",
+            attempts,
+            converted,
+            lossless,
+          )
+        current = conversion.file
+        format = conversion.format
+        converted = true
+        lossless = lossless || conversion.lossless
+      }
+    }
+
+    private fun fail(
+      file: File,
+      format: AudioFormat,
+      error: String,
+      attempts: Int,
+      converted: Boolean,
+      lossless: Boolean,
+    ): Outcome =
+      Outcome(
+        published = false,
+        file = file,
+        format = format,
+        error = error,
+        attempts = attempts,
+        converted = converted,
+        lossless = lossless,
+      )
+
+    /**
+     * Converts [source] into [target], writing to a unique temporary file and
+     * only replacing anything after the output validates. The source is
+     * deleted only after a validated replacement exists.
+     */
+    fun convert(
+      source: File,
+      sourceFormat: AudioFormat,
+      target: AudioContainer,
+      jobId: String,
+      generation: Long,
+    ): Conversion? {
+      val extension = target.extension ?: return null
+      val dir = source.parentFile ?: return null
+      val base = source.nameWithoutExtension
+      cleanupStalePartials(dir, base)
+
+      val sourceProbe = probe(source)
+      if (!sourceProbe.readable || !sourceProbe.hasAudioStream) return null
+      val sourceDuration = sourceProbe.durationMs
+      val format = sourceFormat.withCodec(sourceProbe.codec)
+
+      val suffix = "${sanitize(jobId)}-${generation}-${sequence.incrementAndGet()}"
+      val temp = File(dir, "$base.tmp-$suffix.$extension")
+      temp.delete()
+
+      val args = mutableListOf("-nostdin", "-y", "-i", source.absolutePath, "-map", "0:a:0")
+      when (target) {
+        AudioContainer.OGG -> args += listOf("-c:a", "copy")
+        AudioContainer.M4A -> args += listOf("-c:a", "aac", "-b:a", TRANSCODE_BITRATE)
+        AudioContainer.MP3 -> args += listOf("-c:a", "libmp3lame", "-b:a", TRANSCODE_BITRATE)
+        else -> return null
+      }
+      args += listOf("-map_metadata", "0", temp.absolutePath)
+
+      val result = runFfmpeg(
+        args,
+        if (target == AudioContainer.OGG) REMUX_TIMEOUT_MS else TRANSCODE_TIMEOUT_MS,
+      )
+      if (result.code != 0 || !isValidConversion(temp, sourceDuration)) {
         temp.delete()
-        val args =
-          mutableListOf("-nostdin", "-y", "-i", file.absolutePath, "-map", "0:a:0")
-        if (target.lossless) {
-          args += listOf("-c:a", "copy")
-        } else {
-          args += listOf("-c:a", "aac", "-b:a", TRANSCODE_BITRATE)
-        }
-        args += listOf("-map_metadata", "0", temp.absolutePath)
-
-        val result = runFfmpeg(args, if (target.lossless) REMUX_TIMEOUT_MS else TRANSCODE_TIMEOUT_MS)
-        if (result.code != 0 || !isValidConversion(temp, source.durationMs)) {
-          temp.delete()
-          continue
-        }
-
-        // The replacement is confirmed valid; publish it atomically under its
-        // final container name and only then drop the original.
-        val final = File(file.parentFile, "$base.${target.extension}")
-        if (final.exists()) final.delete()
-        val moved =
-          temp.renameTo(final) ||
-            try {
-              temp.copyTo(final, overwrite = true)
-              temp.delete()
-              true
-            } catch (_: Exception) {
-              false
-            }
-        if (!moved || !final.isFile || final.length() == 0L) {
-          final.delete()
-          temp.delete()
-          continue
-        }
-        file.delete()
-        return Outcome(
-          final,
-          target.extension,
-          target.mimeType,
-          converted = true,
-          lossless = target.lossless,
-        )
+        return null
       }
 
-      return Outcome(
-        file,
-        extension,
-        mime,
-        error =
-          "WebM audio could not be converted to a format Android can publish; " +
-            "the original file was kept",
+      val final = reserveTarget(dir, base, extension)
+      if (final == null) {
+        temp.delete()
+        return null
+      }
+      // The target was reserved by us, so a rename over it can never clobber
+      // an unrelated audio file.
+      val placed =
+        temp.renameTo(final) ||
+          try {
+            temp.copyTo(final, overwrite = true)
+            temp.delete()
+            true
+          } catch (_: Exception) {
+            false
+          }
+      if (!placed || !final.isFile || final.length() == 0L) {
+        if (final.isFile && final.length() == 0L) final.delete()
+        temp.delete()
+        return null
+      }
+      source.delete()
+      val convertedFormat =
+        SincAudioContainer.detectFormat(final).withCodec(
+          if (target == AudioContainer.OGG) format.codec else "aac",
+        )
+      return Conversion(
+        final,
+        convertedFormat,
+        lossless = target == AudioContainer.OGG,
+        converted = true,
       )
     }
 
     /**
      * A converted file is accepted only when it is readable audio with a real
-     * stream and a duration consistent with the source. A zero duration is
+     * stream and a duration consistent with the source. Zero duration is
      * treated as unverified, never as success.
      */
     private fun isValidConversion(candidate: File, sourceDurationMs: Long): Boolean {
@@ -196,22 +343,36 @@ object SincAudioPublication {
       return true
     }
 
-    private fun cleanupPartials(file: File) {
-      val base = file.nameWithoutExtension
-      file.parentFile
-        ?.listFiles()
-        ?.filter { it.name.startsWith("$base.partial.") }
+    /**
+     * Atomically reserves a free target name. Never returns an existing file,
+     * so an unrelated song sharing the base name cannot be overwritten.
+     */
+    private fun reserveTarget(dir: File, base: String, extension: String): File? {
+      for (counter in 0..999) {
+        val name = if (counter == 0) "$base.$extension" else "$base-$counter.$extension"
+        val candidate = File(dir, name)
+        try {
+          if (candidate.createNewFile()) return candidate
+        } catch (_: Exception) {
+          // Unwritable candidate: try the next suffix.
+        }
+      }
+      return null
+    }
+
+    private fun cleanupStalePartials(dir: File, base: String) {
+      dir.listFiles()
+        ?.filter { it.name.startsWith("$base.tmp-") }
         ?.forEach { it.delete() }
     }
+
+    private fun sanitize(value: String): String =
+      value.replace(Regex("[^A-Za-z0-9._-]"), "_").take(48)
   }
 
   private val gate = Semaphore(2)
 
-  /**
-   * Real wiring shared by the OkHttp downloader and the yt-dlp engine, so both
-   * paths use identical container and publication rules.
-   */
-  fun prepareForPublication(file: File): Outcome =
+  private val production: Processor by lazy {
     Processor(
       runFfmpeg = { args, timeoutMs ->
         val result = SincFfmpeg.run(args, timeoutMs, gate)
@@ -219,7 +380,56 @@ object SincAudioPublication {
       },
       probe = { candidate ->
         val result = SincAudioProbe.probeAudioWithRetry(candidate)
-        ProbeOutcome(result.readable, result.hasAudioStream, result.durationMs)
+        ProbeOutcome(result.readable, result.hasAudioStream, result.durationMs, result.codec)
       },
-    ).prepare(file)
+      platform = SincAudioContainer.androidMimeLookup(),
+    )
+  }
+
+  /** Real wiring used by both native download modules. */
+  fun prepareForPublication(source: File, jobId: String, generation: Long): Conversion? =
+    production.prepare(source, jobId, generation)
+
+  fun publishPreparedForJob(
+    prepared: Conversion,
+    jobId: String,
+    generation: Long,
+    isStopped: () -> Boolean,
+    displayNameFor: (AudioFormat) -> String,
+    publish: (file: File, displayName: String, format: AudioFormat) -> PublishAttempt,
+  ): Outcome =
+    production.publishPrepared(
+      prepared,
+      jobId,
+      generation,
+      isStopped,
+      displayNameFor,
+      publish,
+    )
+
+  /** Convenience for callers that need no intermediate validation. */
+  fun publishForJob(
+    source: File,
+    jobId: String,
+    generation: Long,
+    isStopped: () -> Boolean,
+    displayNameFor: (AudioFormat) -> String,
+    publish: (file: File, displayName: String, format: AudioFormat) -> PublishAttempt,
+  ): Outcome {
+    val prepared = prepareForPublication(source, jobId, generation)
+      ?: return Outcome(
+        published = false,
+        file = source,
+        format = SincAudioContainer.detectFormat(source),
+        error = "Could not produce a format this device can publish; the downloaded file was kept",
+      )
+    return publishPreparedForJob(
+      prepared,
+      jobId,
+      generation,
+      isStopped,
+      displayNameFor,
+      publish,
+    )
+  }
 }

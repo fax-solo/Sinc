@@ -27,6 +27,20 @@ export function pickTopResult<T extends RankedTrackLike>(rows: T[]): T | null {
   return confident && clearlyAhead ? first : null;
 }
 
+/**
+ * Splits ranked rows into an optional Top result and the remaining list.
+ * The top row is always removed from the rest, so the UI can never render
+ * the same track twice.
+ */
+export function splitTopResult<T extends RankedTrackLike>(
+  rows: T[],
+  enabled = true
+): { top: T | null; rest: T[] } {
+  const top = enabled ? pickTopResult(rows) : null;
+  if (!top) return { top: null, rest: rows };
+  return { top, rest: rows.filter((row) => row.track.id !== top.track.id) };
+}
+
 export interface LocalSearchResults {
   tracks: CanonicalTrack[];
   artists: CanonicalArtist[];

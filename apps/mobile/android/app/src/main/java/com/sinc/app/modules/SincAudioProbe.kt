@@ -42,7 +42,26 @@ object SincAudioProbe {
     val durationMs: Long,
     val rawDurationSec: Double?,
     val stderr: String = "",
+    /** Short codec name read from the stream, e.g. "opus", "vorbis", "aac", "mp3". */
+    val codec: String? = null,
   )
+
+  /** Maps a platform/ffmpeg codec label to a short, stable name. */
+  internal fun normalizeCodec(value: String?): String? {
+    val raw = value?.trim()?.lowercase()?.substringAfterLast(' ') ?: return null
+    if (raw.isEmpty()) return null
+    val bare = raw.substringAfter("audio/", raw)
+    return when {
+      bare.contains("opus") -> "opus"
+      bare.contains("vorbis") -> "vorbis"
+      bare.contains("mp4a") || bare.contains("aac") || bare == "latm" -> "aac"
+      bare.contains("mpeg") || bare == "mp3" -> "mp3"
+      bare.contains("flac") -> "flac"
+      bare.contains("pcm") || bare.contains("raw") -> "pcm"
+      bare.contains("alac") -> "alac"
+      else -> bare.take(24)
+    }
+  }
 
   /** Reads comprehensive probe information from the finished audio file. */
   fun probeAudio(file: File): AudioProbeResult {
@@ -63,6 +82,7 @@ object SincAudioProbe {
     var nativeHasAudio = false
     var nativeReadable = false
 
+    var nativeCodec: String? = null
     val retriever = MediaMetadataRetriever()
     try {
       retriever.setDataSource(file.absolutePath)
@@ -74,6 +94,7 @@ object SincAudioProbe {
       }
       val hasAudioStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)
       val mimeType = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
+      nativeCodec = normalizeCodec(mimeType)
       if (hasAudioStr?.equals("yes", ignoreCase = true) == true ||
         mimeType?.startsWith("audio/", ignoreCase = true) == true ||
         (isAudioContainer && detectedExt != "m4a") ||
@@ -102,6 +123,7 @@ object SincAudioProbe {
           val mime = format.getString(MediaFormat.KEY_MIME)
           if (mime?.startsWith("audio/", ignoreCase = true) == true) {
             foundAudio = true
+            if (nativeCodec == null) nativeCodec = normalizeCodec(mime)
             if (format.containsKey(MediaFormat.KEY_DURATION)) {
               val trackDur = format.getLong(MediaFormat.KEY_DURATION)
               if (trackDur > maxTrackDurationUs) {
@@ -133,6 +155,7 @@ object SincAudioProbe {
         durationMs = nativeDurationMs,
         rawDurationSec = nativeDurationMs / 1000.0,
         stderr = "",
+        codec = nativeCodec,
       )
     }
 
@@ -142,6 +165,7 @@ object SincAudioProbe {
     var ffmpegDurationMs = 0L
     var ffmpegHasAudio = false
     var ffmpegStderr = ""
+    var ffmpegCodec: String? = null
 
     if (ffmpeg != null && ffmpeg.isFile && libs != null && libs.isDirectory) {
       try {
@@ -149,6 +173,7 @@ object SincAudioProbe {
         ffmpegStderr = result.stderr
         ffmpegHasAudio = Regex("Stream\\s+#\\d+.*?:\\s*Audio", RegexOption.IGNORE_CASE).containsMatchIn(ffmpegStderr) ||
           ffmpegStderr.contains("Audio:", ignoreCase = true)
+        ffmpegCodec = Regex("Audio:\\s*([A-Za-z0-9_-]+)").find(ffmpegStderr)?.groupValues?.get(1)
         val hms = Regex("Duration:\\s*(\\d+):(\\d+):([0-9.]+)").find(ffmpegStderr)
         if (hms != null) {
           val h = hms.groupValues[1].toLongOrNull() ?: 0L
@@ -181,6 +206,7 @@ object SincAudioProbe {
       durationMs = bestDuration,
       rawDurationSec = if (bestDuration > 0L) bestDuration / 1000.0 else null,
       stderr = ffmpegStderr,
+      codec = nativeCodec ?: normalizeCodec(ffmpegCodec),
     )
   }
 

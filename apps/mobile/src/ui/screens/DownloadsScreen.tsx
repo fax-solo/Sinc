@@ -146,11 +146,15 @@ export function DownloadsScreen() {
               ? 'Processing audio…'
               : record.phase === 'tagging'
                 ? 'Writing tags…'
-                : record.phase === 'validating'
-                  ? 'Verifying audio…'
-                  : indeterminate
-                    ? `Downloading…${speed ? ` · ${speed}` : ''}`
-                    : `${Math.round(percent)}%${speed ? ` · ${speed}` : ''}`;
+                : record.phase === 'converting'
+                  ? 'Converting audio…'
+                  : record.phase === 'validating'
+                    ? 'Verifying audio…'
+                    : record.phase === 'publishing'
+                      ? 'Saving to Music…'
+                      : indeterminate
+                        ? `Downloading…${speed ? ` · ${speed}` : ''}`
+                        : `${Math.round(percent)}%${speed ? ` · ${speed}` : ''}`;
     return (
       <View
         key={record.jobId}

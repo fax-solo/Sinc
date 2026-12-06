@@ -114,6 +114,19 @@ class RecoveryJournalTest {
   }
 
   @Test
+  fun pendingEntriesRoundTripAndLegacyEntriesMeanPublished() {
+    assertTrue(journal.write(entry().copy(published = false)))
+    assertEquals(false, journal.read("dl-test")?.published)
+
+    // Journals written before the field existed only ever recorded a
+    // successful publication, so their implicit value must stay true.
+    journal.fileFor("dl-legacy").writeText(
+      "{\"jobId\":\"dl-legacy\",\"generation\":1,\"localUri\":\"/tmp/a.mp3\"}"
+    )
+    assertEquals(true, journal.read("dl-legacy")?.published)
+  }
+
+  @Test
   fun missingArtifactsDoNotPretendToRecover() {
     val entry = entry(localUri = "/tmp/already-deleted.mp3")
     assertEquals(null, entry.artifactUri(publishedExists = false))

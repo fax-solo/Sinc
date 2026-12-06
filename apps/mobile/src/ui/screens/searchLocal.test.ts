@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CanonicalAlbum, CanonicalArtist, CanonicalTrack } from '@sinc/shared';
 import type { LocalPlaylist } from '../../services/library/libraryStore';
-import { pickTopResult, searchLocalLibrary } from './searchLocal';
+import { pickTopResult, searchLocalLibrary, splitTopResult } from './searchLocal';
 
 function track(id: string, title: string, artist: string): CanonicalTrack {
   return {
@@ -136,5 +136,19 @@ describe('pickTopResult', () => {
 
   it('does not require a second row', () => {
     expect(pickTopResult([row('a', 130, 'high')])?.track.id).toBe('a');
+  });
+
+  it('never leaves the top result duplicated in the remaining list', () => {
+    const rows = [row('a', 160, 'high'), row('b', 90), row('c', 40)];
+    const { top, rest } = splitTopResult(rows);
+    expect(top?.track.id).toBe('a');
+    expect(rest.map((entry) => entry.track.id)).toEqual(['b', 'c']);
+  });
+
+  it('returns the whole list when no top result is confident enough', () => {
+    const rows = [row('a', 30, 'low'), row('b', 20)];
+    const { top, rest } = splitTopResult(rows);
+    expect(top).toBeNull();
+    expect(rest).toEqual(rows);
   });
 });

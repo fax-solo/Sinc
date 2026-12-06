@@ -22,33 +22,34 @@ object SincMediaTagger {
 
   private val gate = Semaphore(2)
 
-  /** Returns the MIME type of the (possibly tagged) file. */
+  /** Returns the MIME type of the (possibly tagged) file, or null if unknown. */
   fun tagInPlace(
     file: File,
     title: String?,
     artist: String?,
     album: String?,
     artworkUrl: String?,
-  ): String {
+  ): String? {
     if (!file.isFile || file.length() == 0L) {
-      return SincAudioContainer.mimeForExtension(file.extension)
+      return SincAudioContainer.detectFormat(file).mimeType
     }
-    val extension = SincAudioContainer.normalizeExtension(file.extension)
+    val container = SincAudioContainer.detectFormat(file).container
     val hasMetadata = !title.isNullOrBlank() || !artist.isNullOrBlank() || !album.isNullOrBlank()
     if (!hasMetadata && artworkUrl.isNullOrBlank()) {
-      return SincAudioContainer.mimeForExtension(extension)
+      return SincAudioContainer.detectFormat(file).mimeType
     }
     val cover = downloadCover(artworkUrl, file.parentFile)
-    if (cover == null && !hasMetadata) return SincAudioContainer.mimeForExtension(extension)
+    if (cover == null && !hasMetadata) return SincAudioContainer.detectFormat(file).mimeType
     try {
-      val ok = when (extension) {
-        "mp3" -> remux(file, cover, title, artist, album, id3 = true)
-        "m4a", "flac" -> remux(file, cover, title, artist, album, id3 = false)
-        // Ogg/Opus/WebM do not support a portable attached-picture atom; write
-        // text metadata losslessly and leave the existing bytes intact.
-        "ogg", "opus", "webm", "wav" ->
+      val ok = when (container) {
+        AudioContainer.MP3 -> remux(file, cover, title, artist, album, id3 = true)
+        AudioContainer.M4A, AudioContainer.FLAC ->
+          remux(file, cover, title, artist, album, id3 = false)
+        // Ogg/Opus/WebM/WAV do not support a portable attached-picture atom;
+        // write text metadata losslessly and leave the existing bytes intact.
+        AudioContainer.OGG, AudioContainer.WEBM, AudioContainer.WAV ->
           remux(file, cover = null, title = title, artist = artist, album = album, id3 = false)
-        else -> false
+        AudioContainer.AAC, AudioContainer.UNKNOWN -> false
       }
       if (!ok) Log.w(LOG_TAG, "tagging skipped/failed for ${file.name}")
     } catch (e: Exception) {
@@ -56,7 +57,7 @@ object SincMediaTagger {
     } finally {
       cover?.delete()
     }
-    return SincAudioContainer.mimeForExtension(file.extension)
+    return SincAudioContainer.detectFormat(file).mimeType
   }
 
   /**
@@ -84,7 +85,7 @@ object SincMediaTagger {
     id3: Boolean,
     output: File? = null,
   ): Boolean {
-    val extension = SincAudioContainer.normalizeExtension(source.extension)
+    val extension = SincAudioContainer.detectFormat(source).extension ?: source.extension
     val target = output ?: File.createTempFile("sinc-tag-", ".$extension", source.parentFile)
     try {
       val args = mutableListOf<String>()

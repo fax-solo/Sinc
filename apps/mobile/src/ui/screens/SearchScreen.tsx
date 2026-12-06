@@ -31,7 +31,7 @@ import { openSongMenu } from '../songMenu/songMenuStore';
 import { parseSpotifyUrl, openSpotifyUrl } from '../../services/providers/spotifyUrl';
 import { TrackSelectionFooter } from '../selection/TrackSelectionFooter';
 import { useTrackSelection } from '../selection/useTrackSelection';
-import { pickTopResult, searchLocalLibrary } from './searchLocal';
+import { searchLocalLibrary, splitTopResult } from './searchLocal';
 import type { MainTabParamList, RootStackParamList } from '../../app/navigation/types';
 
 const FILTERS: Array<{ label: string; value: SearchType }> = [
@@ -195,22 +195,16 @@ export function SearchScreen() {
     () => new Set(local.tracks.map((track) => track.id)),
     [local.tracks]
   );
-  const remoteTrackRows = useMemo(() => {
-    if (type !== 'all' && type !== 'tracks') return [];
-    return (data?.tracks?.data ?? []).filter((row) => !localTrackIds.has(row.track.id));
+  const { top: topResult, rest: remoteTrackRows } = useMemo(() => {
+    const rows =
+      type === 'all' || type === 'tracks'
+        ? (data?.tracks?.data ?? []).filter((row) => !localTrackIds.has(row.track.id))
+        : [];
+    // Only the mixed "All" tab gets a Top result card, and only when one row
+    // is clearly the best. splitTopResult removes it from the list below.
+    return splitTopResult(rows, type === 'all');
   }, [data, localTrackIds, type]);
-  // Only the mixed "All" tab gets a Top result card, and only when one row is
-  // clearly the best. The card is removed from the normal song list below so
-  // the same track never appears twice.
-  const topResult = useMemo(
-    () => (type === 'all' ? pickTopResult(remoteTrackRows) : null),
-    [type, remoteTrackRows]
-  );
-  const remoteTracks = useMemo(
-    () =>
-      remoteTrackRows.filter((row) => row.track.id !== topResult?.track.id).map((row) => row.track),
-    [remoteTrackRows, topResult]
-  );
+  const remoteTracks = useMemo(() => remoteTrackRows.map((row) => row.track), [remoteTrackRows]);
   const localTracks = useMemo(
     () => (type === 'all' || type === 'tracks' ? local.tracks : []),
     [type, local.tracks]

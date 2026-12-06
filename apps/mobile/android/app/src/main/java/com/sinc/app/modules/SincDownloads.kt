@@ -52,6 +52,12 @@ internal data class RecoveryEntry(
   val publishedUri: String?,
   val mimeType: String?,
   val createdAt: Long,
+  /**
+   * False while the file has been prepared but not yet accepted by MediaStore.
+   * Legacy entries were only ever written after a successful publication, so
+   * a missing field means true.
+   */
+  val published: Boolean = true,
 ) {
   /**
    * The surviving artifact for recovery: the private file when it still
@@ -76,6 +82,7 @@ internal data class RecoveryEntry(
       put("publishedUri", publishedUri ?: "")
       put("mimeType", mimeType ?: "")
       put("createdAt", createdAt)
+      put("published", published)
     }
 
   companion object {
@@ -93,6 +100,7 @@ internal data class RecoveryEntry(
         publishedUri = json.optString("publishedUri").takeIf { it.isNotBlank() },
         mimeType = json.optString("mimeType").takeIf { it.isNotBlank() },
         createdAt = json.optLong("createdAt", 0L),
+        published = if (json.has("published")) json.optBoolean("published", true) else true,
       )
     }
   }
@@ -629,9 +637,100 @@ object SincDownloads {
       publishedUri = publication.uri?.toString(),
       mimeType = mimeType,
       createdAt = System.currentTimeMillis(),
+      published = true,
     )
     if (!journal(context).write(entry)) {
       Log.w(LOG_TAG, "could not write download journal for $jobId")
+    }
+  }
+
+  /**
+   * Records the prepared file BEFORE attempting publication. If MediaStore then
+   * rejects it (or the process dies), the audio is still recoverable: the next
+   * republish retries the copy instead of downloading the song again.
+   */
+  fun writePendingJournal(
+    context: Context,
+    jobId: String,
+    generation: Long,
+    source: File,
+    displayName: String,
+    mimeType: String,
+  ) {
+    if (jobId.isBlank()) return
+    val entry = RecoveryEntry(
+      jobId = jobId,
+      generation = generation,
+      localUri = source.absolutePath,
+      publishedName = displayName,
+      publishedUri = null,
+      mimeType = mimeType,
+      createdAt = System.currentTimeMillis(),
+      published = false,
+    )
+    if (!journal(context).write(entry)) {
+      Log.w(LOG_TAG, "could not write pending download journal for $jobId")
+    }
+  }
+
+  /**
+   * Retries publication of a prepared file after a failure, without any
+   * transfer. Returns the published row, or null when there is nothing
+   * recoverable.
+   */
+  fun republishJob(jobId: String): WritableMap? {
+    val ctx = react ?: return null
+    val store = journal(ctx)
+    val entry = store.read(jobId) ?: return null
+    if (entry.published) return null
+    // A previous attempt may have inserted the row and died before rewriting
+    // the journal. Never insert a duplicate: adopt the exact existing row.
+    val existing = findPublishedUri(ctx, entry.publishedName)
+    if (existing != null) {
+      store.ack(jobId, entry.generation)
+      return Arguments.createMap().apply {
+        putString("localUri", "file://${File(entry.localUri).absolutePath}")
+        putString("publishedName", entry.publishedName)
+        putString("publishedUri", existing.toString())
+        entry.mimeType?.let { putString("mimeType", it) }
+        putDouble("sizeBytes", File(entry.localUri).length().toDouble())
+        putString("verificationStatus", "unverified")
+        putString("verificationReason", "recovered existing publication")
+      }
+    }
+    val source = File(entry.localUri)
+    if (!source.isFile || source.length() == 0L) {
+      // Nothing left to publish and no public copy: the recoverable artifact
+      // is gone, so do not keep pretending it can be retried.
+      store.ack(jobId, entry.generation)
+      return null
+    }
+    val displayName = entry.publishedName?.takeIf { it.isNotBlank() } ?: source.name
+    val mime = entry.mimeType ?: SincAudioContainer.detectFormat(source).mimeType ?: return null
+    val publication = publishAudioFile(
+      ctx,
+      ctx.contentResolver,
+      jobId,
+      entry.generation,
+      source,
+      displayName,
+      null,
+      null,
+      null,
+      mime,
+    )
+    if (!publication.success) {
+      Log.w(LOG_TAG, "republish failed for $jobId: ${publication.error}")
+      return null
+    }
+    return Arguments.createMap().apply {
+      putString("localUri", "file://${source.absolutePath}")
+      putString("publishedName", publication.displayName)
+      publication.uri?.let { putString("publishedUri", it.toString()) }
+      putString("mimeType", mime)
+      putDouble("sizeBytes", source.length().toDouble())
+      putString("verificationStatus", "unverified")
+      putString("verificationReason", "republished from the downloaded file")
     }
   }
 
@@ -643,7 +742,18 @@ object SincDownloads {
    */
   fun recoverJob(jobId: String): WritableMap? {
     val ctx = react ?: return null
-    val entry = journal(ctx).read(jobId) ?: return null
+    val stored = journal(ctx).read(jobId) ?: return null
+    // A pending entry means publication was not confirmed when the journal was
+    // written. The process may still have died right after the MediaStore
+    // insert, so verify the actual public row instead of assuming either way:
+    // found -> a real completion, absent -> only republishJob can help.
+    val entry =
+      if (stored.published) {
+        stored
+      } else {
+        val existing = findPublishedUri(ctx, stored.publishedName) ?: return null
+        stored.copy(published = true, publishedUri = existing.toString())
+      }
     val source = File(entry.localUri)
     val sourceExists = source.isFile && source.length() > 0
     val publishedUri = entry.publishedUri
@@ -686,6 +796,46 @@ object SincDownloads {
     }
   }
 
+  /**
+   * Finds the exact MediaStore row for a published name in Music/Sinc.
+   * Used only to verify a publication whose journal was not rewritten;
+   * the caller must have a concrete name from a previous insert.
+   */
+  private fun findPublishedUri(context: Context, displayName: String?): Uri? {
+    if (displayName.isNullOrBlank()) return null
+    val collection: Uri =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+      } else {
+        MediaStore.Files.getContentUri("external")
+      }
+    val selection = StringBuilder("${MediaStore.MediaColumns.DISPLAY_NAME}=?")
+    val args = mutableListOf(displayName)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      selection.append(" AND ${MediaStore.MediaColumns.RELATIVE_PATH}=?")
+      args.add("${Environment.DIRECTORY_MUSIC}/Sinc")
+    }
+    return try {
+      context.contentResolver
+        .query(
+          collection,
+          arrayOf(MediaStore.MediaColumns._ID),
+          selection.toString(),
+          args.toTypedArray(),
+          "${MediaStore.MediaColumns.DATE_ADDED} DESC",
+        )
+        ?.use { cursor ->
+          if (cursor.moveToFirst()) {
+            android.content.ContentUris.withAppendedId(collection, cursor.getLong(0))
+          } else {
+            null
+          }
+        }
+    } catch (_: Exception) {
+      null
+    }
+  }
+
   /** Removes the public copy recorded for a cancelled/abandoned attempt. */
   private fun cleanupJournalPublication(jobId: String, generation: Long) {
     val ctx = react ?: return
@@ -694,7 +844,9 @@ object SincDownloads {
       val entry = store.read(jobId) ?: return
       // A newer retry may already have published under the same stable id.
       if (entry.generation != generation) return
-      if (entry.publishedUri != null || entry.publishedName != null) {
+      // Only a real publication may be removed. A pending entry's name was
+      // never inserted, and deleting by name could remove an unrelated song.
+      if (entry.published && (entry.publishedUri != null || entry.publishedName != null)) {
         removePublished(entry.publishedName, entry.publishedUri)
       }
       store.ack(jobId, generation)
@@ -727,12 +879,20 @@ object SincDownloads {
     mimeType: String? = null,
   ): PublishResult {
     val safeName = File(displayName).name.takeIf { it.isNotBlank() } ?: "song.mp3"
-    val mime = mimeType?.takeIf { it.isNotBlank() } ?: mimeForFileName(safeName)
     if (!source.isFile || source.length() == 0L) {
       val message = "source missing or empty: ${source.path}"
       Log.w(LOG_TAG, "publish refused: $message")
       return PublishResult(false, displayName = safeName, error = message)
     }
+    // The MIME comes from the actual bytes when the caller did not probe them.
+    // An unidentifiable file is refused instead of being labelled MP3.
+    val mime = mimeType?.takeIf { it.isNotBlank() }
+      ?: SincAudioContainer.detectFormat(source).mimeType
+      ?: return PublishResult(
+        false,
+        displayName = safeName,
+        error = "Unrecognized audio container; refusing to publish it as music",
+      )
     try {
       val collection: Uri =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -804,7 +964,10 @@ object SincDownloads {
       // MediaProvider rejects MIME types its MimeTypeMap cannot describe
       // ("Unsupported MIME type audio/webm"). The file stays in app storage;
       // the caller gets an actionable message instead of a bare exception.
-      Log.w(LOG_TAG, "publish rejected for '$safeName': ${e.message}")
+      Log.w(
+        LOG_TAG,
+        "publish rejected for '$safeName' ($mime) exception=${e.javaClass.simpleName}: ${e.message}",
+      )
       return PublishResult(
         false,
         displayName = safeName,
@@ -812,7 +975,7 @@ object SincDownloads {
           "The file was kept in app storage.",
       )
     } catch (e: Exception) {
-      Log.w(LOG_TAG, "publish failed for '$safeName': ${e.message}")
+      Log.w(LOG_TAG, "publish failed for '$safeName': ${e.javaClass.simpleName}: ${e.message}")
       return PublishResult(false, displayName = safeName, error = e.message)
     }
   }
@@ -887,9 +1050,6 @@ object SincDownloads {
     }
   }
 
-  private fun mimeForFileName(name: String): String =
-    SincAudioContainer.mimeForExtension(File(name).extension)
-
   /**
    * Deletes a previously published Music/Sinc (or legacy Downloads/Sinc)
    * MediaStore copy. When [publishedUri] is known it deletes exactly that row,
@@ -946,6 +1106,9 @@ object SincDownloads {
     }
   }
 
+  /** Last post-transfer stage reported for a job (diagnostics only). */
+  fun stageOf(jobId: String): String? = stages[jobId]
+
   fun isPaused(jobId: String): Boolean = paused.containsKey(jobId)
 
   fun isActive(jobId: String): Boolean = active.containsKey(jobId) || paused.containsKey(jobId)
@@ -999,7 +1162,7 @@ object SincDownloads {
    */
   fun postStage(jobId: String, stage: String) {
     if (!active.containsKey(jobId)) return
-    if (stage != "processing" && stage != "tagging" && stage != "validating") return
+    if (stage !in setOf("processing", "tagging", "converting", "validating", "publishing")) return
     stages[jobId] = stage
     emit(
       "SincDownloadStage",

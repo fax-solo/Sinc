@@ -32,8 +32,8 @@ import {
   isSuccessStatus,
   normalizeText,
   parseQuery,
+  rankNamedEntities,
   rankTracksForQuery,
-  scoreEntityName,
   scorePlaylist,
   trackPopularitySignals,
   type ScoredTrack,
@@ -335,7 +335,8 @@ function rankTracks(
   tracks: CanonicalTrack[],
   query: string,
   correctedQuery?: string,
-  popularityWeight?: number
+  popularityWeight?: number,
+  correctionConfidence?: number
 ): Array<{
   track: CanonicalTrack;
   score: number;
@@ -345,89 +346,22 @@ function rankTracks(
   // The shared pipeline owns dedupe, typo re-scoring and the bounded
   // popularity lift; provider order only breaks remaining ties.
   return diversifyByProvider(
-    rankTracksForQuery(tracks, query, { correctedQuery, popularityWeight })
+    rankTracksForQuery(tracks, query, {
+      correctedQuery,
+      popularityWeight,
+      correctionConfidence,
+    })
   );
 }
 
-function nameScore(name: string, query: string): number {
-  return scoreEntityName(query, name);
-}
-
-/**
- * Entity ranking reuses the track tiers (exact > prefix > contains > tokens >
- * fuzzy) and, for artists, a bounded pool-relative popularity lift. Popularity
- * is only a tie-breaker among comparably relevant names.
- */
-function rankByName<T extends { name: string }>(
-  items: T[],
-  query: string,
-  opts?: {
-    correctedQuery?: string;
-    popularityOf?: (item: T) => number;
-    popularityWeight?: number;
-  }
-): T[] {
-  const weight = opts?.popularityWeight ?? 0.1;
-  return items
-    .map((item, index) => {
-      const literal = nameScore(item.name, query);
-      const corrected = opts?.correctedQuery ? nameScore(item.name, opts.correctedQuery) : 0;
-      const base = Math.max(literal, corrected);
-      const popularity = opts?.popularityOf?.(item) ?? 0.5;
-      return {
-        item,
-        index,
-        base,
-        score: base > 0 ? base * (1 + weight * popularity) : 0,
-      };
-    })
-    .sort((a, b) => b.score - a.score || b.base - a.base || a.index - b.index)
-    .map((entry) => entry.item);
-}
-
-function rankAlbums(
-  albums: CanonicalAlbum[],
-  query: string,
-  correctedQuery?: string
-): CanonicalAlbum[] {
-  return albums
-    .map((album, index) => {
-      const literal = Math.max(
-        nameScore(album.title, query),
-        scoreEntityName(query, album.artist?.name ?? '')
-      );
-      const corrected = correctedQuery
-        ? Math.max(
-            nameScore(album.title, correctedQuery),
-            scoreEntityName(correctedQuery, album.artist?.name ?? '')
-          )
-        : 0;
-      return { album, index, score: Math.max(literal, corrected) };
-    })
-    .sort((a, b) => b.score - a.score || a.index - b.index)
-    .map((entry) => entry.album);
-}
-
-function rankPlaylists(
-  playlists: CanonicalPlaylist[],
-  query: string,
-  correctedQuery?: string
-): CanonicalPlaylist[] {
+/** Keeps the first occurrence of each id, preserving provider order. */
+function uniqueById<T extends { id: string }>(items: T[]): T[] {
   const seen = new Set<string>();
-  const unique: CanonicalPlaylist[] = [];
-  for (const playlist of playlists) {
-    if (seen.has(playlist.id)) continue;
-    seen.add(playlist.id);
-    unique.push(playlist);
-  }
-  return unique
-    .map((playlist, index) => {
-      const literal = scorePlaylist(query, playlist);
-      const corrected = correctedQuery ? scorePlaylist(correctedQuery, playlist) : 0;
-      return { playlist, index, score: Math.max(literal, corrected) };
-    })
-    .sort((a, b) => b.score - a.score || a.index - b.index)
-    .map((entry) => entry.playlist);
+  return items.filter((item) => {
+    if (seen.has(item.id)) return false;
+    seen.add(item.id);
+    return true;
+  });
 }
 
 function metaFor(page: number, limit: number, count: number, hasMore: boolean): SearchPageMeta {
@@ -807,28 +741,43 @@ export async function searchCatalog(
   ];
 
   const rankedTracks = needTracks
-    ? rankTracks(trackPool, trimmed, trackCorrection?.corrected, options?.popularityWeight).slice(
-        0,
-        limit
-      )
+    ? rankTracks(
+        trackPool,
+        trimmed,
+        trackCorrection?.corrected,
+        options?.popularityWeight,
+        trackCorrection?.confidence
+      ).slice(0, limit)
     : [];
 
+  const dedupedArtistsForRank = deduplicateArtists(artistPool);
   const rankedArtists = needArtists
-    ? rankByName(deduplicateArtists(artistPool), trimmed, {
+    ? rankNamedEntities(dedupedArtistsForRank, trimmed, {
+        namesOf: (artist) => [artist.name, ...artist.genres],
         correctedQuery: artistCorrection?.corrected,
-        popularityOf: buildPopularityNormalizer(
-          deduplicateArtists(artistPool),
-          artistPopularitySignals
-        ),
-      }).slice(0, limit)
+        popularityOf: buildPopularityNormalizer(dedupedArtistsForRank, artistPopularitySignals),
+      })
+        .map((entry) => entry.item)
+        .slice(0, limit)
     : [];
 
   const rankedAlbums = needAlbums
-    ? rankAlbums(deduplicateAlbums(albumPool), trimmed, albumCorrection?.corrected).slice(0, limit)
+    ? rankNamedEntities(deduplicateAlbums(albumPool), trimmed, {
+        namesOf: (album) => [album.title, album.artist?.name],
+        correctedQuery: albumCorrection?.corrected,
+      })
+        .map((entry) => entry.item)
+        .slice(0, limit)
     : [];
 
   const rankedPlaylists = needPlaylists
-    ? rankPlaylists(playlistPool, trimmed, playlistCorrection?.corrected).slice(0, limit)
+    ? rankNamedEntities(uniqueById(playlistPool), trimmed, {
+        namesOf: (playlist) => [playlist.name, playlist.owner?.name],
+        baseScoreOf: (playlist, value) => scorePlaylist(value, playlist),
+        correctedQuery: playlistCorrection?.corrected,
+      })
+        .map((entry) => entry.item)
+        .slice(0, limit)
     : [];
 
   const results: SearchResults = {

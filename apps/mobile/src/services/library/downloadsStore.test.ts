@@ -46,6 +46,7 @@ const {
     remove: vi.fn((..._args: unknown[]): Promise<void> => Promise.resolve()),
     recover: vi.fn(),
     ack: vi.fn((..._args: unknown[]): Promise<void> => Promise.resolve()),
+    republish: vi.fn(),
   },
   ytMock: {
     available: vi.fn(() => true),
@@ -85,6 +86,7 @@ vi.mock('../native', () => ({
       remove: downloaderMock.remove,
       recover: downloaderMock.recover,
       ack: downloaderMock.ack,
+      republish: downloaderMock.republish,
       addProgressListener: vi.fn(() => undefined),
       removeProgressListener: vi.fn(() => undefined),
     },
@@ -190,6 +192,8 @@ beforeEach(() => {
   downloaderMock.recover.mockResolvedValue(null);
   downloaderMock.ack.mockReset();
   downloaderMock.ack.mockImplementation(async () => undefined);
+  downloaderMock.republish.mockReset();
+  downloaderMock.republish.mockResolvedValue(null);
   ytMock.available.mockClear();
   ytMock.download.mockClear();
   trackAnalytics.mockClear();
@@ -1727,6 +1731,76 @@ describe('downloadsStore (local)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('retries a failed publication from the kept file instead of downloading again', async () => {
+    const t = track('itunes:republish');
+    const jobId = jobIdForTrack(t);
+    useDownloadsStore.setState({
+      downloads: [
+        {
+          jobId,
+          track: t,
+          phase: 'failed',
+          progress: 0,
+          createdAt: Date.now(),
+          failureCategory: 'PUBLICATION_FAILED',
+          error: 'Unsupported MIME type audio/webm',
+          requestType: 'individual',
+          allowEngine: true,
+        },
+      ],
+      downloadedIds: new Set(),
+    });
+    downloaderMock.republish.mockResolvedValueOnce({
+      localUri: 'file:///data/sinc_downloads/republished.ogg',
+      sizeBytes: 4321,
+      publishedName: 'Track itunes republish.ogg',
+      publishedUri: 'content://media/external/audio/media/123',
+      verificationStatus: 'unverified',
+    });
+
+    await useDownloadsStore.getState().retryDownload(jobId);
+
+    expect(downloaderMock.republish).toHaveBeenCalledWith(jobId);
+    // No new transfer: the audio was already on disk.
+    expect(downloaderMock.download).not.toHaveBeenCalled();
+    const record = useDownloadsStore.getState().getDownload(t.id);
+    expect(record?.phase).toBe('completed');
+    expect(record?.publishedUri).toBe('content://media/external/audio/media/123');
+    expect(record?.localUri).toBe('file:///data/sinc_downloads/republished.ogg');
+  });
+
+  it('starts a real download again only when nothing is left to republish', async () => {
+    const t = track('itunes:republish-gone');
+    const jobId = jobIdForTrack(t);
+    useDownloadsStore.setState({
+      downloads: [
+        {
+          jobId,
+          track: t,
+          phase: 'failed',
+          progress: 0,
+          createdAt: Date.now(),
+          failureCategory: 'PUBLICATION_FAILED',
+          requestType: 'individual',
+          allowEngine: true,
+        },
+      ],
+      downloadedIds: new Set(),
+    });
+    downloaderMock.republish.mockResolvedValueOnce(null);
+    findArchive.mockResolvedValueOnce({
+      url: 'https://archive.org/download/x/again.mp3',
+      provider: 'archive',
+      mimeType: 'audio/mpeg',
+    });
+
+    await useDownloadsStore.getState().retryDownload(jobId);
+
+    expect(downloaderMock.republish).toHaveBeenCalledWith(jobId);
+    expect(downloaderMock.download).toHaveBeenCalledTimes(1);
+    expect(useDownloadsStore.getState().getDownload(t.id)?.phase).toBe('completed');
   });
 
   it('classifies failures and only retries categories a retry can fix', () => {

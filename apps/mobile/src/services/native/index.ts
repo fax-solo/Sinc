@@ -128,6 +128,10 @@ function createDownloader(): NativeDownloaderModule {
         ? (jobId: string) => module.recoverJob(jobId)
         : undefined,
     ack: typeof module.ackJob === 'function' ? (jobId: string) => module.ackJob(jobId) : undefined,
+    republish:
+      typeof module.republish === 'function'
+        ? (jobId: string) => module.republish(jobId)
+        : undefined,
     addProgressListener: (listener: (e: NativeDownloadProgress) => void) => {
       const sub = emitter.addListener('SincDownloadProgress', listener);
       return () => sub.remove();

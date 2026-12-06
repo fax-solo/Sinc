@@ -3,111 +3,199 @@ package com.sinc.app.modules
 import java.io.File
 
 /**
- * Small, dependency-free container checks shared by both transfer paths.
+ * The containers Sinc can actually identify from file bytes.
  *
- * Providers and CDNs lie: Archive items named `.mp3` occasionally contain Ogg,
- * and extensionless direct URLs can return FLAC. The extension we publish must
- * describe the bytes we actually saved, not the URL or MIME header.
+ * This is the single source of truth for container -> extension/MIME mapping.
+ * Nothing else in the app may guess a MIME type from a URL, an HTTP header or
+ * a file extension: providers and CDNs lie, and an unknown file must stay
+ * unknown instead of being silently labelled MP3.
  */
+enum class AudioContainer(val extension: String?, val mimeType: String?) {
+  MP3("mp3", "audio/mpeg"),
+  M4A("m4a", "audio/mp4"),
+  OGG("ogg", "audio/ogg"),
+  WEBM("webm", "audio/webm"),
+  FLAC("flac", "audio/flac"),
+  WAV("wav", "audio/wav"),
+  AAC("aac", "audio/aac"),
+  UNKNOWN(null, null),
+}
+
+/**
+ * What a file actually is: container from magic bytes, codec from the audio
+ * probe when one ran. `extension`/`mimeType` are null for UNKNOWN.
+ */
+data class AudioFormat(
+  val container: AudioContainer,
+  val codec: String? = null,
+) {
+  val extension: String? get() = container.extension
+  val mimeType: String? get() = container.mimeType
+  val known: Boolean get() = container != AudioContainer.UNKNOWN
+
+  /** Sinc's player (ExoPlayer/media3) handles every container we identify. */
+  val playableBySinc: Boolean get() = known
+
+  fun withCodec(value: String?): AudioFormat =
+    if (value.isNullOrBlank()) this else copy(codec = value.lowercase().trim())
+
+  fun describe(): String = buildString {
+    append(container.name.lowercase())
+    codec?.let { append('/').append(it) }
+  }
+}
+
+/**
+ * The platform MIME surface. Production uses Android's [android.webkit.MimeTypeMap];
+ * tests inject the behaviour of a specific device.
+ */
+interface MimeLookup {
+  fun extensionForMime(mime: String): String?
+  fun mimeForExtension(extension: String): String?
+}
+
 object SincAudioContainer {
   private const val HEADER_BYTES = 16
 
-  /** Returns one of mp3/ogg/oga/opus/m4a/flac/wav/webm/aac, or null. */
-  fun detectExtension(file: File): String? {
-    if (!file.isFile || file.length() <= 0L) return null
+  fun detectFormat(file: File): AudioFormat {
+    if (!file.isFile || file.length() <= 0L) return AudioFormat(AudioContainer.UNKNOWN)
     val head = ByteArray(HEADER_BYTES)
     val read = try {
       file.inputStream().use { it.read(head) }
     } catch (_: Exception) {
-      return null
+      return AudioFormat(AudioContainer.UNKNOWN)
     }
-    if (read <= 0) return null
-    return detectExtension(head.copyOf(read))
+    if (read <= 0) return AudioFormat(AudioContainer.UNKNOWN)
+    return detectFormat(head.copyOf(read))
   }
 
-  fun detectExtension(head: ByteArray): String? {
-    if (head.size < 4) return null
-    // ISO-BMFF: bytes 4..7 are "ftyp" (m4a/mp4).
+  /**
+   * Sniffs the container from magic bytes only. ISO-BMFF and EBML can carry
+   * video as well as audio, so callers must still confirm an audio stream with
+   * the probe before treating them as audio.
+   */
+  fun detectFormat(head: ByteArray): AudioFormat {
+    if (head.size < 4) return AudioFormat(AudioContainer.UNKNOWN)
+    fun byteAt(index: Int): Int = head[index].toInt() and 0xFF
+
+    // ISO-BMFF: bytes 4..7 are "ftyp" (m4a/mp4/m4b).
     if (head.size >= 8 &&
-      head[4] == 'f'.code.toByte() && head[5] == 't'.code.toByte() &&
-      head[6] == 'y'.code.toByte() && head[7] == 'p'.code.toByte()
+      byteAt(4) == 'f'.code && byteAt(5) == 't'.code &&
+      byteAt(6) == 'y'.code && byteAt(7) == 'p'.code
     ) {
-      return "m4a"
+      return AudioFormat(AudioContainer.M4A)
     }
-    if (head[0] == 'O'.code.toByte() && head[1] == 'g'.code.toByte() &&
-      head[2] == 'g'.code.toByte() && head[3] == 'S'.code.toByte()
+    // Ogg: one container for Opus, Vorbis and Ogg-FLAC.
+    if (byteAt(0) == 'O'.code && byteAt(1) == 'g'.code &&
+      byteAt(2) == 'g'.code && byteAt(3) == 'S'.code
     ) {
-      return "ogg"
+      return AudioFormat(AudioContainer.OGG)
     }
-    if (head[0] == 'f'.code.toByte() && head[1] == 'L'.code.toByte() &&
-      head[2] == 'a'.code.toByte() && head[3] == 'C'.code.toByte()
+    if (byteAt(0) == 'f'.code && byteAt(1) == 'L'.code &&
+      byteAt(2) == 'a'.code && byteAt(3) == 'C'.code
     ) {
-      return "flac"
+      return AudioFormat(AudioContainer.FLAC)
     }
-    if (head[0] == 'R'.code.toByte() && head[1] == 'I'.code.toByte() &&
-      head[2] == 'F'.code.toByte() && head[3] == 'F'.code.toByte()
+    // RIFF/WAVE: the WAVE tag at bytes 8..11 distinguishes it from AVI/WebP.
+    if (head.size >= 12 &&
+      byteAt(0) == 'R'.code && byteAt(1) == 'I'.code &&
+      byteAt(2) == 'F'.code && byteAt(3) == 'F'.code &&
+      byteAt(8) == 'W'.code && byteAt(9) == 'A'.code &&
+      byteAt(10) == 'V'.code && byteAt(11) == 'E'.code
     ) {
-      return "wav"
+      return AudioFormat(AudioContainer.WAV)
     }
     // EBML/Matroska (WebM).
-    if (head[0] == 0x1A.toByte() && head[1] == 0x45.toByte() &&
-      head[2] == 0xDF.toByte() && head[3] == 0xA3.toByte()
-    ) {
-      return "webm"
+    if (byteAt(0) == 0x1A && byteAt(1) == 0x45 && byteAt(2) == 0xDF && byteAt(3) == 0xA3) {
+      return AudioFormat(AudioContainer.WEBM)
     }
-    // ADTS AAC: 12-bit sync 0xFFF and layer bits 00. Check before MPEG audio,
-    // because both share the 0xFFF sync word.
-    val b1 = head[1].toInt() and 0xFF
-    if (head[0] == 0xFF.toByte() && (b1 and 0xF6) == 0xF0) return "aac"
-    // MPEG audio frame sync (MP3). ID3-tagged files are caught here too after
-    // the tag header, but an ID3 prefix is also a valid mp3 signature.
-    if (head[0] == 'I'.code.toByte() && head[1] == 'D'.code.toByte() &&
-      head[2] == '3'.code.toByte()
-    ) {
-      return "mp3"
+    // ADTS AAC: 12-bit sync 0xFFF and layer bits 00. Checked before MPEG
+    // audio because both share the 0xFFF sync word.
+    val b1 = byteAt(1)
+    if (byteAt(0) == 0xFF && (b1 and 0xF6) == 0xF0) return AudioFormat(AudioContainer.AAC)
+    // MP3, with or without an ID3v2 prefix.
+    if (byteAt(0) == 'I'.code && byteAt(1) == 'D'.code && byteAt(2) == '3'.code) {
+      return AudioFormat(AudioContainer.MP3)
     }
-    if (head[0] == 0xFF.toByte() && (b1 and 0xE0) == 0xE0) return "mp3"
-    return null
+    if (byteAt(0) == 0xFF && (b1 and 0xE0) == 0xE0) return AudioFormat(AudioContainer.MP3)
+    return AudioFormat(AudioContainer.UNKNOWN)
   }
 
-  fun normalizeExtension(extension: String): String = when (extension.lowercase()) {
-    "mp4", "m4b", "m4a" -> "m4a"
-    "oga", "ogg" -> "ogg"
-    "opus" -> "opus"
-    "flac" -> "flac"
-    "wav" -> "wav"
-    "webm" -> "webm"
-    "aac" -> "aac"
-    else -> "mp3"
-  }
+  /** Canonical extension for the bytes, or null when unknown. */
+  fun detectExtension(file: File): String? = detectFormat(file).extension
 
-  /** Renames `file` to the detected/normalized container extension. */
+  /** Canonical extension for a magic-byte header, or null when unknown. */
+  fun detectExtension(head: ByteArray): String? = detectFormat(head).extension
+
+  /**
+   * Renames [file] to its canonical container extension. Never overwrites an
+   * existing file: a taken name gets a numeric suffix instead.
+   */
   fun retarget(file: File, extension: String): File {
-    val normalized = normalizeExtension(extension)
-    if (normalized == normalizeExtension(file.extension)) return file
-    val renamed = File(file.parentFile, "${file.nameWithoutExtension}.$normalized")
+    val normalized = extension.lowercase().trim()
+    if (normalized.isEmpty() || normalized == file.extension.lowercase()) return file
+    var target = File(file.parentFile, "${file.nameWithoutExtension}.$normalized")
+    var counter = 1
+    while (target.exists()) {
+      counter += 1
+      target = File(file.parentFile, "${file.nameWithoutExtension}-$counter.$normalized")
+    }
     return try {
-      if (renamed.exists()) renamed.delete()
-      if (file.renameTo(renamed)) {
-        renamed
+      if (file.renameTo(target)) {
+        target
       } else {
-        file.copyTo(renamed, overwrite = true)
+        file.copyTo(target, overwrite = false)
         file.delete()
-        renamed
+        target
       }
     } catch (_: Exception) {
       file
     }
   }
 
-  fun mimeForExtension(extension: String): String = when (normalizeExtension(extension)) {
-    "m4a" -> "audio/mp4"
-    "ogg" -> "audio/ogg"
-    "opus" -> "audio/opus"
-    "webm" -> "audio/webm"
-    "aac" -> "audio/aac"
-    "flac" -> "audio/flac"
-    "wav" -> "audio/wav"
-    else -> "audio/mpeg"
+  /**
+   * Mirrors the checks MediaProvider itself performs on insert:
+   *  - the MIME type must be known to the platform's MimeTypeMap;
+   *  - the display-name extension must resolve to a MIME of the same media
+   *    family as the target collection (audio).
+   *
+   * A hardcoded whitelist is deliberately NOT used: a device may know or miss
+   * a type, and only the platform lookup decides.
+   */
+  fun isPlatformPublishable(
+    format: AudioFormat,
+    lookup: MimeLookup,
+    collection: AudioCollection = AudioCollection.AUDIO,
+  ): Boolean {
+    val mime = format.mimeType ?: return false
+    val extension = format.extension ?: return false
+    if (lookup.extensionForMime(mime) == null) return false
+    val resolved = lookup.mimeForExtension(extension) ?: return false
+    return collection.accepts(resolved)
   }
+
+  /** Production lookup backed by Android's own MimeTypeMap. */
+  fun androidMimeLookup(): MimeLookup =
+    object : MimeLookup {
+      private val map: android.webkit.MimeTypeMap
+        get() = android.webkit.MimeTypeMap.getSingleton()
+
+      override fun extensionForMime(mime: String): String? = map.getExtensionFromMimeType(mime)
+
+      override fun mimeForExtension(extension: String): String? =
+        map.getMimeTypeFromExtension(extension.lowercase())
+    }
+}
+
+/** MediaStore collections this app publishes into. */
+enum class AudioCollection {
+  AUDIO,
+  FILES,
+  ;
+
+  fun accepts(mime: String?): Boolean =
+    when (this) {
+      AUDIO -> mime?.startsWith("audio/") == true
+      FILES -> mime != null
+    }
 }

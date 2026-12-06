@@ -671,16 +671,20 @@ class SincYtModule(reactContext: ReactApplicationContext) :
             validation.message ?: "Downloaded song was too short or too long compared to the original version"
           )
         }
-        // WebM audio cannot be inserted into MediaStore's audio collection
-        // (audio/webm is unknown to Android's MimeTypeMap and .webm maps to
-        // video/webm). Convert BEFORE fingerprinting/publishing so verification
-        // and the recorded localUri describe the bytes that are actually kept.
-        // A failed conversion keeps the original and reports a clear error.
-        val prepared = SincAudioPublication.prepareForPublication(result.file)
-        if (prepared.error != null) {
-          throw PublicationFailedException(prepared.error)
-        }
-        result = result.copy(file = prepared.file, mimeType = prepared.mimeType)
+        // Prepare the best container Android can actually index. The engine
+        // identifies the real format from bytes + probe, checks the platform
+        // MimeTypeMap, and converts only when needed (lossless Ogg remux
+        // first, validated AAC/MP4 second). The downloaded file is kept on
+        // failure.
+        SincDownloads.postStage(jobId, "converting")
+        val prepared = SincAudioPublication.prepareForPublication(result.file, jobId, generation)
+          ?: throw PublicationFailedException(
+            "Could not produce a format this device can publish; the downloaded file was kept"
+          )
+        result = result.copy(
+          file = prepared.file,
+          mimeType = prepared.format.mimeType ?: result.mimeType,
+        )
         // Duration is not identity: a different recording/cover can pass every
         // metadata and length gate. Require the finished audio to contain the
         // catalog preview before tagging or publishing it. A missing preview is
@@ -747,79 +751,106 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           result.file.delete()
           throw DownloadCancelledException("Download cancelled")
         }
-        // Tag the file so other music players show title/artist/album/artwork,
-        // and publish a copy to the public Music/Sinc collection. The display
-        // name keeps its base but adopts the ACTUAL container's extension — a
-        // webm/m4a saved as `.mp3` showed no metadata in other players.
-        val displayName =
+        // Bounded publication: if MediaStore rejects the container, convert
+        // to a genuinely different supported one and publish once more. The
+        // finished audio is never discarded on a publication failure.
+        val displayBase =
           if (!publicFileName.isNullOrBlank()) {
-            publicFileName.replace(Regex("\\.[^.]+$"), "") +
-              "." + result.file.extension.lowercase(Locale.ROOT)
+            publicFileName.substringBeforeLast('.', publicFileName).ifBlank { "song" }
           } else {
-            result.file.name
+            result.file.nameWithoutExtension
           }
-        val publication = SincDownloads.publishIfCurrent(jobId, generation) {
-          SincDownloads.publishAudioFile(
-            reactApplicationContext,
-            reactApplicationContext.contentResolver,
-            jobId,
-            generation,
-            result.file,
-            displayName,
-            title,
-            artist,
-            album,
-            result.mimeType,
-          )
-        } ?: run {
-          result.file.delete()
-          throw DownloadCancelledException("Download cancelled")
-        }
-        if (!publication.success) {
-          // Keep the finished private file: it is valid audio, and a retry
-          // must not need to download the song again just because MediaStore
-          // refused to publish it.
-          throw PublicationFailedException(
-            publication.error ?: "Could not publish to Music/Sinc"
-          )
-        }
+        SincDownloads.postStage(jobId, "publishing")
+        val outcome = SincAudioPublication.publishPreparedForJob(
+          prepared,
+          jobId,
+          generation,
+          isStopped = { attemptStopped() },
+          displayNameFor = { format -> "$displayBase.${format.extension ?: "bin"}" },
+          publish = { candidate, candidateName, format ->
+            // Record the prepared file first: if the insert is rejected (or
+            // the process dies), the audio stays recoverable via republish.
+            SincDownloads.writePendingJournal(
+              reactApplicationContext,
+              jobId,
+              generation,
+              candidate,
+              candidateName,
+              format.mimeType ?: result.mimeType ?: "audio/mpeg",
+            )
+            val attempt = SincDownloads.publishIfCurrent(jobId, generation) {
+              SincDownloads.publishAudioFile(
+                reactApplicationContext,
+                reactApplicationContext.contentResolver,
+                jobId,
+                generation,
+                candidate,
+                candidateName,
+                title,
+                artist,
+                album,
+                format.mimeType ?: result.mimeType,
+              )
+            }
+            when {
+              attempt == null ->
+                SincAudioPublication.PublishAttempt(success = false, cancelled = true)
+              attempt.success ->
+                SincAudioPublication.PublishAttempt(
+                  success = true,
+                  displayName = attempt.displayName,
+                  uri = attempt.uri?.toString(),
+                  mimeType = format.mimeType,
+                )
+              else ->
+                SincAudioPublication.PublishAttempt(
+                  success = false,
+                  displayName = attempt.displayName,
+                  mimeType = format.mimeType,
+                  error = attempt.error,
+                )
+            }
+          },
+        )
         // A newer retry/cancel may have won after the publication transaction
         // released its lock. Never report success for a stale attempt; remove
         // only the exact MediaStore row this attempt created.
-        if (attemptStopped()) {
-          SincDownloads.removePublished(publication.displayName, publication.uri?.toString())
+        if (outcome.published && attemptStopped()) {
+          SincDownloads.removePublished(outcome.displayName, outcome.publishedUri)
           SincDownloads.ackJob(jobId, generation)
-          result.file.delete()
           throw DownloadCancelledException("Download cancelled")
         }
+        if (outcome.cancelled) throw DownloadCancelledException("Download cancelled")
+        if (!outcome.published) {
+          throw PublicationFailedException(outcome.error ?: "Could not publish to Music/Sinc")
+        }
         if (!SincDownloads.end(jobId, SincDownloads.OUTCOME_COMPLETED, generation = generation)) {
-          SincDownloads.removePublished(publication.displayName, publication.uri?.toString())
+          SincDownloads.removePublished(outcome.displayName, outcome.publishedUri)
           SincDownloads.ackJob(jobId, generation)
-          result.file.delete()
           throw DownloadCancelledException("Download cancelled")
         }
         Log.d(
           LOG_TAG,
-          "download done jobId=$jobId out=${result.file.name} " +
-            "duration=${result.durationMs}ms mime=${result.mimeType}"
+          "download done jobId=$jobId out=${outcome.file.name} " +
+            "duration=${result.durationMs}ms mime=${outcome.format.mimeType}"
         )
         promise.resolve(
           Arguments.createMap().apply {
-            putString("localUri", "file://${result.file.absolutePath}")
+            putString("localUri", "file://${outcome.file.absolutePath}")
             putDouble(
               "durationMs",
               if (result.durationMs > 0L) result.durationMs.toDouble()
               else if (expectedMs != null) expectedMs.toDouble()
               else 0.0
             )
-            putString("mimeType", result.mimeType)
+            putString("mimeType", outcome.format.mimeType ?: result.mimeType)
             putString("verificationStatus", verificationStatus)
             putString("verificationReason", verificationReason)
             // The published Music/Sinc copy may carry a different extension
             // than publicFileName (m4a/webm container). Removal must target
             // THAT name, so hand it back to the store to remember.
-            putString("publishedName", publication.displayName)
-            publication.uri?.let { putString("publishedUri", it.toString()) }
+            putString("publishedName", outcome.displayName)
+            outcome.publishedUri?.let { putString("publishedUri", it) }
           }
         )
       } catch (e: PublicationFailedException) {
@@ -850,7 +881,14 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         } else {
           outcome = SincDownloads.OUTCOME_FAILED
           failure = e.message
-          Log.e(LOG_TAG, "download failed jobId=$jobId: ${e.message}", e)
+          // Name the stage and exception class: a bare message is not enough
+          // to diagnose a device-only failure.
+          Log.e(
+            LOG_TAG,
+            "download failed jobId=$jobId stage=${SincDownloads.stageOf(jobId) ?: "transfer"} " +
+              "exception=${e.javaClass.simpleName}: ${e.message}",
+            e,
+          )
           promise.reject("YT_DOWNLOAD_ERROR", e.message)
         }
       } finally {
@@ -2466,7 +2504,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       finishTaggedFile(finalFile, title, artist, album, artworkUrl, jobId)
       jobId?.let { SincDownloads.postStage(it, "validating") }
       val duration = probeAudioDuration(finalFile)
-      return DownloadResult(finalFile, mimeTypeForExt(finalFile.extension), duration)
+      return DownloadResult(finalFile, SincAudioContainer.detectFormat(finalFile).mimeType, duration)
     } catch (e: Exception) {
       tmp.delete()
       throw e
@@ -2518,7 +2556,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
   private class PausedDownload : Exception("Download paused")
 
   /** What a finished download produced: the audio file and its real container. */
-  private data class DownloadResult(val file: File, val mimeType: String, val durationMs: Long)
+  private data class DownloadResult(val file: File, val mimeType: String?, val durationMs: Long)
 
   /**
    * Downloads the best audio for a url/query into app storage and returns the
@@ -2668,34 +2706,22 @@ class SincYtModule(reactContext: ReactApplicationContext) :
             }
           }
         }
-        else -> {
-          // WebM/Opus and friends: a lossless Ogg remux is preferred over a
-          // lossy transcode whenever the codec allows it. The processor
-          // validates the output and keeps the original if it cannot.
-          val prepared = SincAudioPublication.prepareForPublication(raw)
-          if (prepared.converted) {
-            prepared.file
-          } else if (transcodeToMp3(raw, mp3Target, title, artist, album, cover)) {
-            raw.delete()
-            mp3Target
-          } else {
-            mp3Target.delete()
-            if (transcodeToM4a(raw, m4aTarget, title, artist, album, cover)) {
-              raw.delete()
-              m4aTarget
-            } else {
-              m4aTarget.delete()
-              raw
-            }
-          }
-        }
+        // WebM/Opus and every other container: the audio is already complete.
+        // Container conversion happens exactly once, in the publication
+        // engine (lossless Ogg remux first, AAC/MP4 second), after the track
+        // length gate. Converting here duplicated that work and probed twice.
+        else -> raw
       }
       cover?.delete()
       if (!final.isFile || final.length() == 0L) {
         throw IllegalStateException("Download failed: no audio file produced")
       }
       val duration = probeAudioDuration(final)
-      return DownloadResult(final, mimeTypeForExt(final.extension), duration)
+      return DownloadResult(
+        final,
+        SincAudioContainer.detectFormat(final).mimeType,
+        duration,
+      )
   }
 
   /** The file yt-dlp actually wrote for `template`, ignoring partial fragments. */
@@ -2705,10 +2731,6 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       ?.filter { it.name.startsWith(template.name) }
       ?.filterNot { it.name.endsWith(".part") || it.name.endsWith(".ytdl") }
       ?.maxByOrNull { it.length() }
-
-  /** Container mime for the extensions yt-dlp hands back. */
-  private fun mimeTypeForExt(ext: String): String =
-    SincAudioContainer.mimeForExtension(ext)
 
   /**
    * Fetches the track artwork for embedding. Best-effort: null when offline,

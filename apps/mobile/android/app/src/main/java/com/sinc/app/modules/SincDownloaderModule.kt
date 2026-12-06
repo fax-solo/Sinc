@@ -112,11 +112,6 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
     SincDownloads.removePublished(fileName, publishedUri)
   }
 
-  private fun publicNameWithExtension(publicName: String, extension: String): String {
-    val base = publicName.substringBeforeLast('.', publicName).ifBlank { "song" }
-    return "$base.$extension"
-  }
-
   /** Kept as a thin wrapper so the direct module path reads clearly. */
   private fun retargetExtension(file: File, extension: String): File =
     SincAudioContainer.retarget(file, extension)
@@ -406,26 +401,35 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
               promise.reject("DOWNLOAD_CANCELLED", "Download cancelled")
               return
             }
-            // WebM audio cannot be inserted into MediaStore's audio collection
-            // (audio/webm is unknown to Android's MimeTypeMap and .webm maps
-            // to video/webm). Convert losslessly to Ogg, or to AAC as a last
-            // resort, BEFORE probing and publishing. A failed conversion keeps
-            // the original and reports a clear error instead of pretending.
-            val prepared = SincAudioPublication.prepareForPublication(finalFile)
-            if (prepared.error != null) {
+            // Make sure Android can actually index the container before it is
+            // probed/published. The engine identifies the real format, asks
+            // the platform's MimeTypeMap, and converts only when needed
+            // (lossless Ogg remux first, validated AAC/MP4 second). A failed
+            // preparation keeps the downloaded file and reports why.
+            SincDownloads.postStage(jobId, "converting")
+            val prepared = SincAudioPublication.prepareForPublication(
+              finalFile,
+              jobId,
+              generation,
+            )
+            if (prepared == null) {
               SincDownloads.end(
                 jobId,
                 SincDownloads.OUTCOME_FAILED,
-                prepared.error,
+                "Could not produce a format this device can publish; the downloaded file was kept",
                 generation,
               )
-              promise.reject("PUBLISH_FAILED", prepared.error)
+              promise.reject(
+                "PUBLISH_FAILED",
+                "Could not produce a format this device can publish; the downloaded file was kept",
+              )
               return
             }
             finalFile = prepared.file
-            val extension = prepared.extension
-            val mimeType = prepared.mimeType
-            val displayName = publicNameWithExtension(publicName, extension)
+            val mimeType = prepared.format.mimeType ?: "application/octet-stream"
+            // Public display name without an extension; the engine appends the
+            // real container extension of whatever is finally published.
+            val displayNameBase = publicName.substringBeforeLast('.', publicName).ifBlank { "song" }
             SincDownloads.postStage(jobId, "validating")
             // Real duration of the saved file. Reject a preview/compilation
             // segment BEFORE it is published to Music/Sinc or recorded as a
@@ -539,71 +543,94 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
               promise.reject("DOWNLOAD_CANCELLED", "Download cancelled")
               return
             }
-            val publication = SincDownloads.publishIfCurrent(jobId, generation) {
-              publishToPublicStorage(
-                jobId,
-                generation,
-                finalFile,
-                displayName,
-                metaTitle,
-                metaArtist,
-                metaAlbum,
-                mimeType,
-              )
-            }
-            if (publication == null) {
-              finalFile.delete()
-              promise.reject("DOWNLOAD_CANCELLED", "Download cancelled")
-              return
-            }
-            if (!publication.success) {
-              // Keep the finished private file: it is valid audio, and the
-              // next attempt must not have to download the song again just
-              // because MediaStore refused to publish it.
-              SincDownloads.end(
-                jobId,
-                SincDownloads.OUTCOME_FAILED,
-                publication.error ?: "Could not publish to Music/Sinc",
-                generation,
-              )
-              promise.reject(
-                "PUBLISH_FAILED",
-                publication.error ?: "Could not publish to Music/Sinc",
-              )
-              return
-            }
+            // Bounded publication: if MediaStore rejects the container, the
+            // engine converts to a genuinely different supported one and
+            // publishes once more. The downloaded audio is never discarded on
+            // a publication failure.
+            SincDownloads.postStage(jobId, "publishing")
+            val outcome = SincAudioPublication.publishPreparedForJob(
+              prepared,
+              jobId,
+              generation,
+              isStopped = { attemptStopped() },
+              displayNameFor = { format -> "$displayNameBase.${format.extension ?: "bin"}" },
+              publish = { candidate, candidateName, format ->
+                // Record the prepared file first: if the insert is rejected
+                // (or the process dies), the audio stays recoverable.
+                SincDownloads.writePendingJournal(
+                  reactApplicationContext,
+                  jobId,
+                  generation,
+                  candidate,
+                  candidateName,
+                  format.mimeType ?: mimeType,
+                )
+                val attempt = SincDownloads.publishIfCurrent(jobId, generation) {
+                  publishToPublicStorage(
+                    jobId,
+                    generation,
+                    candidate,
+                    candidateName,
+                    metaTitle,
+                    metaArtist,
+                    metaAlbum,
+                    format.mimeType ?: mimeType,
+                  )
+                }
+                when {
+                  attempt == null ->
+                    SincAudioPublication.PublishAttempt(success = false, cancelled = true)
+                  attempt.success ->
+                    SincAudioPublication.PublishAttempt(
+                      success = true,
+                      displayName = attempt.displayName,
+                      uri = attempt.uri?.toString(),
+                      mimeType = format.mimeType,
+                    )
+                  else ->
+                    SincAudioPublication.PublishAttempt(
+                      success = false,
+                      displayName = attempt.displayName,
+                      mimeType = format.mimeType,
+                      error = attempt.error,
+                    )
+                }
+              },
+            )
             // A retry/cancel can win after the publication transaction releases
             // its per-job lock. Remove exactly this row rather than leaving an
             // orphan or reporting a stale success.
-            if (attemptStopped()) {
-              SincDownloads.removePublished(
-                publication.displayName,
-                publication.uri?.toString(),
-              )
+            if (outcome.published && attemptStopped()) {
+              SincDownloads.removePublished(outcome.displayName, outcome.publishedUri)
               SincDownloads.ackJob(jobId, generation)
-              finalFile.delete()
               promise.reject("DOWNLOAD_CANCELLED", "Download cancelled")
               return
             }
+            if (outcome.cancelled) {
+              promise.reject("DOWNLOAD_CANCELLED", "Download cancelled")
+              return
+            }
+            if (!outcome.published) {
+              val error = outcome.error ?: "Could not publish to Music/Sinc"
+              SincDownloads.end(jobId, SincDownloads.OUTCOME_FAILED, error, generation)
+              promise.reject("PUBLISH_FAILED", error)
+              return
+            }
             if (!SincDownloads.end(jobId, SincDownloads.OUTCOME_COMPLETED, generation = generation)) {
-              SincDownloads.removePublished(
-                publication.displayName,
-                publication.uri?.toString(),
-              )
-              finalFile.delete()
+              SincDownloads.removePublished(outcome.displayName, outcome.publishedUri)
               promise.reject("DOWNLOAD_CANCELLED", "Download cancelled")
               return
             }
             promise.resolve(
               Arguments.createMap().apply {
-                putString("localUri", "file://${finalFile.absolutePath}")
-                putDouble("sizeBytes", finalFile.length().toDouble())
+                putString("localUri", "file://${outcome.file.absolutePath}")
+                putDouble("sizeBytes", outcome.file.length().toDouble())
                 putDouble("durationMs", durationMs.toDouble())
-                putString("mimeType", mimeType)
+                putString("mimeType", outcome.format.mimeType ?: mimeType)
                 putString("verificationStatus", verificationStatus)
                 putString("verificationReason", verificationReason)
-                putString("publishedName", publication.displayName)
-                publication.uri?.let { putString("publishedUri", it.toString()) }
+                putString("publishedName", outcome.displayName)
+                outcome.publishedUri?.let { putString("publishedUri", it) }
               },
             )
           } catch (e: Exception) {
@@ -615,6 +642,12 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
               Log.i(LOG_TAG, "download cancelled jobId=$jobId: ${e.message}")
               promise.reject("DOWNLOAD_CANCELLED", "Download cancelled")
             } else {
+              Log.e(
+                LOG_TAG,
+                "download failed jobId=$jobId stage=${SincDownloads.stageOf(jobId) ?: "transfer"} " +
+                  "exception=${e.javaClass.simpleName}: ${e.message}",
+                e,
+              )
               SincDownloads.end(jobId, SincDownloads.OUTCOME_FAILED, e.message, generation)
               promise.reject("DOWNLOAD_ERROR", e.message ?: "Download failed")
             }
@@ -713,6 +746,22 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
   fun ackJob(jobId: String, promise: Promise) {
     SincDownloads.ackJob(jobId)
     promise.resolve(null)
+  }
+
+  /**
+   * Retries MediaStore publication of an already downloaded/prepared file.
+   * Used when a publication failed: the user must never have to download the
+   * same audio again to get it into Music/Sinc. Resolves null when there is
+   * nothing recoverable.
+   */
+  @ReactMethod
+  fun republish(jobId: String, promise: Promise) {
+    try {
+      promise.resolve(SincDownloads.republishJob(jobId))
+    } catch (e: Exception) {
+      Log.w(LOG_TAG, "republish failed for $jobId: ${e.message}")
+      promise.resolve(null)
+    }
   }
 
   /** Last (timestamp, bytes) per job, so emits can carry a live speed. */

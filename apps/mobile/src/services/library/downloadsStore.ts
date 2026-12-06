@@ -37,7 +37,9 @@ export type DownloadPhase =
   | 'transfer'
   | 'processing'
   | 'tagging'
+  | 'converting'
   | 'validating'
+  | 'publishing'
   | 'completed'
   | 'failed';
 
@@ -91,7 +93,9 @@ export function isDownloadInProgress(phase: DownloadPhase): boolean {
     phase === 'transfer' ||
     phase === 'processing' ||
     phase === 'tagging' ||
-    phase === 'validating'
+    phase === 'converting' ||
+    phase === 'validating' ||
+    phase === 'publishing'
   );
 }
 
@@ -99,18 +103,28 @@ export function isDownloadInProgress(phase: DownloadPhase): boolean {
 const DOWNLOAD_STAGE_RANK: Record<NativeDownloadStage, number> = {
   processing: 2,
   tagging: 3,
-  validating: 4,
+  converting: 4,
+  validating: 5,
+  publishing: 6,
 };
 
 const IN_PROGRESS_RANK: Partial<Record<DownloadPhase, number>> = {
   transfer: 1,
   processing: 2,
   tagging: 3,
-  validating: 4,
+  converting: 4,
+  validating: 5,
+  publishing: 6,
 };
 
 function isNativeDownloadStage(value: unknown): value is NativeDownloadStage {
-  return value === 'processing' || value === 'tagging' || value === 'validating';
+  return (
+    value === 'processing' ||
+    value === 'tagging' ||
+    value === 'converting' ||
+    value === 'validating' ||
+    value === 'publishing'
+  );
 }
 
 export interface DownloadRecord {
@@ -503,7 +517,9 @@ const DOWNLOAD_PHASES = new Set<DownloadPhase>([
   'transfer',
   'processing',
   'tagging',
+  'converting',
   'validating',
+  'publishing',
   'completed',
   'failed',
 ]);
@@ -1920,6 +1936,25 @@ export const useDownloadsStore = create<DownloadsState>()(
           const record = recordByJobId(jobId);
           if (!record) return;
           if (record.phase !== 'failed') return;
+          // A publication failure kept its audio: retry the MediaStore copy
+          // instead of transferring the song again.
+          if (record.failureCategory === 'PUBLICATION_FAILED') {
+            const recovered = await (
+              nativeBridge.downloader.republish?.(jobId) ?? Promise.resolve(null)
+            ).catch(() => null);
+            if (recovered?.localUri) {
+              completeRecord(jobId, {
+                track: record.track,
+                localUri: recovered.localUri,
+                sizeBytes: recovered.sizeBytes,
+                verificationStatus: recovered.verificationStatus ?? 'unverified',
+                verificationReason: recovered.verificationReason,
+                publishedName: recovered.publishedName,
+                publishedUri: recovered.publishedUri,
+              });
+              return;
+            }
+          }
           // Transient errors already auto-retry; this is the manual path for
           // definitive failures (extraction blocked, no validated source…).
           // A single-row Retry is an explicit individual action, so it may use

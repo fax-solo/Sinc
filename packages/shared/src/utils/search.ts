@@ -336,6 +336,73 @@ export function scoreEntityName(query: string, name: string): number {
   return fuzzy >= 0.75 ? Math.round(45 * fuzzy) : 0;
 }
 
+export interface NamedEntityRankingOptions<T> {
+  /** Searchable names for an item (title, artist, owner, genres...). */
+  namesOf: (item: T) => Array<string | undefined>;
+  /** Overrides the default name-based relevance (e.g. scorePlaylist). */
+  baseScoreOf?: (item: T, query: string) => number;
+  correctedQuery?: string;
+  popularityOf?: (item: T) => number;
+  popularityWeight?: number;
+}
+
+export interface RankedNamedEntity<T> {
+  item: T;
+  score: number;
+  baseScore: number;
+  popularity: number;
+  matchType: 'literal' | 'corrected' | 'unrelated';
+}
+
+/**
+ * One ranking pipeline for artists, albums and playlists. Mirrors the track
+ * engine on the essentials: typo-tolerant relevance first, a bounded
+ * popularity lift second (artists only, since only they expose real metrics),
+ * and a stable order for ties.
+ */
+export function rankNamedEntities<T>(
+  items: T[],
+  query: string,
+  options: NamedEntityRankingOptions<T>
+): RankedNamedEntity<T>[] {
+  const weight = options.popularityWeight ?? 0.1;
+  const relevance = (item: T, value: string): number => {
+    if (options.baseScoreOf) return options.baseScoreOf(item, value);
+    const names = options.namesOf(item).filter((name): name is string => Boolean(name));
+    let best = 0;
+    for (const name of names) best = Math.max(best, scoreEntityName(value, name));
+    return best;
+  };
+  return items
+    .map((item, index) => {
+      const literal = relevance(item, query);
+      const corrected = options.correctedQuery ? relevance(item, options.correctedQuery) : 0;
+      const baseScore = Math.max(literal, corrected);
+      const popularity = options.popularityOf?.(item) ?? 0.5;
+      return {
+        item,
+        index,
+        matchType:
+          baseScore === 0
+            ? ('unrelated' as const)
+            : literal >= corrected
+              ? ('literal' as const)
+              : ('corrected' as const),
+        popularity,
+        baseScore,
+        score: baseScore > 0 ? baseScore * (1 + weight * popularity) : 0,
+      };
+    })
+    .sort((a, b) => b.score - a.score || b.baseScore - a.baseScore || a.index - b.index)
+    .map(({ item, score, baseScore, popularity, matchType }) => ({
+      item,
+      score,
+      baseScore,
+      popularity,
+      matchType,
+    }));
+}
+
 /**
  * "Did you mean" over a local vocabulary (library, downloads, followed
  * artists...). Only tokens long enough for a typo to be meaningful are
@@ -486,10 +553,36 @@ export const DEFAULT_POPULARITY_WEIGHT = 0.15;
 export interface TrackRankingOptions {
   /** A strongly supported spelling correction of the query. */
   correctedQuery?: string;
+  /** 0..1 support for the correction (from [deriveQueryCorrection]). */
+  correctionConfidence?: number;
   /** How much popularity may lift a relevant result; 0 disables it. */
   popularityWeight?: number;
+  /** Provider-relative position of a track, used as a tiny tie-breaker. */
+  providerPositionOf?: (track: CanonicalTrack) => number | undefined;
   /** Skip deduplication when the caller already merged the pool. */
   dedupe?: boolean;
+}
+
+/** Explicit, explainable evidence behind a ranked track. */
+export interface RankingFeatures {
+  exactTitle: boolean;
+  exactArtist: boolean;
+  /** The track's title exactly matches the supported correction. */
+  correctedTitle: boolean;
+  /** Corrected title AND the artist also matches the corrected query. */
+  correctedTitleArtistConfirmed: boolean;
+  partialTitle: boolean;
+  /** Fraction of meaningful query tokens matched by title or artist. */
+  tokenCoverage: number;
+  /** Best whole-string similarity across title and artist. */
+  fuzzySimilarity: number;
+  albumMatch: boolean;
+  /** 0..1 from provider position (1 = first result). */
+  providerRelevance: number;
+  /** 0..1 within-provider popularity; 0.5 neutral. */
+  popularity: number;
+  /** A strong identifier (ISRC/MBID/provider id) was matched. */
+  isrcIdentity: boolean;
 }
 
 export interface RankedTrack extends ScoredTrack {
@@ -497,16 +590,30 @@ export interface RankedTrack extends ScoredTrack {
   baseScore: number;
   /** Pool-relative popularity in [0,1]; 0.5 is neutral. */
   popularity: number;
+  features: RankingFeatures;
+  /** The correction that was applied to this track, if any. */
+  correction?: string;
+}
+
+const CORRECTION_TITLE_BONUS = 35;
+const CORRECTION_ARTIST_BONUS = 20;
+const PROVIDER_TIEBREAK = 2;
+
+function providerRelevanceOf(position: number | undefined): number {
+  if (position === undefined || position < 0) return 0;
+  return Math.exp(-position / 8);
 }
 
 /**
  * The ranking pipeline used by every search surface: dedupe, score literally,
- * optionally re-score against a supported typo correction, then apply a
- * bounded popularity lift.
+ * re-score against a supported typo correction with explicit features, then
+ * apply a bounded popularity lift.
  *
- * Popularity is multiplicative and only applies to tracks with real relevance,
- * so it can reorder similarly relevant results but can never move an
- * unrelated track above a strong match. Missing popularity is neutral.
+ * A high-confidence correction is not equivalent to an unrelated literal
+ * match: an exact corrected title carries its own bonus, and a corrected title
+ * confirmed by the artist carries more. Popularity is multiplicative and only
+ * applies to relevant tracks, so it reorders comparable results but can never
+ * lift an unrelated track above a strong match. Missing popularity is neutral.
  */
 export function rankTracksForQuery(
   tracks: CanonicalTrack[],
@@ -520,36 +627,177 @@ export function rankTracksForQuery(
     options?.correctedQuery && normalizeText(options.correctedQuery) !== normalizeText(query)
       ? options.correctedQuery
       : null;
+  const correctionConfidence = Math.min(1, Math.max(0, options?.correctionConfidence ?? 0.8));
+  const parsedQuery = parseQuery(query);
+  const queryTokens = parsedQuery.tokens.filter(isMeaningfulToken);
 
   const ranked = merged.map((track) => {
-    const literal = scoreTrack(query, track);
+    const literal = scoreTrack(parsedQuery, track);
     const matchReasons = [...literal.matchReasons];
     let baseScore = literal.score;
     let confidence = literal.confidence;
+
+    const titleNorm = normalizeText(track.title);
+    const artistNorms = track.artists.map((artist) => normalizeText(artist.name));
+    let correctedTitle = false;
+    let correctedTitleArtistConfirmed = false;
+
     if (correction) {
       const corrected = scoreTrack(correction, track);
-      const strongCorrection =
-        corrected.matchReasons.includes('exact_title') ||
-        corrected.matchReasons.includes('exact_artist');
-      if (strongCorrection && corrected.score > baseScore) {
-        baseScore = corrected.score;
-        matchReasons.push('typo_corrected_query');
+      const correctedNorm = normalizeText(correction);
+      const correctedExactArtist = corrected.matchReasons.includes('exact_artist');
+      // The title is the head of the corrected query ("mamazota" in
+      // "mamazota arlene"), so a two-word query can confirm the artist.
+      const titleInCorrected =
+        titleNorm.length > 0 &&
+        (correctedNorm === titleNorm || correctedNorm.startsWith(`${titleNorm} `));
+      const remainingTokens = titleInCorrected
+        ? correctedNorm.slice(titleNorm.length).trim().split(' ').filter(Boolean)
+        : [];
+      const artistConfirmed = artistNorms.some((name) => {
+        const leadToken = name.split(' ').filter(Boolean)[0];
+        return Boolean(leadToken) && tokenMatchScore(leadToken!, remainingTokens) >= 0.8;
+      });
+      if (titleInCorrected || correctedExactArtist) {
+        const bonus = Math.round(
+          ((titleInCorrected ? CORRECTION_TITLE_BONUS : 0) +
+            (titleInCorrected && artistConfirmed ? CORRECTION_ARTIST_BONUS : 0)) *
+            correctionConfidence
+        );
+        correctedTitle = titleInCorrected;
+        correctedTitleArtistConfirmed = titleInCorrected && artistConfirmed;
+        // The corrected relevance replaces the literal one when it is better;
+        // the bonus is what separates a supported typo from an unrelated
+        // literal match with the same title.
+        const correctedBase = corrected.score + bonus;
+        if (correctedBase > baseScore) {
+          baseScore = correctedBase;
+          matchReasons.push(
+            correctedTitleArtistConfirmed
+              ? `typo_corrected_title_artist(+${Math.round(bonus)})`
+              : `typo_corrected_title(+${Math.round(bonus)})`
+          );
+        }
         if (confidence === 'low') confidence = 'medium';
       }
     }
+
     const popularity = popularityOf(track);
+    const albumTitle = normalizeText(track.album?.title ?? '');
+    const providerRelevance = providerRelevanceOf(options?.providerPositionOf?.(track));
+    const titleTokens = tokenize(track.title);
+    const artistTokens = artistNorms.flatMap((name) => name.split(' ').filter(Boolean));
+    const tokenCoverage =
+      queryTokens.length === 0
+        ? 0
+        : queryTokens.filter(
+            (token) =>
+              Math.max(tokenMatchScore(token, titleTokens), tokenMatchScore(token, artistTokens)) >
+              0
+          ).length / queryTokens.length;
+    const fuzzySimilarity = Math.max(
+      stringSimilarity(parsedQuery.normalized, titleNorm),
+      ...artistNorms.map((name) => stringSimilarity(parsedQuery.normalized, name)),
+      0
+    );
+    const features: RankingFeatures = {
+      exactTitle: literal.matchReasons.includes('exact_title'),
+      exactArtist: literal.matchReasons.includes('exact_artist'),
+      correctedTitle,
+      correctedTitleArtistConfirmed,
+      partialTitle:
+        literal.matchReasons.includes('title_starts_with') ||
+        literal.matchReasons.includes('title_contains') ||
+        literal.matchReasons.includes('title_all_tokens') ||
+        literal.matchReasons.includes('title_token_match'),
+      tokenCoverage,
+      fuzzySimilarity,
+      albumMatch:
+        Boolean(albumTitle) &&
+        (albumTitle === parsedQuery.normalized || albumTitle.includes(parsedQuery.normalized)),
+      providerRelevance,
+      popularity,
+      isrcIdentity: literal.matchReasons.some((reason) => reason.includes('identifier_match')),
+    };
+    const score =
+      baseScore > 0
+        ? baseScore * (1 + weight * popularity) + PROVIDER_TIEBREAK * providerRelevance
+        : 0;
     return {
       track,
-      score: baseScore > 0 ? baseScore * (1 + weight * popularity) : 0,
+      score,
       baseScore,
       popularity,
       confidence,
       matchReasons,
+      features,
+      ...(correctedTitle && correction ? { correction } : {}),
     };
   });
 
   ranked.sort((a, b) => b.score - a.score || a.track.id.localeCompare(b.track.id));
   return ranked;
+}
+
+/**
+ * Development-only explanation of a track ranking. Returns one row per
+ * candidate with the evidence used and the final position. Callers must not
+ * render this to normal users (see `__DEV__` use in the app).
+ */
+export interface SearchDiagnosticRow {
+  trackId: string;
+  providers: string[];
+  providerPosition?: number;
+  normalizedTitle: string;
+  normalizedArtist: string;
+  matchType: string;
+  correctionApplied?: string;
+  relevanceScore: number;
+  popularityScore: number;
+  dedupeIdentity: string;
+  finalPosition: number;
+}
+
+function bestMatchType(features: RankingFeatures): string {
+  if (features.isrcIdentity) return 'isrc_identity';
+  if (features.correctedTitleArtistConfirmed) return 'corrected_title_artist';
+  if (features.correctedTitle) return 'corrected_title';
+  if (features.exactTitle && features.exactArtist) return 'exact_title_artist';
+  if (features.exactTitle) return 'exact_title';
+  if (features.exactArtist) return 'exact_artist';
+  if (features.partialTitle) return 'partial_title';
+  if (features.tokenCoverage > 0) return 'token_match';
+  if (features.fuzzySimilarity >= 0.75) return 'fuzzy';
+  return 'unrelated';
+}
+
+function identityOf(track: CanonicalTrack): string {
+  if (track.isrc) return `isrc:${track.isrc.toUpperCase()}`;
+  const mbid = track.providerIds['musicbrainz'];
+  if (mbid) return `mbid:${mbid}`;
+  const provider = Object.keys(track.providerIds)[0];
+  if (provider) return `${provider}:${track.providerIds[provider]}`;
+  return `text:${normalizeText(track.title)}|${normalizeText(track.artists[0]?.name ?? '')}`;
+}
+
+export function diagnoseTrackSearch(
+  tracks: CanonicalTrack[],
+  query: string,
+  options?: TrackRankingOptions
+): SearchDiagnosticRow[] {
+  return rankTracksForQuery(tracks, query, options).map((entry, index) => ({
+    trackId: entry.track.id,
+    providers: Object.keys(entry.track.providerIds),
+    providerPosition: options?.providerPositionOf?.(entry.track),
+    normalizedTitle: normalizeText(entry.track.title),
+    normalizedArtist: normalizeText(entry.track.artists[0]?.name ?? ''),
+    matchType: bestMatchType(entry.features),
+    correctionApplied: entry.correction,
+    relevanceScore: Math.round(entry.baseScore * 100) / 100,
+    popularityScore: Math.round(entry.popularity * 100) / 100,
+    dedupeIdentity: identityOf(entry.track),
+    finalPosition: index + 1,
+  }));
 }
 
 /** A correction candidate: the text it exposes and how popular it is. */
@@ -660,7 +908,10 @@ export function deriveQueryCorrection(
     }
     if (bestToken !== token) {
       correctedAny = true;
-      confidenceSum += Math.min(1, bestScore);
+      // Confidence is the evidence margin over the literal spelling, not the
+      // raw score: a barely-better candidate must not act like a certain one.
+      const margin = Math.max(0, bestScore - literalEvidence);
+      confidenceSum += Math.min(1, margin * 6);
       confidenceCount += 1;
       if (!strongest || bestScore > strongest.score) {
         strongest = { from: token, to: bestToken, score: bestScore };

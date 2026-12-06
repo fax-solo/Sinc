@@ -341,6 +341,35 @@ describe('searchEngine', () => {
     expect(albums.albums?.data[0]?.title).toBe('Thriller');
   });
 
+  it('ranks a misspelled playlist name first', async () => {
+    vi.spyOn(deezer, 'searchPlaylists').mockResolvedValue([
+      {
+        id: 'deezer:other',
+        name: 'Something Else',
+        owner: { id: 'u1', name: 'Sinc' },
+        isCollaborative: false,
+        trackCount: 5,
+        providerIds: { deezer: '1' },
+        createdAt: '',
+        updatedAt: '',
+      },
+      {
+        id: 'deezer:chill',
+        name: 'Chill Vibes Only',
+        owner: { id: 'u2', name: 'Sinc' },
+        isCollaborative: false,
+        trackCount: 20,
+        providerIds: { deezer: '2' },
+        createdAt: '',
+        updatedAt: '',
+      },
+    ]);
+    vi.spyOn(audius, 'searchPlaylists').mockResolvedValue([]);
+
+    const playlists = await searchCatalog('chill vibs', 'playlists');
+    expect(playlists.playlists?.data[0]?.name).toBe('Chill Vibes Only');
+  });
+
   it('keeps ordering stable for equal scores', async () => {
     vi.spyOn(itunes, 'searchTracks').mockResolvedValue([
       track('b', 'itunes', 'After Dark'),

@@ -141,6 +141,11 @@ export interface NativeDownloaderModule {
   recover?(jobId: string): Promise<NativeDownloadResult | null>;
   /** Clears the recovery journal after the completed row is persisted. */
   ack?(jobId: string): Promise<void>;
+  /**
+   * Retries publication of an already downloaded/prepared file (no transfer).
+   * Resolves null when there is nothing recoverable.
+   */
+  republish?(jobId: string): Promise<NativeDownloadResult | null>;
   addProgressListener(listener: (event: NativeDownloadProgress) => void): () => void;
 }
 
@@ -223,7 +228,8 @@ export interface NativeDownloadActionEvent {
 }
 
 /** Work that happens after the byte transfer but before completion. */
-export type NativeDownloadStage = 'processing' | 'tagging' | 'validating';
+export type NativeDownloadStage =
+  'processing' | 'tagging' | 'converting' | 'validating' | 'publishing';
 
 export interface NativeDownloadStageEvent {
   jobId: string;
