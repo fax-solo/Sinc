@@ -1,23 +1,39 @@
 /**
  * Search quality benchmark.
  *
- * Runs a diverse dataset (210+ cases) through two engines:
+ * Runs a diverse dataset through two engines:
  * - baseline: the pre-upgrade naive matcher (substring + title/artist boost);
- * - current:  the shipped scoring + dedup pipeline.
+ * - current:  the shipped scoring + dedup + typo-correction + popularity
+ *   pipeline (the same shared ranking `searchCatalog` uses for tracks).
  *
- * Metrics: Precision@5, Recall@10, MRR, NDCG@10.
+ * Metrics: Precision@5, Recall@10, MRR, NDCG@10, latency and provider
+ * request counts.
  */
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CanonicalTrack } from '@sinc/shared';
-import { mergeAndDedupeTracks } from '@sinc/shared';
+import {
+  buildPopularityNormalizer,
+  deriveQueryCorrection,
+  rankTracksForQuery,
+  trackPopularitySignals,
+} from '@sinc/shared';
+import { clearAllProviderCaches } from '../providers/cache';
+import { audius } from '../providers/audius';
+import { deezer } from '../providers/deezer';
+import { itunes } from '../providers/itunes';
+import { resetSearchEngineState, searchCatalog } from './searchEngine';
+import { mamasotaPool } from './searchFixtures';
 
 export interface BenchmarkCase {
   id: string;
   query: string;
   expectedRelevantIds: string[];
   tracks: CanonicalTrack[];
-  /** "typo" cases exercise fuzzy retrieval; absent means exact/spelling-safe. */
-  kind?: 'exact' | 'typo';
+  /**
+   * "typo" cases exercise fuzzy retrieval, "popular" cases exercise the
+   * popularity lift; absent means exact/spelling-safe.
+   */
+  kind?: 'exact' | 'typo' | 'popular';
 }
 
 const mockTrack = (
@@ -404,6 +420,47 @@ const TYPO_CASES: BenchmarkCase[] = [
   },
 ];
 
+/** Popular vs obscure pairs and the real `mamasota` regression. */
+function buildPopularityCases(): BenchmarkCase[] {
+  const cases: BenchmarkCase[] = [];
+  const pairs = [
+    ['Sunrise Avenue', 'Nova', 'Unknown Band', 800_000, 2_000],
+    ['Midnight City', 'M83', 'Local Cover Act', 600_000, 500],
+    ['Golden Hour', 'Jvke', 'Garage Project', 450_000, 100],
+  ] as const;
+  for (const [title, popularArtist, obscureArtist, popularRank, obscureRank] of pairs) {
+    const popular = mockTrack('pop', title, popularArtist, {
+      providerMetadata: { deezerRank: popularRank },
+    });
+    const obscure = mockTrack('obscure', title, obscureArtist, {
+      providerMetadata: { deezerRank: obscureRank },
+    });
+    cases.push({
+      id: `popular-${title}`,
+      kind: 'popular',
+      query: title,
+      expectedRelevantIds: [popular.id],
+      tracks: [obscure, popular],
+    });
+  }
+
+  // The exact reported regression: "mamasota" must surface Mamazota first.
+  const pool = mamasotaPool();
+  const targetIds = pool
+    .filter((entry) => entry.title === 'MamaZota' && entry.artists[0]?.name === 'Arlene MC')
+    .map((entry) => entry.id);
+  cases.push({
+    id: 'popular-mamasota',
+    kind: 'popular',
+    query: 'mamasota',
+    expectedRelevantIds: targetIds,
+    tracks: pool,
+  });
+  return cases;
+}
+
+export const POPULARITY_BENCHMARK_DATASET: BenchmarkCase[] = buildPopularityCases();
+
 export const EXACT_BENCHMARK_DATASET: BenchmarkCase[] = [
   ...buildGeneratedCases(),
   ...buildArabicCases(),
@@ -415,6 +472,7 @@ export const TYPO_BENCHMARK_DATASET: BenchmarkCase[] = TYPO_CASES;
 export const BENCHMARK_DATASET: BenchmarkCase[] = [
   ...EXACT_BENCHMARK_DATASET,
   ...TYPO_BENCHMARK_DATASET,
+  ...POPULARITY_BENCHMARK_DATASET,
 ];
 
 // ---------------------------------------------------------------------------
@@ -451,8 +509,23 @@ function baselineRank(query: string, tracks: CanonicalTrack[]): CanonicalTrack[]
     .map((entry) => entry.track);
 }
 
+/**
+ * The shipped pipeline: derive a supported typo correction from the pool and
+ * rank with the shared relevance + popularity engine.
+ */
 function currentRank(query: string, tracks: CanonicalTrack[]): CanonicalTrack[] {
-  return mergeAndDedupeTracks(tracks, query);
+  const popularityOf = buildPopularityNormalizer(tracks, trackPopularitySignals);
+  const correction = deriveQueryCorrection(
+    query,
+    tracks.map((entry, index) => ({
+      texts: [entry.title, ...entry.artists.map((artist) => artist.name)],
+      popularity: popularityOf(entry),
+      providerPosition: index,
+    }))
+  );
+  return rankTracksForQuery(tracks, query, {
+    correctedQuery: correction?.corrected,
+  }).map((entry) => entry.track);
 }
 
 // ---------------------------------------------------------------------------
@@ -561,6 +634,8 @@ describe('Search Quality Benchmark', () => {
     const exactCurrent = evaluateTimed(EXACT_BENCHMARK_DATASET, currentRank);
     const typoBaseline = evaluateTimed(TYPO_BENCHMARK_DATASET, baselineRank);
     const typoCurrent = evaluateTimed(TYPO_BENCHMARK_DATASET, currentRank);
+    const popularBaseline = evaluateTimed(POPULARITY_BENCHMARK_DATASET, baselineRank);
+    const popularCurrent = evaluateTimed(POPULARITY_BENCHMARK_DATASET, currentRank);
 
     console.log('\n================ SEARCH BENCHMARK ================');
     console.log(
@@ -571,6 +646,7 @@ describe('Search Quality Benchmark', () => {
     );
     console.log(formatRow('Exact', exactBaseline, exactCurrent));
     console.log(formatRow('Typo', typoBaseline, typoCurrent));
+    console.log(formatRow('Popular', popularBaseline, popularCurrent));
     console.log(
       formatRow(
         'All',
@@ -583,6 +659,10 @@ describe('Search Quality Benchmark', () => {
     // Typo retrieval is the regression this benchmark exists to protect.
     expect(typoCurrent.mrr).toBeGreaterThan(typoBaseline.mrr);
     expect(typoCurrent.ndcgAt10).toBeGreaterThan(typoBaseline.ndcgAt10);
+
+    // The reported "mamasota" case and popular-vs-obscure pairs.
+    expect(popularCurrent.mrr).toBeGreaterThan(popularBaseline.mrr);
+    expect(popularCurrent.ndcgAt10).toBeGreaterThan(popularBaseline.ndcgAt10);
 
     // Fuzzy matching must not trade away exact-query precision.
     expect(exactCurrent.mrr).toBeGreaterThanOrEqual(exactBaseline.mrr - 0.005);
@@ -598,5 +678,73 @@ describe('Search Quality Benchmark', () => {
   it('ranks the expected track first for most cases', () => {
     const current = evaluate(BENCHMARK_DATASET, currentRank);
     expect(current.mrr).toBeGreaterThanOrEqual(0.7);
+  });
+});
+
+describe('Provider request budget', () => {
+  beforeEach(() => {
+    clearAllProviderCaches();
+    resetSearchEngineState();
+    vi.restoreAllMocks();
+  });
+
+  it('measures provider requests for exact, typo, correction and cached searches', async () => {
+    const itunesMock = vi.spyOn(itunes, 'searchTracks');
+    const deezerMock = vi.spyOn(deezer, 'searchTracks');
+    const audiusMock = vi.spyOn(audius, 'searchTracks');
+
+    const count = () =>
+      itunesMock.mock.calls.length + deezerMock.mock.calls.length + audiusMock.mock.calls.length;
+
+    // 1) Exact query with a strong hit: one request per provider.
+    itunesMock.mockResolvedValue([mockTrack('exact', 'Blinding Lights', 'The Weeknd')]);
+    deezerMock.mockResolvedValue([]);
+    audiusMock.mockResolvedValue([]);
+    await searchCatalog('Blinding Lights', 'tracks');
+    const exactRequests = count();
+
+    // 2) Typo query whose target is already retrieved: still one each.
+    clearAllProviderCaches();
+    resetSearchEngineState();
+    itunesMock.mockClear();
+    deezerMock.mockClear();
+    audiusMock.mockClear();
+    itunesMock.mockResolvedValue([]);
+    deezerMock.mockResolvedValue(mamasotaPool());
+    audiusMock.mockResolvedValue([]);
+    await searchCatalog('mamasota', 'tracks');
+    const typoRequests = count();
+
+    // 3) Typo query with no target and a known spelling: one correction round.
+    clearAllProviderCaches();
+    resetSearchEngineState();
+    itunesMock.mockClear();
+    deezerMock.mockClear();
+    audiusMock.mockClear();
+    itunesMock.mockResolvedValue([]);
+    deezerMock.mockResolvedValue([]);
+    audiusMock.mockResolvedValue([]);
+    await searchCatalog('mamasota', 'tracks', undefined, { vocabulary: () => ['mamazota'] });
+    const correctionRequests = count();
+
+    // 4) Repeating the same search adds zero requests (both pages cached).
+    itunesMock.mockClear();
+    deezerMock.mockClear();
+    audiusMock.mockClear();
+    await searchCatalog('mamasota', 'tracks', undefined, { vocabulary: () => ['mamazota'] });
+    const cachedRequests = count();
+
+    console.log('\n============ PROVIDER REQUEST BUDGET ============');
+    console.log(`Exact query (target found)      | ${exactRequests}`);
+    console.log(`Typo query (target in results)  | ${typoRequests}`);
+    console.log(`Typo query (correction round)   | ${correctionRequests}`);
+    console.log(`Repeated search (fully cached)  | ${cachedRequests}`);
+    console.log('=================================================\n');
+
+    expect(exactRequests).toBe(3);
+    expect(typoRequests).toBe(3);
+    // Literal round + exactly one corrected round.
+    expect(correctionRequests).toBe(6);
+    expect(cachedRequests).toBe(0);
   });
 });

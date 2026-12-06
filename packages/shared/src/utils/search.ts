@@ -7,7 +7,12 @@
  * - Smart track deduplication with provider ID merging
  */
 
-import type { CanonicalAlbum, CanonicalPlaylist, CanonicalTrack } from '../types/index.js';
+import type {
+  CanonicalAlbum,
+  CanonicalArtist,
+  CanonicalPlaylist,
+  CanonicalTrack,
+} from '../types/index.js';
 import { compactText, normalizeText, tokenize } from './text.js';
 
 export type SearchConfidence = 'high' | 'medium' | 'low';
@@ -375,6 +380,303 @@ export function suggestSpelling(
   });
 
   return changed ? corrected.join(' ') : null;
+}
+
+// ---------------------------------------------------------------------------
+// Popularity-aware ranking
+// ---------------------------------------------------------------------------
+
+/** One provider-attributed popularity value. Never compared across providers. */
+export interface PopularitySignal {
+  provider: string;
+  value: number;
+}
+
+function numericMetadata(
+  metadata: Record<string, unknown> | undefined,
+  key: string
+): number | null {
+  const value = metadata?.[key];
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/**
+ * Raw popularity evidence carried by a canonical track, with its source.
+ * Deezer's `rank` and Audius engagement counts are the only real signals the
+ * current providers return; iTunes has no equivalent and is simply neutral.
+ */
+export function trackPopularitySignals(track: CanonicalTrack): PopularitySignal[] {
+  const signals: PopularitySignal[] = [];
+  const meta = track.providerMetadata;
+  const deezerRank = numericMetadata(meta, 'deezerRank');
+  if (deezerRank != null) signals.push({ provider: 'deezer', value: deezerRank });
+  const plays = numericMetadata(meta, 'audiusPlayCount') ?? 0;
+  const favorites = numericMetadata(meta, 'audiusFavoriteCount') ?? 0;
+  if (plays > 0 || favorites > 0) {
+    // Favorites are rarer than plays, so they weigh more. Still Audius-only.
+    signals.push({ provider: 'audius', value: plays + favorites * 3 });
+  }
+  return signals;
+}
+
+/** Artist-level signals, keeping Deezer fans and Audius followers separate. */
+export function artistPopularitySignals(artist: CanonicalArtist): PopularitySignal[] {
+  const signals: PopularitySignal[] = [];
+  const fans = numericMetadata(artist.providerMetadata, 'deezerFans');
+  if (fans != null) signals.push({ provider: 'deezer', value: fans });
+  const followers = numericMetadata(artist.providerMetadata, 'audiusFollowers');
+  if (followers != null) signals.push({ provider: 'audius', value: followers });
+  if (signals.length === 0 && artist.popularityScore && artist.popularityScore > 0) {
+    // Legacy rows only stored one number; attribute it to the id we do have.
+    const provider = Object.keys(artist.providerIds)[0];
+    if (provider) signals.push({ provider, value: artist.popularityScore });
+  }
+  return signals;
+}
+
+/**
+ * Builds a pool-relative popularity normalizer. Each provider's values are
+ * log-compressed and min-max scaled among that provider's own results, so a
+ * Deezer rank is never compared with an Audius play count, and relative
+ * magnitude is preserved instead of collapsing into rank buckets.
+ * Items with no signal at all are neutral (0.5), never penalized.
+ */
+export function buildPopularityNormalizer<T>(
+  items: T[],
+  signalsOf: (item: T) => PopularitySignal[]
+): (item: T) => number {
+  const byProvider = new Map<string, number[]>();
+  const signalsByItem = new Map<T, PopularitySignal[]>();
+  for (const item of items) {
+    const signals = signalsOf(item);
+    signalsByItem.set(item, signals);
+    for (const signal of signals) {
+      const list = byProvider.get(signal.provider) ?? [];
+      list.push(Math.log1p(signal.value));
+      byProvider.set(signal.provider, list);
+    }
+  }
+  const boundsByProvider = new Map<string, { min: number; max: number }>();
+  for (const [provider, values] of byProvider) {
+    boundsByProvider.set(provider, {
+      min: Math.min(...values),
+      max: Math.max(...values),
+    });
+  }
+  const NEUTRAL = 0.5;
+  return (item: T) => {
+    const signals = signalsByItem.get(item) ?? signalsOf(item);
+    let best = NEUTRAL;
+    let found = false;
+    for (const signal of signals) {
+      const bounds = boundsByProvider.get(signal.provider);
+      // A single value carries no relative information: stay neutral.
+      if (!bounds || bounds.max - bounds.min < 1e-9) continue;
+      const value = Math.log1p(signal.value);
+      const normalized = Math.min(1, Math.max(0, (value - bounds.min) / (bounds.max - bounds.min)));
+      best = found ? Math.max(best, normalized) : normalized;
+      found = true;
+    }
+    return found ? best : NEUTRAL;
+  };
+}
+
+export const DEFAULT_POPULARITY_WEIGHT = 0.15;
+
+export interface TrackRankingOptions {
+  /** A strongly supported spelling correction of the query. */
+  correctedQuery?: string;
+  /** How much popularity may lift a relevant result; 0 disables it. */
+  popularityWeight?: number;
+  /** Skip deduplication when the caller already merged the pool. */
+  dedupe?: boolean;
+}
+
+export interface RankedTrack extends ScoredTrack {
+  /** Relevance before the popularity adjustment. */
+  baseScore: number;
+  /** Pool-relative popularity in [0,1]; 0.5 is neutral. */
+  popularity: number;
+}
+
+/**
+ * The ranking pipeline used by every search surface: dedupe, score literally,
+ * optionally re-score against a supported typo correction, then apply a
+ * bounded popularity lift.
+ *
+ * Popularity is multiplicative and only applies to tracks with real relevance,
+ * so it can reorder similarly relevant results but can never move an
+ * unrelated track above a strong match. Missing popularity is neutral.
+ */
+export function rankTracksForQuery(
+  tracks: CanonicalTrack[],
+  query: string,
+  options?: TrackRankingOptions
+): RankedTrack[] {
+  const merged = options?.dedupe === false ? tracks : mergeAndDedupeTracks(tracks);
+  const popularityOf = buildPopularityNormalizer(merged, trackPopularitySignals);
+  const weight = Math.max(0, options?.popularityWeight ?? DEFAULT_POPULARITY_WEIGHT);
+  const correction =
+    options?.correctedQuery && normalizeText(options.correctedQuery) !== normalizeText(query)
+      ? options.correctedQuery
+      : null;
+
+  const ranked = merged.map((track) => {
+    const literal = scoreTrack(query, track);
+    const matchReasons = [...literal.matchReasons];
+    let baseScore = literal.score;
+    let confidence = literal.confidence;
+    if (correction) {
+      const corrected = scoreTrack(correction, track);
+      const strongCorrection =
+        corrected.matchReasons.includes('exact_title') ||
+        corrected.matchReasons.includes('exact_artist');
+      if (strongCorrection && corrected.score > baseScore) {
+        baseScore = corrected.score;
+        matchReasons.push('typo_corrected_query');
+        if (confidence === 'low') confidence = 'medium';
+      }
+    }
+    const popularity = popularityOf(track);
+    return {
+      track,
+      score: baseScore > 0 ? baseScore * (1 + weight * popularity) : 0,
+      baseScore,
+      popularity,
+      confidence,
+      matchReasons,
+    };
+  });
+
+  ranked.sort((a, b) => b.score - a.score || a.track.id.localeCompare(b.track.id));
+  return ranked;
+}
+
+/** A correction candidate: the text it exposes and how popular it is. */
+export interface CorrectionCandidate {
+  texts: string[];
+  /** Pool-relative popularity in [0,1]; omit when unknown. */
+  popularity?: number;
+  /** 0-based position in the provider's own relevance order, when known. */
+  providerPosition?: number;
+}
+
+export interface QueryCorrection {
+  /** The rewritten query (only corrected tokens replaced). */
+  corrected: string;
+  /** 0..1 support for the rewrite. */
+  confidence: number;
+  from: string;
+  to: string;
+}
+
+/**
+ * Derives a "did you mean" correction from the candidate pool itself.
+ *
+ * A token is corrected only when the replacement is a real typo (bounded
+ * Damerau distance, not a prefix/extension) AND its combined evidence
+ * (similarity + popularity + provider position) beats the literal token's
+ * evidence. Provider position breaks ties between equally close spellings
+ * ("mamazota" #1 vs "mamasita" #22); popularity separates a typo from a
+ * correctly spelled word that merely resembles another.
+ */
+export function deriveQueryCorrection(
+  query: string,
+  candidates: Iterable<CorrectionCandidate>,
+  vocabulary?: Iterable<string>
+): QueryCorrection | null {
+  const tokens = normalizeText(query).split(' ').filter(Boolean);
+  if (tokens.length === 0) return null;
+
+  const counts = new Map<string, number>();
+  const popularity = new Map<string, number>();
+  const positions = new Map<string, number>();
+  const addText = (text: string, pop?: number, position?: number) => {
+    for (const token of normalizeText(text).split(' ')) {
+      if (token.length < 4) continue;
+      counts.set(token, (counts.get(token) ?? 0) + 1);
+      if (pop !== undefined) popularity.set(token, Math.max(popularity.get(token) ?? 0, pop));
+      if (position !== undefined) {
+        positions.set(token, Math.min(positions.get(token) ?? Number.POSITIVE_INFINITY, position));
+      }
+    }
+  };
+  for (const candidate of candidates) {
+    for (const text of candidate.texts) {
+      addText(text, candidate.popularity, candidate.providerPosition);
+    }
+  }
+  for (const entry of vocabulary ?? []) addText(entry);
+
+  // A provider's own order is meaningful but decays fast: #1 is strong
+  // evidence, #20 barely matters.
+  const positionScore = (token: string): number => {
+    const position = positions.get(token);
+    return position === undefined ? 0 : Math.exp(-position / 8);
+  };
+  // Missing popularity is neutral (0.5), matching the ranking lift.
+  const popularityScore = (token: string): number =>
+    popularity.has(token) ? (popularity.get(token) ?? 0) : 0.5;
+  const evidence = (similarity: number, token: string): number =>
+    similarity + 0.8 * popularityScore(token) + 0.5 * positionScore(token);
+
+  let correctedAny = false;
+  let confidenceSum = 0;
+  let confidenceCount = 0;
+  let strongest: { from: string; to: string; score: number } | undefined;
+
+  const correctedTokens = tokens.map((token) => {
+    if (token.length < 4 || SEARCH_STOPWORDS.has(token)) return token;
+    // A literal token nobody returned has no popularity/position evidence of
+    // its own; only a real occurrence can defend the original spelling.
+    const literalEvidence = (counts.has(token) ? evidence(1, token) : 1) + 0.02;
+    let bestToken = token;
+    let bestScore = 0;
+    for (const [candidate, count] of counts) {
+      if (candidate === token) continue;
+      if (Math.abs(candidate.length - token.length) > 2) continue;
+      // Partial words and extensions are not misspellings.
+      if (candidate.startsWith(token) || token.startsWith(candidate)) continue;
+      const maxLen = Math.max(token.length, candidate.length);
+      const budget = typoBudget(maxLen);
+      if (budget === 0) continue;
+      const distance = damerauLevenshteinDistance(token, candidate, budget);
+      if (distance === 0 || distance > budget) continue;
+      const similarity = 1 - distance / maxLen;
+      if (similarity <= 0.8) continue;
+      // Evidence: repeated spelling, a single edit on a long word, or a
+      // clearly more popular candidate than the literal token.
+      const support =
+        count >= 2 ||
+        (distance === 1 && Math.min(token.length, candidate.length) >= 6) ||
+        (popularity.get(candidate) ?? 0) >= (popularity.get(token) ?? 0) + 0.2;
+      if (!support) continue;
+      const score = evidence(similarity, candidate);
+      if (score <= literalEvidence) continue;
+      if (score > bestScore) {
+        bestScore = score;
+        bestToken = candidate;
+      }
+    }
+    if (bestToken !== token) {
+      correctedAny = true;
+      confidenceSum += Math.min(1, bestScore);
+      confidenceCount += 1;
+      if (!strongest || bestScore > strongest.score) {
+        strongest = { from: token, to: bestToken, score: bestScore };
+      }
+    }
+    return bestToken;
+  });
+
+  if (!correctedAny || !strongest) return null;
+  const chosen: { from: string; to: string; score: number } = strongest;
+  return {
+    corrected: correctedTokens.join(' '),
+    confidence: Math.min(1, confidenceSum / Math.max(1, confidenceCount)),
+    from: chosen.from,
+    to: chosen.to,
+  };
 }
 
 /** Exact identifier matches (ISRC or MusicBrainz recording MBID) outrank text. */

@@ -588,7 +588,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         // Tell the JS store the transfer began — the row flips from
         // "resolving" to a ticking bar NOW, not at the first stderr % line.
         SincDownloads.postTransferStarted(jobId)
-        val result = try {
+        var result = try {
           downloadInternal(
             targetUrl,
             File(outDir, destinationFileName),
@@ -671,6 +671,16 @@ class SincYtModule(reactContext: ReactApplicationContext) :
             validation.message ?: "Downloaded song was too short or too long compared to the original version"
           )
         }
+        // WebM audio cannot be inserted into MediaStore's audio collection
+        // (audio/webm is unknown to Android's MimeTypeMap and .webm maps to
+        // video/webm). Convert BEFORE fingerprinting/publishing so verification
+        // and the recorded localUri describe the bytes that are actually kept.
+        // A failed conversion keeps the original and reports a clear error.
+        val prepared = SincAudioPublication.prepareForPublication(result.file)
+        if (prepared.error != null) {
+          throw PublicationFailedException(prepared.error)
+        }
+        result = result.copy(file = prepared.file, mimeType = prepared.mimeType)
         // Duration is not identity: a different recording/cover can pass every
         // metadata and length gate. Require the finished audio to contain the
         // catalog preview before tagging or publishing it. A missing preview is
@@ -766,7 +776,9 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           throw DownloadCancelledException("Download cancelled")
         }
         if (!publication.success) {
-          result.file.delete()
+          // Keep the finished private file: it is valid audio, and a retry
+          // must not need to download the song again just because MediaStore
+          // refused to publish it.
           throw PublicationFailedException(
             publication.error ?: "Could not publish to Music/Sinc"
           )
@@ -2657,7 +2669,13 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           }
         }
         else -> {
-          if (transcodeToMp3(raw, mp3Target, title, artist, album, cover)) {
+          // WebM/Opus and friends: a lossless Ogg remux is preferred over a
+          // lossy transcode whenever the codec allows it. The processor
+          // validates the output and keeps the original if it cannot.
+          val prepared = SincAudioPublication.prepareForPublication(raw)
+          if (prepared.converted) {
+            prepared.file
+          } else if (transcodeToMp3(raw, mp3Target, title, artist, album, cover)) {
             raw.delete()
             mp3Target
           } else {

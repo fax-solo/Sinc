@@ -57,6 +57,8 @@ interface DeezerTrack {
   explicit_lyrics?: boolean;
   preview?: string;
   isrc?: string;
+  /** Deezer popularity ranking (0..~1,000,000; higher is more popular). */
+  rank?: number;
   artist?: DeezerArtist;
   album?: DeezerAlbum & { release_date?: string };
 }
@@ -86,6 +88,10 @@ function toArtist(a: DeezerArtist | undefined): CanonicalArtist {
     providerIds: { deezer: String(a.id) },
     genres: [],
     artworkUrl: a.picture_medium ?? a.picture_big,
+    // Source-attributed: normalized against other Deezer artists only.
+    ...(typeof a.nb_fan === 'number' && a.nb_fan > 0
+      ? { providerMetadata: { deezerFans: a.nb_fan } }
+      : {}),
   };
 }
 
@@ -155,6 +161,9 @@ function toTrack(t: DeezerTrack): CanonicalTrack {
     releaseDate: t.release_date,
     explicit: t.explicit_lyrics === true,
     isrc: typeof t.isrc === 'string' && t.isrc.trim() ? t.isrc.trim() : undefined,
+    ...(typeof t.rank === 'number' && t.rank > 0
+      ? { providerMetadata: { deezerRank: t.rank } }
+      : {}),
   };
 }
 

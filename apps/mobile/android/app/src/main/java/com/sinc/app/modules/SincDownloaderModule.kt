@@ -406,8 +406,25 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
               promise.reject("DOWNLOAD_CANCELLED", "Download cancelled")
               return
             }
-            val extension = SincAudioContainer.normalizeExtension(finalFile.extension)
-            val mimeType = SincAudioContainer.mimeForExtension(extension)
+            // WebM audio cannot be inserted into MediaStore's audio collection
+            // (audio/webm is unknown to Android's MimeTypeMap and .webm maps
+            // to video/webm). Convert losslessly to Ogg, or to AAC as a last
+            // resort, BEFORE probing and publishing. A failed conversion keeps
+            // the original and reports a clear error instead of pretending.
+            val prepared = SincAudioPublication.prepareForPublication(finalFile)
+            if (prepared.error != null) {
+              SincDownloads.end(
+                jobId,
+                SincDownloads.OUTCOME_FAILED,
+                prepared.error,
+                generation,
+              )
+              promise.reject("PUBLISH_FAILED", prepared.error)
+              return
+            }
+            finalFile = prepared.file
+            val extension = prepared.extension
+            val mimeType = prepared.mimeType
             val displayName = publicNameWithExtension(publicName, extension)
             SincDownloads.postStage(jobId, "validating")
             // Real duration of the saved file. Reject a preview/compilation
@@ -540,7 +557,9 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
               return
             }
             if (!publication.success) {
-              finalFile.delete()
+              // Keep the finished private file: it is valid audio, and the
+              // next attempt must not have to download the song again just
+              // because MediaStore refused to publish it.
               SincDownloads.end(
                 jobId,
                 SincDownloads.OUTCOME_FAILED,

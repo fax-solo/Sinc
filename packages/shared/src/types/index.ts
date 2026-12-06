@@ -5,6 +5,12 @@ export interface CanonicalArtist {
   providerIds: Record<string, string>;
   genres: string[];
   popularityScore?: number;
+  /**
+   * Provider-attributed metrics (e.g. `deezerFans`, `audiusFollowers`).
+   * Values from different providers are normalized separately and never
+   * compared as raw counts.
+   */
+  providerMetadata?: Record<string, unknown>;
 }
 
 export interface CanonicalAlbum {

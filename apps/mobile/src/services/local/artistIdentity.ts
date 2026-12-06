@@ -23,10 +23,7 @@ export interface ArtistIdentityCandidate {
   aliases?: string[];
 }
 
-export function areSameArtist(
-  a: ArtistIdentityCandidate,
-  b: ArtistIdentityCandidate
-): boolean {
+export function areSameArtist(a: ArtistIdentityCandidate, b: ArtistIdentityCandidate): boolean {
   // 1. Direct provider identifier match
   for (const [provider, idA] of Object.entries(a.providerIds)) {
     const idB = b.providerIds[provider];
@@ -68,11 +65,7 @@ export function areSameArtist(
   }
 
   // 4. Collision guard: if both have countries and they differ
-  if (
-    a.country &&
-    b.country &&
-    a.country.toUpperCase() !== b.country.toUpperCase()
-  ) {
+  if (a.country && b.country && a.country.toUpperCase() !== b.country.toUpperCase()) {
     return false;
   }
 
@@ -80,12 +73,12 @@ export function areSameArtist(
   // do not merge very different entities (e.g. Classical vs Death Metal)
   if (a.genres?.length && b.genres?.length) {
     const tokensA = new Set(
-      a.genres
-        .flatMap((g) => normalizeText(g).split(/\s+/))
-        .filter((t) => t.length > 2)
+      a.genres.flatMap((g) => normalizeText(g).split(/\s+/)).filter((t) => t.length > 2)
     );
     const hasOverlap = b.genres.some((g) => {
-      const tokensB = normalizeText(g).split(/\s+/).filter((t) => t.length > 2);
+      const tokensB = normalizeText(g)
+        .split(/\s+/)
+        .filter((t) => t.length > 2);
       return tokensB.some((t) => tokensA.has(t));
     });
     if (!hasOverlap) {
@@ -126,7 +119,13 @@ export function deduplicateArtists(artists: CanonicalArtist[]): CanonicalArtist[
         artworkUrl: existing.artworkUrl || artist.artworkUrl,
         providerIds: { ...existing.providerIds, ...artist.providerIds },
         genres: Array.from(new Set([...existing.genres, ...artist.genres])),
-        popularityScore: Math.max(existing.popularityScore ?? 0, artist.popularityScore ?? 0) || undefined,
+        popularityScore:
+          Math.max(existing.popularityScore ?? 0, artist.popularityScore ?? 0) || undefined,
+        // Keep each provider's metric attributed instead of collapsing them.
+        providerMetadata: {
+          ...existing.providerMetadata,
+          ...artist.providerMetadata,
+        },
       };
     } else {
       merged.push({ ...artist });

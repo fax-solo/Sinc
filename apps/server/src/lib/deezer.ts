@@ -22,6 +22,8 @@ interface DeezerTrack {
   explicit_lyrics?: boolean;
   genre_id?: number;
   preview?: string;
+  /** Deezer popularity ranking (0..~1,000,000; higher is more popular). */
+  rank?: number;
   artist?: { id: number; name: string; picture_medium?: string; picture_big?: string };
   album?: {
     id: number;
@@ -167,6 +169,9 @@ function toTrack(t: DeezerTrack): CanonicalTrack {
     providerIds: { deezer: String(t.id) },
     releaseDate: t.release_date,
     explicit: t.explicit_lyrics === true,
+    ...(typeof t.rank === 'number' && t.rank > 0
+      ? { providerMetadata: { deezerRank: t.rank } }
+      : {}),
   };
 }
 

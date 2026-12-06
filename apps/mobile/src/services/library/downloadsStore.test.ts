@@ -1699,6 +1699,36 @@ describe('downloadsStore (local)', () => {
     expect(downloaderMock.download).toHaveBeenCalledTimes(2);
   });
 
+  it('does not automatically download again after a publication failure', async () => {
+    vi.useFakeTimers();
+    try {
+      findArchive.mockResolvedValueOnce({
+        url: 'https://archive.org/download/x/publish-once.mp3',
+        provider: 'archive',
+        mimeType: 'audio/mpeg',
+      });
+      downloaderMock.download.mockRejectedValueOnce(
+        Object.assign(new Error('Could not publish to Music/Sinc'), {
+          code: 'PUBLISH_FAILED',
+        })
+      );
+
+      const pending = useDownloadsStore.getState().downloadTrack(track('itunes:publish-once'));
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await pending;
+
+      const record = useDownloadsStore.getState().getDownload('itunes:publish-once');
+      expect(record?.phase).toBe('failed');
+      expect(record?.failureCategory).toBe('PUBLICATION_FAILED');
+      // Exactly one transfer: a publication verdict must not loop.
+      expect(downloaderMock.download).toHaveBeenCalledTimes(1);
+      expect(ytMock.download).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('classifies failures and only retries categories a retry can fix', () => {
     expect(classifyDownloadFailure(Object.assign(new Error(''), { code: 'PUBLISH_FAILED' }))).toBe(
       'PUBLICATION_FAILED'

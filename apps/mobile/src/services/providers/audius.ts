@@ -109,6 +109,9 @@ function toArtist(user: AudiusUser | undefined): CanonicalArtist {
     providerIds,
     genres: [],
     popularityScore: user?.follower_count,
+    ...(typeof user?.follower_count === 'number' && user.follower_count > 0
+      ? { providerMetadata: { audiusFollowers: user.follower_count } }
+      : {}),
   };
 }
 

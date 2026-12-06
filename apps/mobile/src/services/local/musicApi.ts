@@ -15,7 +15,7 @@ import type {
   CanonicalTrack,
   TrackLyrics,
 } from '@sinc/shared';
-import { normalizeText, suggestSpelling } from '@sinc/shared';
+import { normalizeText } from '@sinc/shared';
 import { config } from '../../app/config';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import { useDownloadsStore } from '../../services/library/downloadsStore';
@@ -1096,7 +1096,9 @@ export const musicApi = {
   ): Promise<SearchResults> {
     return searchCatalog(query, type, signal, {
       ...options,
-      correctQuery: (input) => suggestSpelling(input, localSearchVocabulary()),
+      // Library/downloads/follows power "did you mean" corrections; the
+      // engine reads it lazily and only when a correction is considered.
+      vocabulary: localSearchVocabulary,
     });
   },
 

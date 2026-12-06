@@ -7,6 +7,7 @@ export const ArtistSchema = z.object({
   providerIds: z.record(z.string()),
   genres: z.array(z.string()),
   popularityScore: z.number().optional(),
+  providerMetadata: z.record(z.unknown()).optional(),
 });
 
 export const AlbumSchema = z.object({

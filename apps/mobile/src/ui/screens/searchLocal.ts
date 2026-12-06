@@ -2,6 +2,31 @@ import { scoreEntityName } from '@sinc/shared';
 import type { CanonicalAlbum, CanonicalArtist, CanonicalTrack } from '@sinc/shared';
 import type { LocalPlaylist } from '../../services/library/libraryStore';
 
+/** Minimum relevance before the UI may call one row "Top result". */
+export const TOP_RESULT_MIN_SCORE = 80;
+/** The leader must be this much stronger than the runner-up. */
+export const TOP_RESULT_LEAD_RATIO = 1.15;
+
+export interface RankedTrackLike {
+  track: { id: string };
+  score: number;
+  confidence?: 'high' | 'medium' | 'low';
+}
+
+/**
+ * Picks the single clearly-best result, or null when the search is not
+ * confident enough. Showing a "Top result" for a weak or ambiguous query
+ * would be a guess, not a result.
+ */
+export function pickTopResult<T extends RankedTrackLike>(rows: T[]): T | null {
+  const [first, second] = rows;
+  if (!first) return null;
+  if (first.score < TOP_RESULT_MIN_SCORE) return null;
+  const confident = first.confidence === 'high' || first.score >= 120;
+  const clearlyAhead = !second || first.score >= second.score * TOP_RESULT_LEAD_RATIO;
+  return confident && clearlyAhead ? first : null;
+}
+
 export interface LocalSearchResults {
   tracks: CanonicalTrack[];
   artists: CanonicalArtist[];

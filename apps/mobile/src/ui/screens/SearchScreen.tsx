@@ -31,7 +31,7 @@ import { openSongMenu } from '../songMenu/songMenuStore';
 import { parseSpotifyUrl, openSpotifyUrl } from '../../services/providers/spotifyUrl';
 import { TrackSelectionFooter } from '../selection/TrackSelectionFooter';
 import { useTrackSelection } from '../selection/useTrackSelection';
-import { searchLocalLibrary } from './searchLocal';
+import { pickTopResult, searchLocalLibrary } from './searchLocal';
 import type { MainTabParamList, RootStackParamList } from '../../app/navigation/types';
 
 const FILTERS: Array<{ label: string; value: SearchType }> = [
@@ -195,12 +195,22 @@ export function SearchScreen() {
     () => new Set(local.tracks.map((track) => track.id)),
     [local.tracks]
   );
-  const remoteTracks = useMemo(() => {
+  const remoteTrackRows = useMemo(() => {
     if (type !== 'all' && type !== 'tracks') return [];
-    return (data?.tracks?.data ?? [])
-      .map((row) => row.track)
-      .filter((track) => !localTrackIds.has(track.id));
+    return (data?.tracks?.data ?? []).filter((row) => !localTrackIds.has(row.track.id));
   }, [data, localTrackIds, type]);
+  // Only the mixed "All" tab gets a Top result card, and only when one row is
+  // clearly the best. The card is removed from the normal song list below so
+  // the same track never appears twice.
+  const topResult = useMemo(
+    () => (type === 'all' ? pickTopResult(remoteTrackRows) : null),
+    [type, remoteTrackRows]
+  );
+  const remoteTracks = useMemo(
+    () =>
+      remoteTrackRows.filter((row) => row.track.id !== topResult?.track.id).map((row) => row.track),
+    [remoteTrackRows, topResult]
+  );
   const localTracks = useMemo(
     () => (type === 'all' || type === 'tracks' ? local.tracks : []),
     [type, local.tracks]
@@ -694,6 +704,30 @@ export function SearchScreen() {
                     setQuery('');
                   }}
                 />
+              ) : null}
+
+              {topResult ? (
+                <View style={{ marginTop: spacing.md, marginBottom: spacing.lg }}>
+                  <SectionHeader title="Top result" />
+                  <SongRow
+                    track={topResult.track}
+                    subtitle={`${topResult.track.artists.map((artist) => artist.name).join(', ')} · ${sourceFor(topResult.track)}`}
+                    isCurrent={currentTrack?.id === topResult.track.id}
+                    isPlaying={playing}
+                    selectionMode={selection.active}
+                    selected={selection.isSelected(topResult.track.id)}
+                    onLongPress={() => selection.toggle(topResult.track.id)}
+                    onPress={() => {
+                      if (selection.active) selection.toggle(topResult.track.id);
+                      else playTrack(topResult.track);
+                    }}
+                    onMore={
+                      selection.active
+                        ? undefined
+                        : () => openSongMenu(topResult.track, { sourceLabel: 'Top result' })
+                    }
+                  />
+                </View>
               ) : null}
 
               {localTracks.length > 0 ? (

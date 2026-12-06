@@ -800,6 +800,17 @@ object SincDownloads {
         }
         return PublishResult(false, displayName = uniqueName, error = e.message)
       }
+    } catch (e: IllegalArgumentException) {
+      // MediaProvider rejects MIME types its MimeTypeMap cannot describe
+      // ("Unsupported MIME type audio/webm"). The file stays in app storage;
+      // the caller gets an actionable message instead of a bare exception.
+      Log.w(LOG_TAG, "publish rejected for '$safeName': ${e.message}")
+      return PublishResult(
+        false,
+        displayName = safeName,
+        error = "Android rejected this audio container (${e.message}). " +
+          "The file was kept in app storage.",
+      )
     } catch (e: Exception) {
       Log.w(LOG_TAG, "publish failed for '$safeName': ${e.message}")
       return PublishResult(false, displayName = safeName, error = e.message)

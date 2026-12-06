@@ -6,6 +6,7 @@ import { deezer } from '../providers/deezer';
 import { itunes } from '../providers/itunes';
 import { ProviderError } from '../providers/http';
 import { resetSearchEngineState, searchCatalog } from './searchEngine';
+import { mamasotaPool } from './searchFixtures';
 
 function track(
   id: string,
@@ -145,7 +146,7 @@ describe('searchEngine', () => {
     vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
 
     const results = await searchCatalog('mamasota', 'tracks', undefined, {
-      correctQuery: () => 'mamazota',
+      vocabulary: () => ['mamazota'],
     });
 
     expect(itunesMock).toHaveBeenCalledTimes(2);
@@ -185,6 +186,159 @@ describe('searchEngine', () => {
     await searchCatalog('After Dark Extra', 'tracks');
 
     expect(itunesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns Mamazota by Arlene MC at position 1 for "mamasota"', async () => {
+    const pool = mamasotaPool();
+    vi.spyOn(deezer, 'searchTracks').mockResolvedValue(pool);
+    vi.spyOn(itunes, 'searchTracks').mockResolvedValue(
+      pool.filter((entry) => entry.providerIds.itunes)
+    );
+    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+
+    const results = await searchCatalog('mamasota', 'tracks');
+
+    expect(results.tracks?.data[0]?.track.title).toBe('MamaZota');
+    expect(results.tracks?.data[0]?.track.artists[0]?.name).toBe('Arlene MC');
+  });
+
+  it('ranks the target first when only one provider returns it', async () => {
+    const pool = mamasotaPool();
+    const target = pool[0]!;
+    vi.spyOn(deezer, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(itunes, 'searchTracks').mockResolvedValue([target]);
+    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+
+    const results = await searchCatalog('mamasota', 'tracks');
+    expect(results.tracks?.data[0]?.track.title).toBe('MamaZota');
+  });
+
+  it('keeps a merged track once across providers', async () => {
+    const pool = mamasotaPool();
+    const mergedSource = pool.find((entry) => entry.providerIds.itunes)!;
+    vi.spyOn(deezer, 'searchTracks').mockResolvedValue([mergedSource]);
+    vi.spyOn(itunes, 'searchTracks').mockResolvedValue([{ ...mergedSource }]);
+    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+
+    const results = await searchCatalog('mamasota', 'tracks');
+    const ids = results.tracks?.data.map((row) => row.track.id) ?? [];
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it('does not let a very popular unrelated track outrank the intended one', async () => {
+    const pool = [
+      ...mamasotaPool(),
+      {
+        ...track('unrelated-hit', 'itunes', 'Unrelated Global Hit'),
+        artists: [{ id: 'a-hit', name: 'Superstar', providerIds: {}, genres: [] }],
+        providerMetadata: { deezerRank: 999_999 },
+      },
+    ];
+    vi.spyOn(deezer, 'searchTracks').mockResolvedValue(pool);
+    vi.spyOn(itunes, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+
+    const results = await searchCatalog('mamasota', 'tracks');
+    expect(results.tracks?.data[0]?.track.title).toBe('MamaZota');
+  });
+
+  it('caches both the literal and the corrected provider pages', async () => {
+    const itunesMock = vi
+      .spyOn(itunes, 'searchTracks')
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([track('mamazota', 'itunes', 'Mamazota')]);
+    vi.spyOn(deezer, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+
+    await searchCatalog('mamasota', 'tracks', undefined, {
+      vocabulary: () => ['mamazota'],
+    });
+    expect(itunesMock).toHaveBeenCalledTimes(2);
+
+    // A repeated search is served from cache for both queries.
+    await searchCatalog('mamasota', 'tracks', undefined, {
+      vocabulary: () => ['mamazota'],
+    });
+    expect(itunesMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not run the correction pass again on later pages', async () => {
+    const itunesMock = vi.spyOn(itunes, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(deezer, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+
+    await searchCatalog('mamasota', 'tracks', undefined, {
+      page: 2,
+      limit: 10,
+      vocabulary: () => ['mamazota'],
+    });
+
+    expect(itunesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps page results unique when paginating', async () => {
+    // Enough rows that page 2 has its own provider slice.
+    const pool = Array.from({ length: 3 }, () => mamasotaPool())
+      .flat()
+      .map((entry, index) => ({ ...entry, id: `${entry.id}-page-${index}` }));
+    vi.spyOn(deezer, 'searchTracks').mockImplementation(async (_query, _limit, options) => {
+      const offset = options?.offset ?? 0;
+      return pool.slice(offset, offset + 25);
+    });
+    vi.spyOn(itunes, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+
+    const first = await searchCatalog('mamasota', 'tracks', undefined, { page: 1, limit: 5 });
+    const second = await searchCatalog('mamasota', 'tracks', undefined, { page: 2, limit: 5 });
+    const firstIds = first.tracks?.data.map((row) => row.track.id) ?? [];
+    const secondIds = second.tracks?.data.map((row) => row.track.id) ?? [];
+    expect(new Set(firstIds).size).toBe(firstIds.length);
+    expect(new Set(secondIds).size).toBe(secondIds.length);
+    expect(firstIds.filter((id) => secondIds.includes(id))).toEqual([]);
+  });
+
+  it('ranks artists, albums and playlists with the same typo tolerance', async () => {
+    vi.spyOn(deezer, 'searchArtists').mockResolvedValue([]);
+    vi.spyOn(audius, 'searchArtists').mockResolvedValue([]);
+    vi.spyOn(deezer, 'searchAlbums').mockResolvedValue([]);
+    vi.spyOn(itunes, 'searchArtists').mockResolvedValue([
+      {
+        id: 'itunes:wrong-artist',
+        name: 'Arlie Cole',
+        providerIds: { itunes: '1' },
+        genres: [],
+      },
+      {
+        id: 'itunes:arlene',
+        name: 'Arlene MC',
+        providerIds: { itunes: '2' },
+        genres: [],
+      },
+    ]);
+    vi.spyOn(itunes, 'searchAlbums').mockResolvedValue([
+      {
+        id: 'itunes:wrong-album',
+        title: 'Thriller Nights',
+        artist: { id: 'a', name: 'X', providerIds: {}, genres: [] },
+        trackCount: 1,
+        providerIds: { itunes: '1' },
+        type: 'album',
+      },
+      {
+        id: 'itunes:thriller',
+        title: 'Thriller',
+        artist: { id: 'a', name: 'Michael Jackson', providerIds: {}, genres: [] },
+        trackCount: 1,
+        providerIds: { itunes: '2' },
+        type: 'album',
+      },
+    ]);
+
+    const artists = await searchCatalog('arlen mc', 'artists');
+    expect(artists.artists?.data[0]?.name).toBe('Arlene MC');
+
+    const albums = await searchCatalog('thriler', 'albums');
+    expect(albums.albums?.data[0]?.title).toBe('Thriller');
   });
 
   it('keeps ordering stable for equal scores', async () => {

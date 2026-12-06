@@ -22,17 +22,23 @@ import type {
 } from '@sinc/shared';
 import {
   allProvidersFailed,
+  artistPopularitySignals,
+  buildPopularityNormalizer,
   deduplicateAlbums,
+  deriveQueryCorrection,
   hasPartialFailure,
   isNonLatin,
   isSearchStopword,
   isSuccessStatus,
-  mergeAndDedupeTracks,
   normalizeText,
   parseQuery,
+  rankTracksForQuery,
   scoreEntityName,
   scorePlaylist,
-  scoreTrack,
+  trackPopularitySignals,
+  type ScoredTrack,
+  type CorrectionCandidate,
+  type QueryCorrection,
 } from '@sinc/shared';
 import { PROVIDER_CACHE_TTL_MS, getProviderCache, setProviderCache } from '../providers/cache';
 import { audius } from '../providers/audius';
@@ -55,11 +61,12 @@ export interface SearchEngineOptions {
   page?: number;
   limit?: number;
   /**
-   * Optional local spelling correction ("did you mean"). Only consulted when
-   * every responding provider returned an empty page, and only once per
-   * search, so a typo never doubles the normal request count.
+   * Optional local vocabulary (library, downloads, followed artists) for
+   * "did you mean" corrections. Read lazily and only when needed.
    */
-  correctQuery?: (query: string) => string | null;
+  vocabulary?: () => Iterable<string>;
+  /** How much popularity may lift a relevant result (default 0.15). */
+  popularityWeight?: number;
 }
 
 /**
@@ -87,6 +94,30 @@ export function fallbackSearchQuery(query: string): string | null {
 function respondedEmpty<T>(outcomes: ReadonlyArray<ProviderOutcome<T[]>>): boolean {
   const successes = outcomes.filter((outcome) => isSuccessStatus(outcome.status));
   return successes.length > 0 && successes.every((outcome) => outcome.data.length === 0);
+}
+
+/**
+ * Flattens provider pages into correction candidates while keeping each
+ * item's position in its provider's own relevance order (a legitimate
+ * tie-breaker between equally close spellings).
+ */
+function correctionCandidates<T>(
+  outcomes: ReadonlyArray<ProviderOutcome<T[]>>,
+  textsOf: (item: T) => string[],
+  popularityOf?: (item: T) => number
+): CorrectionCandidate[] {
+  const candidates: CorrectionCandidate[] = [];
+  for (const outcome of outcomes) {
+    if (!isSuccessStatus(outcome.status)) continue;
+    outcome.data.forEach((item, index) => {
+      candidates.push({
+        texts: textsOf(item),
+        popularity: popularityOf?.(item),
+        providerPosition: index,
+      });
+    });
+  }
+  return candidates;
 }
 
 const inFlight = new Map<string, Promise<unknown>>();
@@ -302,39 +333,86 @@ function diversifyByProvider<T extends { track: CanonicalTrack; score: number }>
 
 function rankTracks(
   tracks: CanonicalTrack[],
-  query: string
+  query: string,
+  correctedQuery?: string,
+  popularityWeight?: number
 ): Array<{
   track: CanonicalTrack;
   score: number;
-  confidence: ReturnType<typeof scoreTrack>['confidence'];
+  confidence: ScoredTrack['confidence'];
   matchReasons: string[];
 }> {
-  const merged = mergeAndDedupeTracks(tracks, query);
-  const scored = merged.map((track) => {
-    const scoredTrack = scoreTrack(query, track);
-    return {
-      track,
-      score: scoredTrack.score,
-      confidence: scoredTrack.confidence,
-      matchReasons: scoredTrack.matchReasons,
-    };
-  });
-  scored.sort((a, b) => b.score - a.score || a.track.id.localeCompare(b.track.id));
-  return diversifyByProvider(scored);
+  // The shared pipeline owns dedupe, typo re-scoring and the bounded
+  // popularity lift; provider order only breaks remaining ties.
+  return diversifyByProvider(
+    rankTracksForQuery(tracks, query, { correctedQuery, popularityWeight })
+  );
 }
 
 function nameScore(name: string, query: string): number {
   return scoreEntityName(query, name);
 }
 
-function rankByName<T extends { name: string }>(items: T[], query: string): T[] {
+/**
+ * Entity ranking reuses the track tiers (exact > prefix > contains > tokens >
+ * fuzzy) and, for artists, a bounded pool-relative popularity lift. Popularity
+ * is only a tie-breaker among comparably relevant names.
+ */
+function rankByName<T extends { name: string }>(
+  items: T[],
+  query: string,
+  opts?: {
+    correctedQuery?: string;
+    popularityOf?: (item: T) => number;
+    popularityWeight?: number;
+  }
+): T[] {
+  const weight = opts?.popularityWeight ?? 0.1;
   return items
-    .map((item, index) => ({ item, index, score: nameScore(item.name, query) }))
-    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map((item, index) => {
+      const literal = nameScore(item.name, query);
+      const corrected = opts?.correctedQuery ? nameScore(item.name, opts.correctedQuery) : 0;
+      const base = Math.max(literal, corrected);
+      const popularity = opts?.popularityOf?.(item) ?? 0.5;
+      return {
+        item,
+        index,
+        base,
+        score: base > 0 ? base * (1 + weight * popularity) : 0,
+      };
+    })
+    .sort((a, b) => b.score - a.score || b.base - a.base || a.index - b.index)
     .map((entry) => entry.item);
 }
 
-function rankPlaylists(playlists: CanonicalPlaylist[], query: string): CanonicalPlaylist[] {
+function rankAlbums(
+  albums: CanonicalAlbum[],
+  query: string,
+  correctedQuery?: string
+): CanonicalAlbum[] {
+  return albums
+    .map((album, index) => {
+      const literal = Math.max(
+        nameScore(album.title, query),
+        scoreEntityName(query, album.artist?.name ?? '')
+      );
+      const corrected = correctedQuery
+        ? Math.max(
+            nameScore(album.title, correctedQuery),
+            scoreEntityName(correctedQuery, album.artist?.name ?? '')
+          )
+        : 0;
+      return { album, index, score: Math.max(literal, corrected) };
+    })
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map((entry) => entry.album);
+}
+
+function rankPlaylists(
+  playlists: CanonicalPlaylist[],
+  query: string,
+  correctedQuery?: string
+): CanonicalPlaylist[] {
   const seen = new Set<string>();
   const unique: CanonicalPlaylist[] = [];
   for (const playlist of playlists) {
@@ -343,7 +421,11 @@ function rankPlaylists(playlists: CanonicalPlaylist[], query: string): Canonical
     unique.push(playlist);
   }
   return unique
-    .map((playlist, index) => ({ playlist, index, score: scorePlaylist(query, playlist) }))
+    .map((playlist, index) => {
+      const literal = scorePlaylist(query, playlist);
+      const corrected = correctedQuery ? scorePlaylist(correctedQuery, playlist) : 0;
+      return { playlist, index, score: Math.max(literal, corrected) };
+    })
     .sort((a, b) => b.score - a.score || a.index - b.index)
     .map((entry) => entry.playlist);
 }
@@ -492,130 +574,229 @@ export async function searchCatalog(
 
   if (signal?.aborted) return {};
 
-  // One carefully controlled retry with an alternative query, and only when a
-  // provider actually answered with an empty page. This improves recall for
-  // literal-only providers without multiplying requests on every keystroke,
-  // on later pages (which would duplicate page 1), or during an outage.
-  if (page === 1) {
-    const needsFallback =
-      (needTracks && respondedEmpty(trackOutcomes)) ||
-      (needArtists && respondedEmpty(artistOutcomes)) ||
-      (needAlbums && respondedEmpty(albumOutcomes)) ||
-      (needPlaylists && respondedEmpty(playlistOutcomes));
-    // Spelling correction scans the local vocabulary; only pay for it when a
-    // category actually came back empty.
-    const corrected = needsFallback ? (options?.correctQuery?.(trimmed) ?? null) : null;
-    const fallbackRaw =
-      corrected && normalizeText(corrected) !== normalized
-        ? corrected.trim()
-        : needsFallback
-          ? fallbackSearchQuery(trimmed)
-          : null;
-    const fallback = fallbackRaw && normalizeText(fallbackRaw) !== normalized ? fallbackRaw : null;
-    if (fallback) {
-      const fallbackSuffix = `${normalizeText(fallback)}:${page}:${fetchLimit}:relaxed`;
-      const fallbackTrackTasks =
-        needTracks && respondedEmpty(trackOutcomes)
-          ? [
-              callList(
-                'itunes',
-                `tracks:${fallbackSuffix}`,
-                () => itunes.searchTracks(fallback, fetchLimit, providerOptions),
-                signal
-              ),
-              callList(
-                'deezer',
-                `tracks:${fallbackSuffix}`,
-                () => deezer.searchTracks(fallback, fetchLimit, providerOptions),
-                signal
-              ),
-              callList(
-                'audius',
-                `tracks:${fallbackSuffix}`,
-                () => audius.searchTracks(fallback, fetchLimit, providerOptions),
-                signal
-              ),
-            ]
-          : [];
-      const fallbackArtistTasks =
-        needArtists && respondedEmpty(artistOutcomes)
-          ? [
-              ...(type === 'artists'
-                ? [
-                    callList(
-                      'itunes',
-                      `artists:${fallbackSuffix}`,
-                      () => itunes.searchArtists(fallback, fetchLimit, providerOptions),
-                      signal
-                    ),
-                  ]
-                : []),
-              callList(
-                'deezer',
-                `artists:${fallbackSuffix}`,
-                () => deezer.searchArtists(fallback, fetchLimit, providerOptions),
-                signal
-              ),
-              callList(
-                'audius',
-                `artists:${fallbackSuffix}`,
-                () => audius.searchArtists(fallback, fetchLimit, providerOptions),
-                signal
-              ),
-            ]
-          : [];
-      const fallbackAlbumTasks =
-        needAlbums && respondedEmpty(albumOutcomes)
-          ? [
-              ...(type === 'albums'
-                ? [
-                    callList(
-                      'itunes',
-                      `albums:${fallbackSuffix}`,
-                      () => itunes.searchAlbums(fallback, fetchLimit, providerOptions),
-                      signal
-                    ),
-                  ]
-                : []),
-              callList(
-                'deezer',
-                `albums:${fallbackSuffix}`,
-                () => deezer.searchAlbums(fallback, fetchLimit, providerOptions),
-                signal
-              ),
-            ]
-          : [];
-      const fallbackPlaylistTasks =
-        needPlaylists && respondedEmpty(playlistOutcomes)
-          ? [
-              callList(
-                'deezer',
-                `playlists:${fallbackSuffix}`,
-                () => deezer.searchPlaylists(fallback, fetchLimit, providerOptions),
-                signal
-              ),
-              callList(
-                'audius',
-                `playlists:${fallbackSuffix}`,
-                () => audius.searchPlaylists(fallback, fetchLimit, providerOptions),
-                signal
-              ),
-            ]
-          : [];
+  const trackPool = poolFromOutcomes(trackOutcomes, nonLatin);
+  const artistPool = poolFromOutcomes(artistOutcomes, nonLatin);
+  const albumPool = poolFromOutcomes(albumOutcomes, nonLatin);
+  const playlistPool = poolFromOutcomes(playlistOutcomes, nonLatin);
 
-      const [fallbackTracks, fallbackArtists, fallbackAlbums, fallbackPlaylists] =
-        await Promise.all([
-          Promise.all(fallbackTrackTasks),
-          Promise.all(fallbackArtistTasks),
-          Promise.all(fallbackAlbumTasks),
-          Promise.all(fallbackPlaylistTasks),
-        ]);
-      trackOutcomes.push(...fallbackTracks);
-      artistOutcomes.push(...fallbackArtists);
-      albumOutcomes.push(...fallbackAlbums);
-      playlistOutcomes.push(...fallbackPlaylists);
-      if (signal?.aborted) return {};
-    }
+  // ---------------------------------------------------------------------
+  // Typo-aware second pass (page 1 only).
+  //
+  // Corrections are derived from the result pool itself plus any local
+  // vocabulary before ranking, so a typo query that returned many unrelated
+  // literal matches still gets corrected. A corrected provider query is sent
+  // only when the correction is strongly supported but no provider returned
+  // its spelling: at most one extra request per provider/category, never on
+  // later pages, never when the literal results already contain the target.
+  // ---------------------------------------------------------------------
+  let vocabularyCache: Iterable<string> | null = null;
+  const localVocabulary = (): Iterable<string> => {
+    if (vocabularyCache === null) vocabularyCache = options?.vocabulary?.() ?? [];
+    return vocabularyCache;
+  };
+
+  const trackPopularity = buildPopularityNormalizer(trackPool, trackPopularitySignals);
+  const trackCorrection = needTracks
+    ? deriveQueryCorrection(
+        trimmed,
+        correctionCandidates(
+          trackOutcomes,
+          (entry) => [entry.title, ...entry.artists.map((a) => a.name)],
+          trackPopularity
+        ),
+        localVocabulary()
+      )
+    : null;
+
+  const artistPopularity = buildPopularityNormalizer(artistPool, artistPopularitySignals);
+  const artistCorrection = needArtists
+    ? deriveQueryCorrection(
+        trimmed,
+        correctionCandidates(artistOutcomes, (entry) => [entry.name], artistPopularity),
+        localVocabulary()
+      )
+    : null;
+
+  const albumCorrection = needAlbums
+    ? deriveQueryCorrection(
+        trimmed,
+        correctionCandidates(albumOutcomes, (entry) => [entry.title, entry.artist?.name ?? '']),
+        localVocabulary()
+      )
+    : null;
+
+  const playlistCorrection = needPlaylists
+    ? deriveQueryCorrection(
+        trimmed,
+        correctionCandidates(playlistOutcomes, (entry) => [entry.name, entry.owner?.name ?? '']),
+        localVocabulary()
+      )
+    : null;
+
+  const matchesCorrection = (correction: QueryCorrection | null, texts: string[]): boolean =>
+    correction != null &&
+    texts.some((text) => normalizeText(text) === normalizeText(correction.corrected));
+
+  const trackFallback =
+    page === 1
+      ? trackCorrection &&
+        !matchesCorrection(
+          trackCorrection,
+          trackPool.flatMap((t) => [t.title, ...t.artists.map((a) => a.name)])
+        )
+        ? trackCorrection.corrected
+        : respondedEmpty(trackOutcomes)
+          ? fallbackSearchQuery(trimmed)
+          : null
+      : null;
+  const artistFallback =
+    page === 1
+      ? artistCorrection &&
+        !matchesCorrection(
+          artistCorrection,
+          artistPool.map((a) => a.name)
+        )
+        ? artistCorrection.corrected
+        : respondedEmpty(artistOutcomes)
+          ? fallbackSearchQuery(trimmed)
+          : null
+      : null;
+  const albumFallback =
+    page === 1
+      ? albumCorrection &&
+        !matchesCorrection(
+          albumCorrection,
+          albumPool.map((a) => a.title)
+        )
+        ? albumCorrection.corrected
+        : respondedEmpty(albumOutcomes)
+          ? fallbackSearchQuery(trimmed)
+          : null
+      : null;
+  const playlistFallback =
+    page === 1
+      ? playlistCorrection &&
+        !matchesCorrection(
+          playlistCorrection,
+          playlistPool.map((p) => p.name)
+        )
+        ? playlistCorrection.corrected
+        : respondedEmpty(playlistOutcomes)
+          ? fallbackSearchQuery(trimmed)
+          : null
+      : null;
+
+  const usableFallback = (value: string | null): string | null =>
+    value && normalizeText(value) !== normalized ? value.trim() : null;
+
+  const fallbackTrackQuery = usableFallback(trackFallback);
+  const fallbackArtistQuery = usableFallback(artistFallback);
+  const fallbackAlbumQuery = usableFallback(albumFallback);
+  const fallbackPlaylistQuery = usableFallback(playlistFallback);
+
+  if (fallbackTrackQuery || fallbackArtistQuery || fallbackAlbumQuery || fallbackPlaylistQuery) {
+    const tasksFor = (fallbackQuery: string) =>
+      `${normalizeText(fallbackQuery)}:${page}:${fetchLimit}:relaxed`;
+    const fallbackTrackTasks = fallbackTrackQuery
+      ? [
+          callList(
+            'itunes',
+            `tracks:${tasksFor(fallbackTrackQuery)}`,
+            () => itunes.searchTracks(fallbackTrackQuery, fetchLimit, providerOptions),
+            signal
+          ),
+          callList(
+            'deezer',
+            `tracks:${tasksFor(fallbackTrackQuery)}`,
+            () => deezer.searchTracks(fallbackTrackQuery, fetchLimit, providerOptions),
+            signal
+          ),
+          callList(
+            'audius',
+            `tracks:${tasksFor(fallbackTrackQuery)}`,
+            () => audius.searchTracks(fallbackTrackQuery, fetchLimit, providerOptions),
+            signal
+          ),
+        ]
+      : [];
+    const fallbackArtistTasks = fallbackArtistQuery
+      ? [
+          ...(type === 'artists'
+            ? [
+                callList(
+                  'itunes',
+                  `artists:${tasksFor(fallbackArtistQuery)}`,
+                  () => itunes.searchArtists(fallbackArtistQuery, fetchLimit, providerOptions),
+                  signal
+                ),
+              ]
+            : []),
+          callList(
+            'deezer',
+            `artists:${tasksFor(fallbackArtistQuery)}`,
+            () => deezer.searchArtists(fallbackArtistQuery, fetchLimit, providerOptions),
+            signal
+          ),
+          callList(
+            'audius',
+            `artists:${tasksFor(fallbackArtistQuery)}`,
+            () => audius.searchArtists(fallbackArtistQuery, fetchLimit, providerOptions),
+            signal
+          ),
+        ]
+      : [];
+    const fallbackAlbumTasks = fallbackAlbumQuery
+      ? [
+          ...(type === 'albums'
+            ? [
+                callList(
+                  'itunes',
+                  `albums:${tasksFor(fallbackAlbumQuery)}`,
+                  () => itunes.searchAlbums(fallbackAlbumQuery, fetchLimit, providerOptions),
+                  signal
+                ),
+              ]
+            : []),
+          callList(
+            'deezer',
+            `albums:${tasksFor(fallbackAlbumQuery)}`,
+            () => deezer.searchAlbums(fallbackAlbumQuery, fetchLimit, providerOptions),
+            signal
+          ),
+        ]
+      : [];
+    const fallbackPlaylistTasks = fallbackPlaylistQuery
+      ? [
+          callList(
+            'deezer',
+            `playlists:${tasksFor(fallbackPlaylistQuery)}`,
+            () => deezer.searchPlaylists(fallbackPlaylistQuery, fetchLimit, providerOptions),
+            signal
+          ),
+          callList(
+            'audius',
+            `playlists:${tasksFor(fallbackPlaylistQuery)}`,
+            () => audius.searchPlaylists(fallbackPlaylistQuery, fetchLimit, providerOptions),
+            signal
+          ),
+        ]
+      : [];
+
+    const [fallbackTracks, fallbackArtists, fallbackAlbums, fallbackPlaylists] = await Promise.all([
+      Promise.all(fallbackTrackTasks),
+      Promise.all(fallbackArtistTasks),
+      Promise.all(fallbackAlbumTasks),
+      Promise.all(fallbackPlaylistTasks),
+    ]);
+    trackOutcomes.push(...fallbackTracks);
+    artistOutcomes.push(...fallbackArtists);
+    albumOutcomes.push(...fallbackAlbums);
+    playlistOutcomes.push(...fallbackPlaylists);
+    if (signal?.aborted) return {};
+    trackPool.push(...poolFromOutcomes(fallbackTracks, nonLatin));
+    artistPool.push(...poolFromOutcomes(fallbackArtists, nonLatin));
+    albumPool.push(...poolFromOutcomes(fallbackAlbums, nonLatin));
+    playlistPool.push(...poolFromOutcomes(fallbackPlaylists, nonLatin));
   }
 
   const allOutcomes: ProviderOutcome<unknown>[] = [
@@ -625,25 +806,30 @@ export async function searchCatalog(
     ...playlistOutcomes,
   ];
 
-  const trackPool = poolFromOutcomes(trackOutcomes, nonLatin);
-  const rankedTracks = needTracks ? rankTracks(trackPool, trimmed).slice(0, limit) : [];
+  const rankedTracks = needTracks
+    ? rankTracks(trackPool, trimmed, trackCorrection?.corrected, options?.popularityWeight).slice(
+        0,
+        limit
+      )
+    : [];
 
-  const artistPool = poolFromOutcomes(artistOutcomes, nonLatin);
   const rankedArtists = needArtists
-    ? rankByName(deduplicateArtists(artistPool), trimmed).slice(0, limit)
+    ? rankByName(deduplicateArtists(artistPool), trimmed, {
+        correctedQuery: artistCorrection?.corrected,
+        popularityOf: buildPopularityNormalizer(
+          deduplicateArtists(artistPool),
+          artistPopularitySignals
+        ),
+      }).slice(0, limit)
     : [];
 
-  const albumPool = poolFromOutcomes(albumOutcomes, nonLatin);
   const rankedAlbums = needAlbums
-    ? deduplicateAlbums(albumPool)
-        .map((album, index) => ({ album, index, score: nameScore(album.title, trimmed) }))
-        .sort((a, b) => b.score - a.score || a.index - b.index)
-        .map((entry) => entry.album)
-        .slice(0, limit)
+    ? rankAlbums(deduplicateAlbums(albumPool), trimmed, albumCorrection?.corrected).slice(0, limit)
     : [];
 
-  const playlistPool = poolFromOutcomes(playlistOutcomes, nonLatin);
-  const rankedPlaylists = needPlaylists ? rankPlaylists(playlistPool, trimmed).slice(0, limit) : [];
+  const rankedPlaylists = needPlaylists
+    ? rankPlaylists(playlistPool, trimmed, playlistCorrection?.corrected).slice(0, limit)
+    : [];
 
   const results: SearchResults = {
     providers: summarizeOutcomes(allOutcomes),

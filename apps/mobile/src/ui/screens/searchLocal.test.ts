@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CanonicalAlbum, CanonicalArtist, CanonicalTrack } from '@sinc/shared';
 import type { LocalPlaylist } from '../../services/library/libraryStore';
-import { searchLocalLibrary } from './searchLocal';
+import { pickTopResult, searchLocalLibrary } from './searchLocal';
 
 function track(id: string, title: string, artist: string): CanonicalTrack {
   return {
@@ -108,5 +108,33 @@ describe('searchLocalLibrary fuzzy matching', () => {
       favorites: [track('1', 'Mamazota', 'Artist')],
     });
     expect(result.tracks).toEqual([]);
+  });
+});
+
+describe('pickTopResult', () => {
+  const row = (id: string, score: number, confidence?: 'high' | 'medium' | 'low') => ({
+    track: { id },
+    score,
+    confidence,
+  });
+
+  it('returns a clear, confident leader', () => {
+    expect(pickTopResult([row('a', 160, 'high'), row('b', 100)])?.track.id).toBe('a');
+  });
+
+  it('returns null for an empty list', () => {
+    expect(pickTopResult([])).toBeNull();
+  });
+
+  it('returns null when the best score is too weak', () => {
+    expect(pickTopResult([row('a', 40, 'low'), row('b', 20)])).toBeNull();
+  });
+
+  it('returns null when the leader is not clearly ahead', () => {
+    expect(pickTopResult([row('a', 120, 'high'), row('b', 118)])).toBeNull();
+  });
+
+  it('does not require a second row', () => {
+    expect(pickTopResult([row('a', 130, 'high')])?.track.id).toBe('a');
   });
 });
