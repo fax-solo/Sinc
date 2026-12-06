@@ -10,11 +10,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/fax-solo/Sinc/releases/latest"><img src="https://img.shields.io/badge/Release-v0.4.3-1ED760?style=for-the-badge&logo=android&logoColor=white" alt="Latest Release" /></a>
+  <a href="https://github.com/fax-solo/Sinc/releases/latest"><img src="https://img.shields.io/badge/Release-v0.4.4-1ED760?style=for-the-badge&logo=android&logoColor=white" alt="Latest Release" /></a>
   <a href="#architecture"><img src="https://img.shields.io/badge/Platform-Android_8.0+-black?style=for-the-badge&logo=android" alt="Android 8.0+" /></a>
   <a href="#developer-guide"><img src="https://img.shields.io/badge/React_Native-0.75-61DAFB?style=for-the-badge&logo=react&logoColor=black" alt="React Native 0.75" /></a>
   <a href="#developer-guide"><img src="https://img.shields.io/badge/TypeScript-5.7-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript 5.7" /></a>
-  <a href="#developer-guide"><img src="https://img.shields.io/badge/Tests-906_Passing_(100%25)-43E58B?style=for-the-badge&logo=jest&logoColor=white" alt="906 Tests Passing" /></a>
+  <a href="#developer-guide"><img src="https://img.shields.io/badge/Tests-935_Passing_(100%25)-43E58B?style=for-the-badge&logo=jest&logoColor=white" alt="935 Tests Passing" /></a>
   <a href="#privacy--security"><img src="https://img.shields.io/badge/Privacy-100%25_Local_First-purple?style=for-the-badge" alt="100% Local-First" /></a>
 </p>
 
@@ -256,7 +256,7 @@ Sinc separates **catalog metadata** from **audio stream resolution**:
 ### For Android Users (Recommended)
 
 1. Navigate to the [**Latest Sinc Release**](https://github.com/fax-solo/Sinc/releases/latest).
-2. Download the `sinc-0.4.3-*.apk` file.
+2. Download the `sinc-0.4.4-*.apk` file.
 3. Open the downloaded APK on your Android device. If prompted, grant permission to install apps from your browser or file manager.
 4. Launch **Sinc** and enjoy your music!
 
@@ -349,7 +349,7 @@ Sinc is designed to work completely out-of-the-box without required environment 
 
 | Setting / Variable    | Location                                         | Default       | Purpose                                                                  |
 | --------------------- | ------------------------------------------------ | ------------- | ------------------------------------------------------------------------ |
-| `APP_VERSION`         | `apps/mobile/src/services/updates/appUpdates.ts` | `0.4.3`       | Application release version used by update checker and CI release tagger |
+| `APP_VERSION`         | `apps/mobile/src/services/updates/appUpdates.ts` | `0.4.4`       | Application release version used by update checker and CI release tagger |
 | `DEFAULT_TEMPERATURE` | `apps/mobile/src/services/local/tasteProfile.ts` | `0.7`         | Discovery temperature balancing familiar and new music                   |
 | `DOWNLOAD_DIR`        | Android Storage                                  | `Music/Sinc/` | Destination folder for exported `.m4a` and `.mp3` files                  |
 | `LASTFM_API_KEY`      | Optional / Local Settings                        | `""`          | Optional API key to fetch extended Last.fm global playcounts             |
@@ -425,6 +425,12 @@ Sinc/
   - One bounded fallback provider query only when a category returns empty, using local spelling correction or a structured fallback; caching, cancellation and pagination preserved.
   - Download verification distinguishes metadata failures from bad audio: readable files are published as unverified instead of being deleted and downloaded again.
   - Classified download failures with bounded retries, idempotent completion and native-journal reconciliation before any retry.
+- [x] **v0.4.4 — Publication & Search Relevance**:
+  - WebM downloads are converted to an Android-publishable container before MediaStore: lossless Ogg remux (Opus/Vorbis) first, validated AAC/MP4 transcode as the fallback, original preserved on failure.
+  - Container, codec, extension and MIME always describe the actual bytes; the recovery journal records the converted artifact.
+  - Typo correction derived from the result pool (Damerau-Levenshtein + provider position + popularity evidence) even when the literal query returns many results.
+  - Provider-attributed popularity (Deezer rank, Audius plays/favorites, Deezer fans, Audius followers) normalized per provider and applied as a bounded ranking lift; missing popularity stays neutral.
+  - Popularity-aware ranking for tracks, artists, albums and playlists, plus a confidence-gated Top result card.
 - [ ] **v0.5.0 (In Progress)**:
   - Last.fm and ListenBrainz background scrobbling.
   - Offline lyrics caching.
