@@ -10,11 +10,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/fax-solo/Sinc/releases/latest"><img src="https://img.shields.io/badge/Release-v0.4.2-1ED760?style=for-the-badge&logo=android&logoColor=white" alt="Latest Release" /></a>
+  <a href="https://github.com/fax-solo/Sinc/releases/latest"><img src="https://img.shields.io/badge/Release-v0.4.3-1ED760?style=for-the-badge&logo=android&logoColor=white" alt="Latest Release" /></a>
   <a href="#architecture"><img src="https://img.shields.io/badge/Platform-Android_8.0+-black?style=for-the-badge&logo=android" alt="Android 8.0+" /></a>
   <a href="#developer-guide"><img src="https://img.shields.io/badge/React_Native-0.75-61DAFB?style=for-the-badge&logo=react&logoColor=black" alt="React Native 0.75" /></a>
   <a href="#developer-guide"><img src="https://img.shields.io/badge/TypeScript-5.7-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript 5.7" /></a>
-  <a href="#developer-guide"><img src="https://img.shields.io/badge/Tests-449_Passing_(100%25)-43E58B?style=for-the-badge&logo=jest&logoColor=white" alt="449 Tests Passing" /></a>
+  <a href="#developer-guide"><img src="https://img.shields.io/badge/Tests-906_Passing_(100%25)-43E58B?style=for-the-badge&logo=jest&logoColor=white" alt="906 Tests Passing" /></a>
   <a href="#privacy--security"><img src="https://img.shields.io/badge/Privacy-100%25_Local_First-purple?style=for-the-badge" alt="100% Local-First" /></a>
 </p>
 
@@ -256,7 +256,7 @@ Sinc separates **catalog metadata** from **audio stream resolution**:
 ### For Android Users (Recommended)
 
 1. Navigate to the [**Latest Sinc Release**](https://github.com/fax-solo/Sinc/releases/latest).
-2. Download the `sinc-0.4.2-*.apk` file.
+2. Download the `sinc-0.4.3-*.apk` file.
 3. Open the downloaded APK on your Android device. If prompted, grant permission to install apps from your browser or file manager.
 4. Launch **Sinc** and enjoy your music!
 
@@ -349,7 +349,7 @@ Sinc is designed to work completely out-of-the-box without required environment 
 
 | Setting / Variable    | Location                                         | Default       | Purpose                                                                  |
 | --------------------- | ------------------------------------------------ | ------------- | ------------------------------------------------------------------------ |
-| `APP_VERSION`         | `apps/mobile/src/services/updates/appUpdates.ts` | `0.4.2`       | Application release version used by update checker and CI release tagger |
+| `APP_VERSION`         | `apps/mobile/src/services/updates/appUpdates.ts` | `0.4.3`       | Application release version used by update checker and CI release tagger |
 | `DEFAULT_TEMPERATURE` | `apps/mobile/src/services/local/tasteProfile.ts` | `0.7`         | Discovery temperature balancing familiar and new music                   |
 | `DOWNLOAD_DIR`        | Android Storage                                  | `Music/Sinc/` | Destination folder for exported `.m4a` and `.mp3` files                  |
 | `LASTFM_API_KEY`      | Optional / Local Settings                        | `""`          | Optional API key to fetch extended Last.fm global playcounts             |
@@ -420,6 +420,11 @@ Sinc/
   - Normalized source-aware artist metrics: Deezer fans, Last.fm listeners/scrobbles and Audius followers keep their original provider identity and are never relabeled as monthly listeners.
   - Cached artist aggregation with request deduplication, caller cancellation and per-provider failure isolation.
   - Optional Sinc-native followers and monthly listeners through authenticated artist endpoints, with idempotent follows and a rolling 30-day distinct-user aggregation over server-side listening events.
+- [x] **v0.4.3 — Search & Download Integrity**:
+  - Typo-tolerant search across songs, artists, albums and playlists (Damerau-Levenshtein, prefix/token/whole-string fuzzy tiers) with exact matches kept ahead of fuzzy ones.
+  - One bounded fallback provider query only when a category returns empty, using local spelling correction or a structured fallback; caching, cancellation and pagination preserved.
+  - Download verification distinguishes metadata failures from bad audio: readable files are published as unverified instead of being deleted and downloaded again.
+  - Classified download failures with bounded retries, idempotent completion and native-journal reconciliation before any retry.
 - [ ] **v0.5.0 (In Progress)**:
   - Last.fm and ListenBrainz background scrobbling.
   - Offline lyrics caching.
