@@ -1,13 +1,15 @@
 /**
  * Unified Artist Hub & Discovery Metadata Service.
  *
- * Orchestrates multi-provider aggregation (Deezer, iTunes, MusicBrainz, Last.fm)
- * and local library integration:
+ * Orchestrates multi-provider aggregation (Deezer, iTunes, MusicBrainz,
+ * Audius, Last.fm) and local library integration:
  * - Aggregates verified artist identity and external profile links (including Spotify).
- * - Collects real, verifiable statistics with explicit provider attribution.
+ * - Collects real, verifiable statistics with explicit provider attribution in a
+ *   normalized, source-aware metric list. Metrics are never relabeled across
+ *   providers (Deezer fans are not monthly listeners).
  * - Categorizes full discography (Albums, Singles & EPs, Compilations).
- * - Surfaces similar artists and artist-associated playlists (both remote and local library).
- * - Caches aggregated profiles for offline viewing.
+ * - Surfaces similar artists and artist-associated playlists (remote and local).
+ * - Caches aggregated profiles for offline viewing with request deduplication.
  */
 import type {
   ArtistDetail,
@@ -19,7 +21,8 @@ import type {
   CanonicalTrack,
   ExternalLinks,
 } from '@sinc/shared';
-import { normalizeText } from '@sinc/shared';
+import { buildArtistMetrics, normalizeText } from '@sinc/shared';
+import { audius, isAudiusId, stripAudiusPrefix } from '../providers/audius';
 import { deezer, isDeezerId, stripDeezerPrefix } from '../providers/deezer';
 import { itunes, stripItunesPrefix } from '../providers/itunes';
 import { musicBrainz } from '../providers/musicbrainz';
@@ -28,255 +31,400 @@ import { areSameArtist, deduplicateArtists } from './artistIdentity';
 import { storage } from '../../utils/storage';
 import { useLibraryStore } from '../library/libraryStore';
 
-const cache = new Map<string, { at: number; data: ArtistDetail }>();
-const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+export interface ArtistDetailOptions {
+  /** Skip both the in-memory and persisted cache. */
+  forceRefresh?: boolean;
+  /** Cancels the caller's wait; the shared upstream request still completes and caches. */
+  signal?: AbortSignal;
+}
 
-function getCachedDetail(key: string): ArtistDetail | null {
+interface CacheEntry {
+  at: number;
+  data: ArtistDetail;
+}
+
+const MEMORY_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const PERSISTED_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const CACHE_PREFIX = 'hub:artist_hub_v3:';
+
+const cache = new Map<string, CacheEntry>();
+const inFlight = new Map<string, Promise<ArtistDetail>>();
+
+function cacheKeyFor(id: string): string {
+  return `${CACHE_PREFIX}${id}`;
+}
+
+function readMemory(key: string, allowStale = false): ArtistDetail | null {
   const mem = cache.get(key);
-  if (mem && Date.now() - mem.at < CACHE_TTL_MS) {
-    return mem.data;
-  }
-  const raw = storage.getString(`hub:${key}`);
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as { at: number; data: ArtistDetail };
-    if (parsed && Date.now() - parsed.at < 24 * 60 * 60 * 1000) {
-      cache.set(key, parsed);
-      return parsed.data;
-    }
-  } catch {
-    // ignore
-  }
+  if (!mem) return null;
+  if (allowStale || Date.now() - mem.at < MEMORY_TTL_MS) return mem.data;
   return null;
 }
 
-function setCachedDetail(key: string, data: ArtistDetail): void {
-  const entry = { at: Date.now(), data };
-  cache.set(key, entry);
+function readPersisted(key: string, allowStale = false): ArtistDetail | null {
+  const raw = storage.getString(key);
+  if (!raw) return null;
   try {
-    storage.setString(`hub:${key}`, JSON.stringify(entry));
+    const parsed = JSON.parse(raw) as CacheEntry;
+    if (!parsed?.data) return null;
+    if (!allowStale && Date.now() - parsed.at >= PERSISTED_TTL_MS) return null;
+    cache.set(key, parsed);
+    return parsed.data;
   } catch {
-    // ignore
+    return null;
   }
 }
 
+/** Cached profile without any network access (instant first paint). */
+export function peekArtistDetail(id: string): ArtistDetail | null {
+  const key = cacheKeyFor(id);
+  return readMemory(key, true) ?? readPersisted(key, true);
+}
+
+function writeCache(key: string, data: ArtistDetail): void {
+  const entry: CacheEntry = { at: Date.now(), data };
+  cache.set(key, entry);
+  try {
+    storage.setString(key, JSON.stringify(entry));
+  } catch {
+    // Persistence is best-effort; the in-memory cache still works.
+  }
+}
+
+function abortError(): Error {
+  const error = new Error('Artist request cancelled');
+  error.name = 'AbortError';
+  return error;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw abortError();
+}
+
+/** Rejects the caller on abort while the shared request keeps running and caching. */
+function withAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(abortError());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      }
+    );
+  });
+}
+
+async function aggregateArtistDetail(
+  id: string,
+  fallbackName?: string,
+  signal?: AbortSignal
+): Promise<ArtistDetail> {
+  let deezerId: string | null = isDeezerId(id) ? stripDeezerPrefix(id) : null;
+  const itunesId: string | null = id.startsWith('itunes:') ? stripItunesPrefix(id) : null;
+  const audiusId: string | null = isAudiusId(id) ? stripAudiusPrefix(id) : null;
+  let artistName: string = fallbackName ?? '';
+
+  let baseArtist: CanonicalArtist | null = null;
+  let itunesTracks: CanonicalTrack[] = [];
+  let itunesAlbums: CanonicalAlbum[] = [];
+
+  // 1. Resolve iTunes baseline if the id is an iTunes id.
+  if (itunesId) {
+    try {
+      const itunesResult = await itunes.lookupArtist(itunesId);
+      throwIfAborted(signal);
+      if (itunesResult) {
+        baseArtist = itunesResult.artist;
+        artistName = itunesResult.artist.name;
+        itunesTracks = itunesResult.topTracks;
+        itunesAlbums = itunesResult.albums;
+      }
+    } catch {
+      // A failed provider must not break the rest of the hub.
+    }
+  }
+
+  // 2. If no Deezer ID, try to find one by artist name.
+  if (!deezerId && artistName) {
+    try {
+      const searchMatches = await deezer.searchArtists(artistName, 5, { signal });
+      throwIfAborted(signal);
+      const match = searchMatches.find((cand) =>
+        areSameArtist(
+          { name: cand.name, providerIds: cand.providerIds, genres: cand.genres },
+          {
+            name: artistName,
+            providerIds: baseArtist?.providerIds ?? {},
+            genres: baseArtist?.genres,
+          }
+        )
+      );
+      if (match) deezerId = stripDeezerPrefix(match.id);
+    } catch {
+      // continue
+    }
+  }
+
+  // 3. Fetch Deezer detail if available.
+  let deezerDetail: Awaited<ReturnType<typeof deezer.lookupArtistDetailed>> = null;
+  if (deezerId) {
+    try {
+      deezerDetail = await deezer.lookupArtistDetailed(deezerId);
+      throwIfAborted(signal);
+      if (deezerDetail && !artistName) artistName = deezerDetail.artist.name;
+    } catch {
+      deezerDetail = null;
+    }
+  }
+
+  const effectiveName = artistName || fallbackName || 'Unknown Artist';
+
+  // 4. MusicBrainz identity (MBID, country, genres, links) in parallel with Last.fm.
+  const mbPromise = (async () => {
+    try {
+      const searchMb = await musicBrainz.searchArtist(effectiveName, 3);
+      throwIfAborted(signal);
+      const match = searchMb.find((cand) =>
+        areSameArtist(
+          { name: cand.name, providerIds: {}, aliases: cand.aliases, genres: cand.genres },
+          { name: effectiveName, providerIds: { ...(deezerId ? { deezer: deezerId } : {}) } }
+        )
+      );
+      if (!match) return null;
+      return await musicBrainz.lookupArtist(match.id);
+    } catch {
+      return null;
+    }
+  })();
+
+  // 5. Last.fm all-time listeners/plays (optional free API key).
+  const lastFmPromise = lastFm.getArtistInfo(effectiveName).catch(() => null);
+
+  // 6. Audius followers/track count when the artist has an Audius presence.
+  const audiusPromise = (async () => {
+    try {
+      if (audiusId) {
+        const profile = await audius
+          .searchArtistProfiles(effectiveName, 5, { signal })
+          .then((profiles) => profiles.find((p) => p.artist.providerIds.audius === audiusId));
+        if (profile) return profile;
+      }
+      if (!effectiveName) return null;
+      const profiles = await audius.searchArtistProfiles(effectiveName, 5, { signal });
+      return (
+        profiles.find((profile) =>
+          areSameArtist(
+            {
+              name: profile.artist.name,
+              providerIds: profile.artist.providerIds,
+              genres: profile.artist.genres,
+            },
+            {
+              name: effectiveName,
+              providerIds: {
+                ...(deezerId ? { deezer: deezerId } : {}),
+                ...(itunesId ? { itunes: itunesId } : {}),
+              },
+            }
+          )
+        ) ?? null
+      );
+    } catch {
+      return null;
+    }
+  })();
+
+  const [mbResult, lastFmResult, audiusProfile] = await Promise.all([
+    mbPromise,
+    lastFmPromise,
+    audiusPromise,
+  ]);
+  throwIfAborted(signal);
+
+  // 7. Build merged CanonicalArtist, preserving every provider id.
+  const canonicalArtist: CanonicalArtist = {
+    id: deezerDetail ? deezerDetail.artist.id : baseArtist ? baseArtist.id : id,
+    name: effectiveName,
+    artworkUrl:
+      deezerDetail?.artist.artworkUrl ?? baseArtist?.artworkUrl ?? audiusProfile?.artist.artworkUrl,
+    providerIds: {
+      ...(deezerId ? { deezer: deezerId } : {}),
+      ...(itunesId ? { itunes: itunesId } : {}),
+      ...(mbResult?.id ? { musicbrainz: mbResult.id } : {}),
+      ...(audiusProfile?.artist.providerIds ?? {}),
+      ...(baseArtist?.providerIds ?? {}),
+    },
+    genres: Array.from(
+      new Set([
+        ...(deezerDetail?.artist.genres ?? []),
+        ...(baseArtist?.genres ?? []),
+        ...(mbResult?.genres ?? []),
+        ...(lastFmResult?.tags ?? []),
+      ])
+    ).slice(0, 5),
+  };
+
+  // 8. External links (including the MusicBrainz-verified Spotify profile).
+  const externalLinks: ExternalLinks = {
+    ...(deezerDetail?.link ? { deezer: deezerDetail.link } : {}),
+    ...(mbResult?.externalLinks ?? {}),
+    ...(lastFmResult?.url ? { lastfm: lastFmResult.url } : {}),
+  };
+
+  // 9. Statistics with explicit source attribution.
+  const sourceProviders: string[] = [];
+  if (deezerDetail) sourceProviders.push('Deezer');
+  if (itunesId || itunesTracks.length > 0) sourceProviders.push('iTunes');
+  if (mbResult) sourceProviders.push('MusicBrainz');
+  if (audiusProfile) sourceProviders.push('Audius');
+  if (lastFmResult) sourceProviders.push('Last.fm');
+
+  const totalAlbumsCount =
+    (deezerDetail?.discography.albums.length ?? 0) +
+      (deezerDetail?.discography.singles.length ?? 0) +
+      (deezerDetail?.discography.eps.length ?? 0) +
+      (deezerDetail?.discography.compilations.length ?? 0) ||
+    itunesAlbums.length ||
+    undefined;
+
+  const fetchedAt = new Date().toISOString();
+  const metrics = buildArtistMetrics({
+    deezerFans: deezerDetail?.fans,
+    deezerArtistId: deezerId ?? undefined,
+    lastFmListeners: lastFmResult?.listeners,
+    lastFmPlayCount: lastFmResult?.playCount,
+    audiusFollowers: audiusProfile?.followers,
+    audiusArtistId: audiusProfile?.artist.providerIds.audius,
+    fetchedAt,
+  });
+
+  const statistics: ArtistStatistics = {
+    metrics,
+    deezerFans: deezerDetail?.fans,
+    lastFmListeners: lastFmResult?.listeners,
+    lastFmPlayCount: lastFmResult?.playCount,
+    audiusFollowers: audiusProfile?.followers,
+    albumCount: totalAlbumsCount,
+    trackCount: deezerDetail?.topTracks.length || itunesTracks.length || undefined,
+    sourceProviders,
+  };
+
+  // 10. Categorized discography.
+  let discography: ArtistDiscography;
+  if (deezerDetail) {
+    discography = deezerDetail.discography;
+  } else {
+    const albums: CanonicalAlbum[] = [];
+    const singles: CanonicalAlbum[] = [];
+    const eps: CanonicalAlbum[] = [];
+    const compilations: CanonicalAlbum[] = [];
+
+    for (const alb of itunesAlbums) {
+      if (alb.type === 'single') singles.push(alb);
+      else if (alb.type === 'ep') eps.push(alb);
+      else if (alb.type === 'compilation') compilations.push(alb);
+      else albums.push(alb);
+    }
+
+    discography = { albums, singles, eps, compilations };
+  }
+
+  // 11. Top tracks.
+  const topTracks =
+    deezerDetail?.topTracks && deezerDetail.topTracks.length > 0
+      ? deezerDetail.topTracks
+      : itunesTracks;
+
+  // 12. Similar artists (deduplicated, never blindly merged by name alone).
+  const relatedArtists = deduplicateArtists([...(deezerDetail?.relatedArtists ?? [])]).slice(0, 20);
+
+  // 13. Playlists: Deezer editorial playlists featuring the artist plus the
+  // user's own playlists that contain the artist. Neither is claimed to be
+  // "official" unless the provider says so.
+  const providerPlaylists = deezerDetail?.playlists ?? [];
+  const localPlaylists = useLibraryStore
+    .getState()
+    .playlists.filter((p) =>
+      p.tracks.some(
+        (t) =>
+          t.artists.some((a) => normalizeText(a.name) === normalizeText(effectiveName)) ||
+          (baseArtist?.id && t.artists.some((a) => a.id === baseArtist?.id))
+      )
+    )
+    .map((p): CanonicalPlaylist => ({
+      id: `local:${p.id}`,
+      name: p.name,
+      description: p.description ?? 'In your library',
+      artworkUrl: p.coverArtworkUrl ?? p.tracks.find((t) => t.artworkUrl)?.artworkUrl,
+      owner: { id: 'local', name: 'Your library' },
+      isCollaborative: false,
+      trackCount: p.tracks.length,
+      providerIds: { local: p.id },
+      createdAt: '',
+      updatedAt: '',
+    }));
+
+  return {
+    artist: canonicalArtist,
+    biography: lastFmResult?.bioSummary || mbResult?.disambiguation,
+    country: mbResult?.country,
+    lifeSpan: mbResult?.lifeSpan,
+    isVerified: Boolean(deezerDetail || mbResult),
+    statistics,
+    externalLinks,
+    topTracks,
+    discography,
+    relatedArtists,
+    playlists: [...localPlaylists, ...providerPlaylists],
+  };
+}
+
 export const artistHubService = {
+  /** Cached profile for instant first paint; never triggers a network call. */
+  peekArtistDetail,
+
   /**
-   * Fetches complete Artist Hub profile.
+   * Fetches the complete Artist Hub profile, coalescing concurrent requests for
+   * the same artist into one upstream aggregation.
    */
   async getArtistDetail(
     id: string,
     fallbackName?: string,
-    options?: { forceRefresh?: boolean }
+    options?: ArtistDetailOptions
   ): Promise<ArtistDetail> {
-    const cacheKey = `artist_hub_v2:${id}`;
+    const key = cacheKeyFor(id);
     if (!options?.forceRefresh) {
-      const cached = getCachedDetail(cacheKey);
+      const cached = readMemory(key) ?? readPersisted(key);
       if (cached) return cached;
     }
 
-    let deezerId: string | null = isDeezerId(id) ? stripDeezerPrefix(id) : null;
-    const itunesId: string | null = id.startsWith('itunes:') ? stripItunesPrefix(id) : null;
-    let artistName: string = fallbackName ?? '';
-
-    let baseArtist: CanonicalArtist | null = null;
-    let itunesTracks: CanonicalTrack[] = [];
-    let itunesAlbums: CanonicalAlbum[] = [];
-
-    // 1. Resolve iTunes baseline if itunes ID
-    if (itunesId) {
-      try {
-        const itunesResult = await itunes.lookupArtist(itunesId);
-        if (itunesResult) {
-          baseArtist = itunesResult.artist;
-          artistName = itunesResult.artist.name;
-          itunesTracks = itunesResult.topTracks;
-          itunesAlbums = itunesResult.albums;
-        }
-      } catch {
-        // continue
-      }
+    let pending = inFlight.get(key);
+    if (!pending) {
+      pending = aggregateArtistDetail(id, fallbackName)
+        .then((detail) => {
+          writeCache(key, detail);
+          return detail;
+        })
+        .finally(() => {
+          if (inFlight.get(key) === pending) inFlight.delete(key);
+        });
+      inFlight.set(key, pending);
     }
-
-    // 2. If no Deezer ID, try to find Deezer ID by artist name
-    if (!deezerId && artistName) {
-      try {
-        const searchMatches = await deezer.searchArtists(artistName, 5);
-        const match = searchMatches.find((cand) =>
-          areSameArtist(
-            { name: cand.name, providerIds: cand.providerIds, genres: cand.genres },
-            { name: artistName, providerIds: baseArtist?.providerIds ?? {}, genres: baseArtist?.genres }
-          )
-        );
-        if (match) {
-          deezerId = stripDeezerPrefix(match.id);
-        }
-      } catch {
-        // continue
-      }
-    }
-
-    // 3. Fetch Deezer detailed data if available
-    let deezerDetail: Awaited<ReturnType<typeof deezer.lookupArtistDetailed>> = null;
-    if (deezerId) {
-      try {
-        deezerDetail = await deezer.lookupArtistDetailed(deezerId);
-        if (deezerDetail && !artistName) {
-          artistName = deezerDetail.artist.name;
-        }
-      } catch {
-        deezerDetail = null;
-      }
-    }
-
-    const effectiveName = artistName || fallbackName || 'Unknown Artist';
-
-    // 4. Query MusicBrainz in parallel
-    const mbPromise = (async () => {
-      try {
-        const searchMb = await musicBrainz.searchArtist(effectiveName, 3);
-        const match = searchMb.find((cand) =>
-          areSameArtist(
-            { name: cand.name, providerIds: {}, aliases: cand.aliases, genres: cand.genres },
-            { name: effectiveName, providerIds: { ...(deezerId ? { deezer: deezerId } : {}) } }
-          )
-        );
-        if (!match) return null;
-        return await musicBrainz.lookupArtist(match.id);
-      } catch {
-        return null;
-      }
-    })();
-
-    // 5. Query Last.fm in parallel
-    const lastFmPromise = lastFm.getArtistInfo(effectiveName).catch(() => null);
-
-    const [mbResult, lastFmResult] = await Promise.all([mbPromise, lastFmPromise]);
-
-    // 6. Build merged CanonicalArtist
-    const canonicalArtist: CanonicalArtist = {
-      id: deezerDetail ? deezerDetail.artist.id : baseArtist ? baseArtist.id : id,
-      name: effectiveName,
-      artworkUrl: deezerDetail?.artist.artworkUrl ?? baseArtist?.artworkUrl,
-      providerIds: {
-        ...(deezerId ? { deezer: deezerId } : {}),
-        ...(itunesId ? { itunes: itunesId } : {}),
-        ...(mbResult?.id ? { musicbrainz: mbResult.id } : {}),
-        ...(baseArtist?.providerIds ?? {}),
-      },
-      genres: Array.from(
-        new Set([
-          ...(deezerDetail?.artist.genres ?? []),
-          ...(baseArtist?.genres ?? []),
-          ...(mbResult?.genres ?? []),
-          ...(lastFmResult?.tags ?? []),
-        ])
-      ).slice(0, 5),
-    };
-
-    // 7. External Links (including verified Spotify profile link from MusicBrainz)
-    const externalLinks: ExternalLinks = {
-      ...(deezerDetail?.link ? { deezer: deezerDetail.link } : {}),
-      ...(mbResult?.externalLinks ?? {}),
-      ...(lastFmResult?.url ? { lastfm: lastFmResult.url } : {}),
-    };
-
-    // 8. Statistics with explicit source providers
-    const sourceProviders: string[] = [];
-    if (deezerDetail) sourceProviders.push('Deezer');
-    if (itunesId || itunesTracks.length > 0) sourceProviders.push('iTunes');
-    if (mbResult) sourceProviders.push('MusicBrainz');
-    if (lastFmResult) sourceProviders.push('Last.fm');
-
-    const totalAlbumsCount =
-      (deezerDetail?.discography.albums.length ?? 0) +
-      (deezerDetail?.discography.singles.length ?? 0) +
-      (deezerDetail?.discography.eps.length ?? 0) +
-      (deezerDetail?.discography.compilations.length ?? 0) ||
-      itunesAlbums.length ||
-      undefined;
-
-    const statistics: ArtistStatistics = {
-      deezerFans: deezerDetail?.fans,
-      lastFmListeners: lastFmResult?.listeners,
-      lastFmPlayCount: lastFmResult?.playCount,
-      albumCount: totalAlbumsCount,
-      trackCount: deezerDetail?.topTracks.length || itunesTracks.length || undefined,
-      sourceProviders,
-    };
-
-    // 9. Categorized Discography
-    let discography: ArtistDiscography;
-    if (deezerDetail) {
-      discography = deezerDetail.discography;
-    } else {
-      const albums: CanonicalAlbum[] = [];
-      const singles: CanonicalAlbum[] = [];
-      const eps: CanonicalAlbum[] = [];
-      const compilations: CanonicalAlbum[] = [];
-
-      for (const alb of itunesAlbums) {
-        if (alb.type === 'single') singles.push(alb);
-        else if (alb.type === 'ep') eps.push(alb);
-        else if (alb.type === 'compilation') compilations.push(alb);
-        else albums.push(alb);
-      }
-
-      discography = { albums, singles, eps, compilations };
-    }
-
-    // 10. Top Tracks
-    const topTracks = (deezerDetail?.topTracks && deezerDetail.topTracks.length > 0)
-      ? deezerDetail.topTracks
-      : itunesTracks;
-
-    // 11. Similar Artists
-    const relatedPool = [
-      ...(deezerDetail?.relatedArtists ?? []),
-    ];
-    const relatedArtists = deduplicateArtists(relatedPool).slice(0, 20);
-
-    // 12. Playlists: combine Deezer artist playlists + user's local playlists containing this artist
-    const providerPlaylists = deezerDetail?.playlists ?? [];
-    const localPlaylists = useLibraryStore
-      .getState()
-      .playlists.filter((p) =>
-        p.tracks.some(
-          (t) =>
-            t.artists.some((a) => normalizeText(a.name) === normalizeText(effectiveName)) ||
-            (baseArtist?.id && t.artists.some((a) => a.id === baseArtist?.id))
-        )
-      )
-      .map((p): CanonicalPlaylist => ({
-        id: `local:${p.id}`,
-        name: p.name,
-        description: p.description ?? 'In your library',
-        artworkUrl: p.coverArtworkUrl ?? p.tracks.find((t) => t.artworkUrl)?.artworkUrl,
-        owner: { id: 'local', name: 'Your library' },
-        isCollaborative: false,
-        trackCount: p.tracks.length,
-        providerIds: { local: p.id },
-        createdAt: '',
-        updatedAt: '',
-      }));
-
-    const combinedPlaylists = [...localPlaylists, ...providerPlaylists];
-
-    const result: ArtistDetail = {
-      artist: canonicalArtist,
-      biography: lastFmResult?.bioSummary || mbResult?.disambiguation,
-      country: mbResult?.country,
-      lifeSpan: mbResult?.lifeSpan,
-      isVerified: Boolean(deezerDetail || mbResult),
-      statistics,
-      externalLinks,
-      topTracks,
-      discography,
-      relatedArtists,
-      playlists: combinedPlaylists,
-    };
-
-    setCachedDetail(cacheKey, result);
-    return result;
+    // The shared request is never tied to one caller's signal: an aborted
+    // caller stops waiting, while the result still lands in the cache.
+    return withAbort(pending, options?.signal);
   },
 };
+
+/** Clears in-memory artist cache and in-flight requests (tests). */
+export function resetArtistHubState(): void {
+  cache.clear();
+  inFlight.clear();
+}

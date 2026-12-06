@@ -210,6 +210,13 @@ function listData<T>(payload: AudiusList<T>): T[] {
   return payload.data;
 }
 
+export interface AudiusArtistProfile {
+  artist: CanonicalArtist;
+  followers?: number;
+  trackCount?: number;
+  verified: boolean;
+}
+
 export const audius = {
   async searchTracks(
     query: string,
@@ -228,11 +235,29 @@ export const audius = {
     limit = 25,
     options?: AudiusRequestOptions
   ): Promise<CanonicalArtist[]> {
+    const profiles = await this.searchArtistProfiles(query, limit, options);
+    return profiles.map((profile) => profile.artist);
+  },
+
+  /**
+   * Artist search preserving the real provider statistics Audius returns
+   * (follower count, track count, verification flag). Never invents values.
+   */
+  async searchArtistProfiles(
+    query: string,
+    limit = 25,
+    options?: AudiusRequestOptions
+  ): Promise<AudiusArtistProfile[]> {
     const data = await request<AudiusList<AudiusUser>>(
       `/users/search?query=${encodeURIComponent(query)}&${pageQuery(limit, options?.offset)}`,
       options
     );
-    return listData(data).map(toArtist);
+    return listData(data).map((user) => ({
+      artist: toArtist(user),
+      followers: typeof user.follower_count === 'number' ? user.follower_count : undefined,
+      trackCount: typeof user.track_count === 'number' ? user.track_count : undefined,
+      verified: user.is_verified === true,
+    }));
   },
 
   async searchPlaylists(

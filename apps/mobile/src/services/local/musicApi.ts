@@ -1106,9 +1106,14 @@ export const musicApi = {
   async getArtistDetail(
     id: string,
     fallbackName?: string,
-    options?: { forceRefresh?: boolean }
+    options?: { forceRefresh?: boolean; signal?: AbortSignal }
   ): Promise<ArtistDetail> {
     return artistHubService.getArtistDetail(id, fallbackName, options);
+  },
+
+  /** Cached artist profile for instant first paint; never hits the network. */
+  peekArtistDetail(id: string): ArtistDetail | null {
+    return artistHubService.peekArtistDetail(id);
   },
 
   async getPlaylist(

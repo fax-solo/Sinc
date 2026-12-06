@@ -214,9 +214,17 @@ export const useLibraryStore = create<LibraryState>()(
 
       toggleFollowArtist: (artist) => {
         const { followedArtists } = get();
-        const has = followedArtists.some((a) => a.id === artist.id);
+        const artistName = artist.name.trim().toLowerCase();
+        // Provider ids can differ for the same artist (Deezer vs iTunes vs
+        // Audius); a name match prevents duplicate follow rows and makes the
+        // button state consistent across navigation paths.
+        const has = followedArtists.some(
+          (a) => a.id === artist.id || a.name.trim().toLowerCase() === artistName
+        );
         const next = has
-          ? followedArtists.filter((a) => a.id !== artist.id)
+          ? followedArtists.filter(
+              (a) => a.id !== artist.id && a.name.trim().toLowerCase() !== artistName
+            )
           : [artist, ...followedArtists];
         set({ followedArtists: next, followedArtistIds: idsOf(next) });
         try {
@@ -323,9 +331,7 @@ export const useLibraryStore = create<LibraryState>()(
                   ? p.description
                   : patch.description.trim() || undefined,
               coverArtworkUrl:
-                patch.coverArtworkUrl === undefined
-                  ? p.coverArtworkUrl
-                  : patch.coverArtworkUrl,
+                patch.coverArtworkUrl === undefined ? p.coverArtworkUrl : patch.coverArtworkUrl,
               updatedAt: Date.now(),
             };
           }),
@@ -424,9 +430,7 @@ export const useLibraryStore = create<LibraryState>()(
         if (additions.length === 0) return 0;
         set({
           playlists: get().playlists.map((p) =>
-            p.id === id
-              ? { ...p, tracks: [...p.tracks, ...additions], updatedAt: Date.now() }
-              : p
+            p.id === id ? { ...p, tracks: [...p.tracks, ...additions], updatedAt: Date.now() } : p
           ),
         });
         return additions.length;
@@ -595,8 +599,7 @@ export const useLibraryStore = create<LibraryState>()(
             ...p,
             tracks: Array.isArray(p.tracks) ? p.tracks : [],
             description: typeof p.description === 'string' ? p.description : undefined,
-            coverArtworkUrl:
-              typeof p.coverArtworkUrl === 'string' ? p.coverArtworkUrl : undefined,
+            coverArtworkUrl: typeof p.coverArtworkUrl === 'string' ? p.coverArtworkUrl : undefined,
             createdAt: typeof p.createdAt === 'number' ? p.createdAt : now,
             updatedAt: typeof p.updatedAt === 'number' ? p.updatedAt : now,
           })),

@@ -19,7 +19,7 @@ import { ProviderError, providerFetchJson } from './http';
 import { createRateLimiter } from './rateLimit';
 
 const BASE_URL = 'https://musicbrainz.org/ws/2';
-const USER_AGENT = 'Sinc/0.4.1 ( https://github.com/fax-solo/Sinc )';
+const USER_AGENT = 'Sinc/0.4.2 ( https://github.com/fax-solo/Sinc )';
 const MAX_ATTEMPTS = 3;
 
 const limiter = createRateLimiter({ minIntervalMs: 1050 });

@@ -207,7 +207,7 @@ describe('deduplication: identity priority', () => {
     const b = track('2', 'Song', 'Artist', { providerIds: { deezer: '2', musicbrainz: 'mb-1' } });
     const merged = mergeAndDedupeTracks([a, b]);
     expect(merged).toHaveLength(1);
-    expect(merged[0]?.providerIds.deezer).toBe('2');
+    expect(merged[0]?.providerIds['deezer']).toBe('2');
   });
 
   it('merges the same track with different provider ids when text identity agrees', () => {

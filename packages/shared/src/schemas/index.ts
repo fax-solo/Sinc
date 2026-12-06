@@ -114,6 +114,61 @@ export const SearchResultSchema = z.object({
   playlists: z.array(PlaylistSchema),
 });
 
+// ---------------------------------------------------------------------------
+// Artist statistics (normalized, source-aware)
+// ---------------------------------------------------------------------------
+
+export const ArtistMetricTypeSchema = z.enum([
+  'followers',
+  'fans',
+  'monthly_listeners',
+  'total_listeners',
+  'play_count',
+  'popularity',
+]);
+
+export const ArtistMetricSchema = z.object({
+  type: ArtistMetricTypeSchema,
+  value: z.number().finite().nonnegative(),
+  source: z.string().min(1).max(64),
+  providerArtistId: z.string().max(200).optional(),
+  fetchedAt: z.string().min(1),
+  period: z.enum(['monthly', 'all_time']).optional(),
+  confidence: z.enum(['verified', 'provider_reported', 'estimated']).optional(),
+});
+
+export const ArtistStatisticsSchema = z.object({
+  metrics: z.array(ArtistMetricSchema),
+  deezerFans: z.number().finite().nonnegative().optional(),
+  lastFmListeners: z.number().finite().nonnegative().optional(),
+  lastFmPlayCount: z.number().finite().nonnegative().optional(),
+  audiusFollowers: z.number().finite().nonnegative().optional(),
+  albumCount: z.number().finite().nonnegative().optional(),
+  trackCount: z.number().finite().nonnegative().optional(),
+  releaseCount: z.number().finite().nonnegative().optional(),
+  sourceProviders: z.array(z.string()),
+});
+
+export const ArtistStatisticsResponseSchema = z.object({
+  artistId: z.string().min(1).max(200),
+  metrics: z.array(ArtistMetricSchema),
+  updatedAt: z.string().min(1),
+});
+
+export const ArtistFollowStateSchema = z.object({
+  artistId: z.string().min(1).max(200),
+  following: z.boolean(),
+  followerCount: z.number().int().nonnegative(),
+});
+
+export const ArtistFollowerSummarySchema = z.object({
+  id: z.string(),
+  username: z.string(),
+  displayName: z.string().optional(),
+  avatarUrl: z.string().optional(),
+  followedAt: z.string(),
+});
+
 export const PaginatedMetaSchema = z.object({
   page: z.number(),
   limit: z.number(),
@@ -210,5 +265,8 @@ export type RepeatMode = z.infer<typeof RepeatModeSchema>;
 export type ShuffleMode = z.infer<typeof ShuffleModeSchema>;
 export type DownloadStatus = z.infer<typeof DownloadStatusSchema>;
 export type DownloadQuality = z.infer<typeof DownloadQualitySchema>;
+export type ArtistMetricPayload = z.infer<typeof ArtistMetricSchema>;
+export type ArtistStatisticsPayload = z.infer<typeof ArtistStatisticsSchema>;
+export type ArtistStatisticsResponsePayload = z.infer<typeof ArtistStatisticsResponseSchema>;
 
 export const RequestPasswordResetSchema = ForgotPasswordSchema;

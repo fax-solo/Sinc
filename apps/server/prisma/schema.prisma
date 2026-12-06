@@ -28,6 +28,7 @@ model User {
   playlists     Playlist[]
   history       History[]
   listeningEvents ListeningEventLog[]
+  artistFollows ArtistFollow[]
   tasteSnapshot UserTasteSnapshot?
   downloads     DownloadJob[]
   auditLogs     AuditLog[]
@@ -276,7 +277,26 @@ model ListeningEventLog {
   @@index([userId, eventType])
   @@index([trackId])
   @@index([artistId])
+  @@index([artistId, meaningfulPlay, createdAt])
   @@index([sessionId])
+}
+
+// Sinc-native artist follows. One row per (user, canonical artist), enforced by
+// the unique constraint so repeated taps or retries can never inflate counts.
+// Only aggregate counts and privacy-safe profile fields are ever exposed.
+model ArtistFollow {
+  id         String   @id @default(cuid())
+  userId     String
+  artistId   String
+  artistName String?
+  createdAt  DateTime @default(now())
+
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, artistId])
+  @@index([userId])
+  @@index([artistId])
+  @@index([artistId, createdAt])
 }
 
 // Phase 1: Materialized taste profile snapshot for high-speed home & discovery queries.

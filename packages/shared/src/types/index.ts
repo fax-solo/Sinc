@@ -277,14 +277,64 @@ export interface ListeningInsights {
 // Artist Hub, Music Discovery & Metadata Types
 // ---------------------------------------------------------------------------
 
+/**
+ * A single artist statistic. `source` is mandatory: metrics from different
+ * providers are never combined or relabeled (Deezer fans are not monthly
+ * listeners, Last.fm listeners are not followers).
+ */
+export type ArtistMetricType =
+  'followers' | 'fans' | 'monthly_listeners' | 'total_listeners' | 'play_count' | 'popularity';
+
+export interface ArtistMetric {
+  type: ArtistMetricType;
+  value: number;
+  /** Provider or system that reported the value ('deezer', 'lastfm', 'audius', 'sinc'). */
+  source: string;
+  /** Original provider artist id, preserved for traceability. */
+  providerArtistId?: string;
+  /** ISO timestamp of when the value was fetched. */
+  fetchedAt: string;
+  period?: 'monthly' | 'all_time';
+  confidence?: 'verified' | 'provider_reported' | 'estimated';
+}
+
 export interface ArtistStatistics {
+  /** Normalized, source-aware metrics. May be empty when nothing is known. */
+  metrics: ArtistMetric[];
+  /** @deprecated Legacy Deezer fan count; mirrored from `metrics` for old consumers. */
   deezerFans?: number;
+  /** @deprecated Legacy Last.fm listener count; mirrored from `metrics`. */
   lastFmListeners?: number;
+  /** @deprecated Legacy Last.fm scrobble count; mirrored from `metrics`. */
   lastFmPlayCount?: number;
+  /** @deprecated Legacy Audius follower count; mirrored from `metrics`. */
+  audiusFollowers?: number;
   albumCount?: number;
   trackCount?: number;
   releaseCount?: number;
   sourceProviders: string[];
+}
+
+/** Payload of the Sinc-native `GET /artists/:artistId/statistics` endpoint. */
+export interface ArtistStatisticsResponse {
+  artistId: string;
+  metrics: ArtistMetric[];
+  updatedAt: string;
+}
+
+/** Public, privacy-safe follower row (never includes email or history). */
+export interface ArtistFollowerSummary {
+  id: string;
+  username: string;
+  displayName?: string;
+  avatarUrl?: string;
+  followedAt: string;
+}
+
+export interface ArtistFollowState {
+  artistId: string;
+  following: boolean;
+  followerCount: number;
 }
 
 export interface ExternalLinks {

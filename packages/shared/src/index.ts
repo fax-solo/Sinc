@@ -4,5 +4,6 @@ export * from './errors/index.js';
 export * from './providers/index.js';
 export * from './utils/text.js';
 export * from './utils/search.js';
+export * from './artists/metrics.js';
 export * from './personalization/qualification.js';
 export * from './personalization/tasteEngine.js';

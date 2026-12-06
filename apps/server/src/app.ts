@@ -26,6 +26,8 @@ import { AdminService } from './modules/admin/service.js';
 import { registerAdminRoutes } from './modules/admin/routes.js';
 import { AnalyticsService } from './modules/analytics/service.js';
 import { registerAnalyticsRoutes } from './modules/analytics/routes.js';
+import { ArtistStatisticsService } from './modules/artists/service.js';
+import { registerArtistRoutes } from './modules/artists/routes.js';
 import { inc } from './lib/metrics.js';
 import { prisma } from './lib/prisma.js';
 
@@ -139,6 +141,9 @@ export async function buildApp(
 
   const analytics = new AnalyticsService();
   registerAnalyticsRoutes(app, analytics, tokenService);
+
+  const artistStatistics = new ArtistStatisticsService();
+  registerArtistRoutes(app, artistStatistics, tokenService);
 
   await bootstrapAdmin(env);
 

@@ -1,27 +1,33 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ComponentProps } from 'react';
 import {
+  ActivityIndicator,
   Image,
   Linking,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQuery } from '@tanstack/react-query';
+import { LinearGradient } from 'react-native-linear-gradient';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import type { CanonicalAlbum } from '@sinc/shared';
+import type { ArtistDetail, ArtistFollowState, CanonicalArtist, ExternalLinks } from '@sinc/shared';
+import { formatCompactNumber } from '@sinc/shared';
 import { Text } from '../components/Text';
 import { IconButton, PrimaryButton } from '../components/Buttons';
 import { FilterChip } from '../components/Fields';
 import { SongRow } from '../components/SongRow';
 import { MediaCard, ArtistCard, SectionRail } from '../components/Cards';
 import { SectionHeader } from '../components/Screen';
-import { ErrorState, ListSkeleton } from '../components/State';
-import { toast } from '../components/Overlays';
+import { ErrorState, ListSkeleton, SkeletonBlock } from '../components/State';
+import { BottomSheet, SheetRow, toast } from '../components/Overlays';
 import { colors, radii, spacing } from '../theme';
 import { musicApi } from '../../api/music';
+import { getArtistStatisticsClient } from '../../api/artistStatistics';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import { useDownloadsStore } from '../../services/library/downloadsStore';
 import { queueTracksForDownload } from '../../services/library/downloadQueue';
@@ -34,33 +40,217 @@ import { openSpotifyUrl } from '../../services/providers/spotifyUrl';
 import { useTrackSelection } from '../selection/useTrackSelection';
 import { TrackSelectionFooter } from '../selection/TrackSelectionFooter';
 import type { RootStackParamList } from '../../app/navigation/types';
+import {
+  albumSubtitle,
+  buildStatTiles,
+  collectDiscography,
+  discographyCounts,
+  hasAudienceMetrics,
+  heroHeight,
+  heroNameSize,
+  isArtistFollowed,
+  isLongBiography,
+  releaseCount,
+  sortDiscography,
+  trackPlayCountLabel,
+  type DiscographySort,
+  type DiscographyTab,
+} from './artistHubModel';
 
-type DiscographyTab = 'all' | 'albums' | 'singles' | 'compilations';
-type DiscographySort = 'newest' | 'oldest' | 'az';
+type Props = NativeStackScreenProps<RootStackParamList, 'Artist'>;
 
-function formatNumber(num?: number): string {
-  if (num === undefined || num === null) return '';
-  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`;
-  if (num >= 1_000) return `${(num / 1_000).toFixed(1)}K`;
-  return num.toLocaleString();
-}
+const SORT_LABELS: Record<DiscographySort, string> = {
+  newest: 'Newest first',
+  oldest: 'Oldest first',
+  az: 'A–Z',
+};
 
-export function ArtistHubScreen({
-  route,
-  navigation,
-}: NativeStackScreenProps<RootStackParamList, 'Artist'>) {
-  const insets = useSafeAreaInsets();
-  const { id } = route.params;
+const TAB_LABELS: Record<DiscographyTab, string> = {
+  all: 'All',
+  albums: 'Albums',
+  singles: 'Singles & EPs',
+  compilations: 'Compilations',
+};
 
-  const query = useQuery({
-    queryKey: ['artist-hub-v2', id],
-    queryFn: () => musicApi.getArtistDetail(id, route.params.name),
-    enabled: Boolean(id),
-    staleTime: 5 * 60 * 1000,
-  });
-
+/**
+ * Follow interaction.
+ *
+ * - Local build (no account backend): follows the on-device library entry.
+ *   This is deliberately NOT presented as a global follower count.
+ * - Hosted build (a registered statistics client): reads/writes the server
+ *   follow state, with pending and error states. The button never shows
+ *   "Following" before the server confirms it.
+ */
+function useArtistFollow(artist: CanonicalArtist | undefined) {
   const followedArtists = useLibraryStore((state) => state.followedArtists);
   const toggleFollowArtist = useLibraryStore((state) => state.toggleFollowArtist);
+  const client = getArtistStatisticsClient();
+  const artistId = artist?.id;
+
+  const [remote, setRemote] = useState<ArtistFollowState | null>(null);
+  const [pending, setPending] = useState(false);
+  const [errorState, setErrorState] = useState<{ artistId: string; message: string } | null>(null);
+
+  useEffect(() => {
+    if (!client || !artistId) return;
+    let cancelled = false;
+    client
+      .getFollowState(artistId)
+      .then((state) => {
+        if (!cancelled) setRemote(state);
+      })
+      .catch(() => {
+        if (!cancelled) setErrorState({ artistId, message: 'Could not load follow state' });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, artistId]);
+
+  // Ignore state that belongs to a previously viewed artist.
+  const currentRemote = remote && remote.artistId === artistId ? remote : null;
+  const error = errorState && errorState.artistId === artistId ? errorState.message : null;
+  const following = client
+    ? Boolean(currentRemote?.following)
+    : isArtistFollowed(followedArtists, artist);
+
+  const toggle = async () => {
+    if (!artist) return;
+    if (!client) {
+      // Synchronous local toggle: no loading state is faked.
+      toggleFollowArtist(artist);
+      return;
+    }
+    setPending(true);
+    setErrorState(null);
+    try {
+      const next = following
+        ? await client.unfollow(artist.id)
+        : await client.follow(artist.id, artist.name);
+      setRemote(next);
+    } catch (err) {
+      setErrorState({
+        artistId: artist.id,
+        message: err instanceof Error ? err.message : 'Follow failed',
+      });
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return {
+    following,
+    followerCount: client ? currentRemote?.followerCount : undefined,
+    pending,
+    error,
+    isRemote: Boolean(client),
+    toggle: () => void toggle(),
+  };
+}
+
+function FollowButton({
+  following,
+  pending,
+  error,
+  followerCount,
+  onPress,
+}: {
+  following: boolean;
+  pending: boolean;
+  error: string | null;
+  followerCount?: number;
+  onPress: () => void;
+}) {
+  return (
+    <View style={{ alignItems: 'flex-start' }}>
+      <Pressable
+        onPress={onPress}
+        disabled={pending}
+        accessibilityRole="button"
+        accessibilityLabel={following ? 'Unfollow artist' : 'Follow artist'}
+        accessibilityState={{ busy: pending, selected: following }}
+        style={({ pressed }) => [
+          styles.followButton,
+          following ? styles.followingButton : styles.notFollowingButton,
+          { opacity: pending ? 0.6 : pressed ? 0.75 : 1 },
+        ]}
+      >
+        {pending ? (
+          <ActivityIndicator size="small" color={following ? colors.accent : colors.text} />
+        ) : (
+          <Ionicons
+            name={following ? 'heart' : 'heart-outline'}
+            size={17}
+            color={following ? colors.accent : colors.text}
+          />
+        )}
+        <Text
+          variant="bodyStrong"
+          style={{ color: following ? colors.accent : colors.text }}
+          numberOfLines={1}
+        >
+          {pending ? 'Saving…' : following ? 'Following' : 'Follow'}
+        </Text>
+      </Pressable>
+      {typeof followerCount === 'number' ? (
+        <Text variant="caption" style={{ marginTop: 3 }}>
+          {formatCompactNumber(followerCount)} followers
+        </Text>
+      ) : null}
+      {error ? (
+        <Text variant="caption" style={{ color: colors.error, marginTop: 3 }} numberOfLines={1}>
+          {error}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+function StatTile({
+  value,
+  label,
+  source,
+  wide,
+}: {
+  value: string;
+  label: string;
+  source: string;
+  wide: boolean;
+}) {
+  return (
+    <View style={[styles.statTile, wide ? styles.statTileWide : null]}>
+      <Text variant="title" style={styles.statValue} numberOfLines={1}>
+        {value}
+      </Text>
+      <Text variant="small" style={styles.statLabel} numberOfLines={1}>
+        {label}
+      </Text>
+      <Text variant="caption" style={styles.statSource} numberOfLines={1}>
+        {source}
+      </Text>
+    </View>
+  );
+}
+
+export function ArtistHubScreen({ route, navigation }: Props) {
+  const insets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
+  const { id } = route.params;
+  const wide = width >= 600;
+  const hero = heroHeight(height);
+  const nameSize = heroNameSize(width);
+
+  const query = useQuery<ArtistDetail>({
+    queryKey: ['artist-hub-v3', id],
+    queryFn: ({ signal }) => musicApi.getArtistDetail(id, route.params.name, { signal }),
+    enabled: Boolean(id),
+    staleTime: 5 * 60 * 1000,
+    gcTime: 24 * 60 * 60 * 1000,
+    // Show the persisted profile immediately, then refresh in the background.
+    placeholderData: () => musicApi.peekArtistDetail(id) ?? undefined,
+    retry: 1,
+  });
+
   const downloads = useDownloadsStore((state) => state.downloads);
   const currentTrack = usePlayerStore(selectCurrentTrack);
   const playing = usePlayerStore((state) => state.status === 'playing');
@@ -70,25 +260,38 @@ export function ArtistHubScreen({
   const [showAllTracks, setShowAllTracks] = useState(false);
   const [activeTab, setActiveTab] = useState<DiscographyTab>('all');
   const [sortOrder, setSortOrder] = useState<DiscographySort>('newest');
+  const [moreOpen, setMoreOpen] = useState(false);
 
   const selection = useTrackSelection();
+  const follow = useArtistFollow(query.data?.artist);
 
   const downloadedIds = useMemo(
     () =>
       new Set(
         downloads
-          .filter((d) => d.phase === 'completed' && d.localUri)
-          .map((d) => d.track.id)
+          .filter((entry) => entry.phase === 'completed' && entry.localUri)
+          .map((entry) => entry.track.id)
       ),
     [downloads]
   );
 
   const detail = query.data;
   const artist = detail?.artist;
-  const isFollowed = artist ? followedArtists.some((item) => item.id === artist.id || item.name.toLowerCase() === artist.name.toLowerCase()) : false;
   const tracks = detail?.topTracks ?? [];
-
   const displayedTracks = showAllTracks ? tracks : tracks.slice(0, 5);
+
+  const tiles = useMemo(() => buildStatTiles(detail?.statistics), [detail?.statistics]);
+  const counts = useMemo(
+    () =>
+      detail
+        ? discographyCounts(detail.discography)
+        : { all: 0, albums: 0, singles: 0, compilations: 0 },
+    [detail]
+  );
+  const discographyItems = useMemo(() => {
+    if (!detail) return [];
+    return sortDiscography(collectDiscography(detail.discography, activeTab), sortOrder);
+  }, [detail, activeTab, sortOrder]);
 
   const playQueue = (index: number, shuffle = false) => {
     if (tracks.length === 0) return;
@@ -110,54 +313,36 @@ export function ArtistHubScreen({
     );
   };
 
-  // Discography filtering and sorting
-  const discographyItems = useMemo(() => {
-    if (!detail) return [];
-    let pool: CanonicalAlbum[] = [];
-    if (activeTab === 'all') {
-      pool = [
-        ...detail.discography.albums,
-        ...detail.discography.singles,
-        ...detail.discography.eps,
-        ...detail.discography.compilations,
-      ];
-    } else if (activeTab === 'albums') {
-      pool = detail.discography.albums;
-    } else if (activeTab === 'singles') {
-      pool = [...detail.discography.singles, ...detail.discography.eps];
-    } else if (activeTab === 'compilations') {
-      pool = detail.discography.compilations;
+  const openLink = (url?: string) => {
+    if (!url) return;
+    setMoreOpen(false);
+    if (url.includes('open.spotify.com')) {
+      void openSpotifyUrl(url);
+    } else {
+      void Linking.openURL(url);
     }
+  };
 
-    const uniqueMap = new Map<string, CanonicalAlbum>();
-    for (const alb of pool) {
-      if (!uniqueMap.has(alb.id)) uniqueMap.set(alb.id, alb);
-    }
-    const list = Array.from(uniqueMap.values());
-
-    return list.sort((a, b) => {
-      if (sortOrder === 'az') return a.title.localeCompare(b.title);
-      const dateA = a.releaseDate ?? '';
-      const dateB = b.releaseDate ?? '';
-      if (sortOrder === 'oldest') return dateA.localeCompare(dateB);
-      return dateB.localeCompare(dateA); // newest
-    });
-  }, [detail, activeTab, sortOrder]);
-
-  if (query.isLoading) {
+  if (query.isLoading && !detail) {
     return (
       <View style={[styles.root, { paddingTop: insets.top }]}>
-        <View style={styles.topBar}>
+        <View style={styles.topBarStatic}>
           <IconButton
             icon="chevron-back"
             label="Back"
             size={40}
-            background="rgba(255,255,255,0.08)"
+            background={colors.card}
             onPress={() => navigation.goBack()}
           />
         </View>
-        <View style={{ padding: spacing.lg }}>
-          <ListSkeleton rows={8} />
+        <View style={{ height: Math.round(hero * 0.55), overflow: 'hidden' }}>
+          <SkeletonBlock height={Math.round(hero * 0.55)} radius={0} />
+        </View>
+        <View style={{ padding: spacing.lg, gap: spacing.md }}>
+          <SkeletonBlock height={30} width="62%" />
+          <SkeletonBlock height={14} width="40%" />
+          <SkeletonBlock height={52} radius={radii.full} />
+          <ListSkeleton rows={5} />
         </View>
       </View>
     );
@@ -166,449 +351,541 @@ export function ArtistHubScreen({
   if (query.isError || !detail) {
     return (
       <View style={[styles.root, { paddingTop: insets.top }]}>
-        <View style={styles.topBar}>
+        <View style={styles.topBarStatic}>
           <IconButton
             icon="chevron-back"
             label="Back"
             size={40}
-            background="rgba(255,255,255,0.08)"
+            background={colors.card}
             onPress={() => navigation.goBack()}
           />
         </View>
         <ErrorState
           title="Artist unavailable"
-          message={query.error instanceof Error ? query.error.message : 'Could not load artist profile.'}
+          message={
+            query.error instanceof Error
+              ? query.error.message
+              : 'Could not load this artist profile. Check your connection and try again.'
+          }
           onRetry={() => void query.refetch()}
         />
       </View>
     );
   }
 
-  const stats = detail.statistics;
-  const links = detail.externalLinks;
+  const links: ExternalLinks = detail.externalLinks;
+  const hasLinks = Object.values(links).some(Boolean);
+  const releases = releaseCount(detail);
+  const biography = detail.biography?.trim();
+  const canExpandBio = isLongBiography(biography);
+  const genres = artist?.genres ?? [];
 
   return (
     <View style={styles.root}>
       <ScrollView
-        contentContainerStyle={{ paddingBottom: insets.bottom + 90 }}
+        contentContainerStyle={{ paddingBottom: insets.bottom + 96 }}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={query.isRefetching && !query.isLoading}
+            onRefresh={() => void query.refetch()}
+            tintColor={colors.accent}
+            colors={[colors.accent]}
+            progressBackgroundColor={colors.card}
+          />
+        }
       >
-        {/* Hero Section */}
-        <View style={styles.heroContainer}>
+        {/* ---------------------------------------------------------------- */}
+        {/* Hero                                                             */}
+        {/* ---------------------------------------------------------------- */}
+        <View style={{ height: hero }}>
           {artist?.artworkUrl ? (
-            <Image source={{ uri: artist.artworkUrl }} style={styles.heroImage} resizeMode="cover" />
+            <Image
+              source={{ uri: artist.artworkUrl }}
+              style={StyleSheet.absoluteFill}
+              resizeMode="cover"
+              accessibilityLabel={`${artist.name} photo`}
+            />
           ) : (
-            <View style={[styles.heroImage, styles.heroFallback]} />
+            <LinearGradient
+              colors={['#143D28', '#0B0F0E']}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={StyleSheet.absoluteFill}
+            >
+              <View style={styles.heroFallbackIcon}>
+                <Ionicons name="mic" size={64} color="rgba(255,255,255,0.16)" />
+              </View>
+            </LinearGradient>
           )}
-          <View style={styles.heroGradientOverlay} />
 
-          {/* Top navigation row */}
-          <View style={[styles.topBar, { top: insets.top }]}>
+          {/* Bottom fade keeps the artist name readable on bright artwork. */}
+          <LinearGradient
+            colors={[
+              'rgba(11,15,14,0.10)',
+              'rgba(11,15,14,0.48)',
+              'rgba(11,15,14,0.92)',
+              colors.background,
+            ]}
+            locations={[0, 0.42, 0.78, 1]}
+            style={StyleSheet.absoluteFill}
+            pointerEvents="none"
+          />
+
+          <View style={[styles.topBar, { top: insets.top + spacing.xs }]}>
             <IconButton
               icon="chevron-back"
               label="Back"
               size={40}
-              background="rgba(0,0,0,0.5)"
+              background="rgba(0,0,0,0.45)"
               onPress={() => navigation.goBack()}
             />
-            <IconButton
-              icon="share-outline"
-              label="Share artist"
-              size={40}
-              background="rgba(0,0,0,0.5)"
-              onPress={() =>
-                void shareEntity({
-                  type: 'artist',
-                  id: artist?.id ?? id,
-                  title: artist?.name ?? 'Artist',
-                })
-              }
-            />
+            <View style={{ flexDirection: 'row', gap: spacing.xs }}>
+              <IconButton
+                icon="share-outline"
+                label="Share artist"
+                size={40}
+                background="rgba(0,0,0,0.45)"
+                onPress={() =>
+                  void shareEntity({
+                    type: 'artist',
+                    id: artist?.id ?? id,
+                    title: artist?.name ?? 'Artist',
+                  })
+                }
+              />
+              <IconButton
+                icon="ellipsis-horizontal"
+                label="More artist options"
+                size={40}
+                background="rgba(0,0,0,0.45)"
+                onPress={() => setMoreOpen(true)}
+              />
+            </View>
           </View>
 
-          {/* Artist identity header */}
           <View style={styles.heroContent}>
-            {detail.isVerified ? (
-              <View style={styles.verifiedRow}>
-                <Ionicons name="checkmark-circle" size={16} color={colors.accent} />
-                <Text variant="small" style={{ color: colors.accent, fontWeight: '700' }}>
-                  VERIFIED ARTIST
-                </Text>
-              </View>
-            ) : null}
-
-            <Text variant="display" style={styles.artistName} numberOfLines={2}>
+            <Text variant="micro" style={styles.heroEyebrow}>
+              Artist
+            </Text>
+            <Text
+              variant="display"
+              numberOfLines={2}
+              style={[
+                styles.artistName,
+                { fontSize: nameSize, lineHeight: Math.round(nameSize * 1.12) },
+              ]}
+            >
               {artist?.name ?? route.params.name ?? 'Artist'}
             </Text>
 
-            {detail.country || (artist?.genres && artist.genres.length > 0) ? (
-              <View style={styles.metaRow}>
-                {detail.country ? (
-                  <Text variant="small" style={styles.originText}>
+            <View style={styles.metaRow}>
+              {detail.country ? (
+                <View style={styles.metaChip}>
+                  <Ionicons name="location-outline" size={12} color={colors.textSecondary} />
+                  <Text variant="caption" style={{ color: colors.textSecondary }}>
                     {detail.country}
                   </Text>
-                ) : null}
-                {detail.country && artist?.genres.length ? (
-                  <Text variant="small" style={styles.metaSeparator}>
-                    ·
+                </View>
+              ) : null}
+              {releases > 0 ? (
+                <View style={styles.metaChip}>
+                  <Ionicons name="albums-outline" size={12} color={colors.textSecondary} />
+                  <Text variant="caption" style={{ color: colors.textSecondary }}>
+                    {releases} release{releases === 1 ? '' : 's'}
                   </Text>
-                ) : null}
-                {artist?.genres.slice(0, 3).map((g) => (
-                  <Text key={g} variant="small" style={styles.genreText}>
-                    {g}
+                </View>
+              ) : null}
+              {detail.lifeSpan?.begin ? (
+                <View style={styles.metaChip}>
+                  <Ionicons name="calendar-outline" size={12} color={colors.textSecondary} />
+                  <Text variant="caption" style={{ color: colors.textSecondary }}>
+                    {detail.lifeSpan.begin.slice(0, 4)}
+                    {detail.lifeSpan.end ? `–${detail.lifeSpan.end.slice(0, 4)}` : ''}
                   </Text>
+                </View>
+              ) : null}
+            </View>
+
+            {genres.length > 0 ? (
+              <View style={styles.genreRow}>
+                {genres.slice(0, wide ? 5 : 3).map((genre) => (
+                  <View key={genre} style={styles.genreChip}>
+                    <Text variant="caption" style={{ color: colors.text }}>
+                      {genre}
+                    </Text>
+                  </View>
                 ))}
               </View>
             ) : null}
           </View>
         </View>
 
-        {/* Action Controls & Follow */}
-        <View style={styles.actionStrip}>
+        {/* ---------------------------------------------------------------- */}
+        {/* Actions                                                          */}
+        {/* ---------------------------------------------------------------- */}
+        <View style={styles.actionRow}>
           <Pressable
-            style={[styles.followButton, isFollowed ? styles.followedButton : styles.unfollowedButton]}
-            onPress={() => {
-              if (!artist) return;
-              toggleFollowArtist(artist);
-              toast(isFollowed ? 'Artist unfollowed' : 'Artist followed', 'success');
-            }}
+            onPress={() => playQueue(0)}
+            disabled={tracks.length === 0}
             accessibilityRole="button"
-            accessibilityLabel={isFollowed ? 'Unfollow artist' : 'Follow artist'}
+            accessibilityLabel="Play popular songs"
+            accessibilityState={{ disabled: tracks.length === 0 }}
+            style={({ pressed }) => [
+              styles.playButton,
+              {
+                opacity: tracks.length === 0 ? 0.4 : pressed ? 0.8 : 1,
+              },
+            ]}
           >
-            <Ionicons
-              name={isFollowed ? 'heart' : 'heart-outline'}
-              size={18}
-              color={isFollowed ? colors.accent : colors.text}
-            />
-            <Text variant="bodyStrong" style={{ color: isFollowed ? colors.accent : colors.text }}>
-              {isFollowed ? 'Following' : 'Follow'}
+            <Ionicons name="play" size={19} color={colors.onAccent} />
+            <Text variant="bodyLarge" style={{ color: colors.onAccent, fontWeight: '800' }}>
+              Play
             </Text>
           </Pressable>
 
-          <View style={styles.playbackButtons}>
-            <IconButton
-              icon="shuffle"
-              label="Shuffle popular"
-              size={46}
-              background="rgba(255,255,255,0.08)"
-              onPress={() => playQueue(0, true)}
-              disabled={tracks.length === 0}
-            />
-            <IconButton
-              icon="play"
-              label="Play popular"
-              size={52}
-              background={colors.accent}
-              color="#ffffff"
-              onPress={() => playQueue(0, false)}
-              disabled={tracks.length === 0}
-            />
-          </View>
+          <IconButton
+            icon="shuffle"
+            label="Shuffle popular songs"
+            size={44}
+            background={colors.card}
+            onPress={() => playQueue(0, true)}
+            disabled={tracks.length === 0}
+          />
+
+          <FollowButton
+            following={follow.following}
+            pending={follow.pending}
+            error={follow.error}
+            followerCount={follow.followerCount}
+            onPress={follow.toggle}
+          />
+
+          <View style={{ flex: 1 }} />
+
+          <IconButton
+            icon="ellipsis-horizontal"
+            label="More artist options"
+            size={44}
+            background={colors.card}
+            onPress={() => setMoreOpen(true)}
+          />
         </View>
 
-        {/* Statistics Bar */}
-        {(stats.deezerFans || stats.albumCount || stats.lastFmListeners) ? (
-          <View style={styles.statsContainer}>
-            {stats.deezerFans ? (
-              <View style={styles.statBox}>
-                <Text variant="title" style={styles.statValue}>
-                  {formatNumber(stats.deezerFans)}
-                </Text>
-                <Text variant="small" style={styles.statLabel}>
-                  Fans · Deezer
-                </Text>
+        {/* ---------------------------------------------------------------- */}
+        {/* Statistics                                                       */}
+        {/* ---------------------------------------------------------------- */}
+        {hasAudienceMetrics(detail.statistics) ? (
+          <View style={styles.statsSection}>
+            {tiles.length > 3 ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.statsRow}
+              >
+                {tiles.map((tile) => (
+                  <StatTile
+                    key={tile.key}
+                    value={tile.value}
+                    label={tile.label}
+                    source={tile.sourceLabel}
+                    wide={wide}
+                  />
+                ))}
+              </ScrollView>
+            ) : (
+              <View style={[styles.statsRow, { flexWrap: 'wrap' }]}>
+                {tiles.map((tile) => (
+                  <StatTile
+                    key={tile.key}
+                    value={tile.value}
+                    label={tile.label}
+                    source={tile.sourceLabel}
+                    wide={wide}
+                  />
+                ))}
               </View>
-            ) : null}
-
-            {stats.albumCount ? (
-              <View style={styles.statBox}>
-                <Text variant="title" style={styles.statValue}>
-                  {stats.albumCount}
-                </Text>
-                <Text variant="small" style={styles.statLabel}>
-                  Releases
-                </Text>
-              </View>
-            ) : null}
-
-            {stats.lastFmListeners ? (
-              <View style={styles.statBox}>
-                <Text variant="title" style={styles.statValue}>
-                  {formatNumber(stats.lastFmListeners)}
-                </Text>
-                <Text variant="small" style={styles.statLabel}>
-                  Listeners · Last.fm
-                </Text>
-              </View>
-            ) : null}
+            )}
           </View>
         ) : null}
 
-        {/* Biography */}
-        {detail.biography ? (
-          <View style={styles.bioCard}>
-            <Text variant="bodyStrong" style={{ marginBottom: spacing.xs }}>
-              About
-            </Text>
-            <Text
-              variant="body"
-              numberOfLines={bioExpanded ? undefined : 3}
-              style={{ color: colors.textSecondary, lineHeight: 21 }}
-            >
-              {detail.biography}
-            </Text>
-            <Pressable
-              onPress={() => setBioExpanded((prev) => !prev)}
-              style={{ alignSelf: 'flex-start', marginTop: spacing.xs }}
-              accessibilityRole="button"
-            >
-              <Text variant="small" style={{ color: colors.accent, fontWeight: '700' }}>
-                {bioExpanded ? 'Show less' : 'Read more'}
-              </Text>
-            </Pressable>
-          </View>
-        ) : null}
+        {/* ---------------------------------------------------------------- */}
+        {/* Popular tracks                                                   */}
+        {/* ---------------------------------------------------------------- */}
+        <View style={styles.section}>
+          <SectionHeader
+            title="Popular"
+            subtitle={tracks.length > 0 ? `${tracks.length} songs` : undefined}
+            actionLabel={selection.active ? 'Done' : tracks.length > 0 ? 'Select' : undefined}
+            onAction={selection.active ? selection.cancel : () => selection.begin()}
+          />
 
-        {/* External Profile Links */}
-        {Object.values(links).some(Boolean) ? (
-          <View style={styles.linksRow}>
-            {links.spotify ? (
-              <Pressable
-                onPress={() => void openSpotifyUrl(links.spotify!)}
-                style={styles.linkPill}
-                accessibilityRole="button"
-                accessibilityLabel="Open in Spotify"
-              >
-                <Ionicons name="musical-notes" size={14} color="#1DB954" />
-                <Text variant="small" style={{ color: colors.text, fontWeight: '600' }}>
-                  Spotify
-                </Text>
-              </Pressable>
-            ) : null}
+          {tracks.length > 0 ? (
+            <>
+              <View style={{ gap: 2 }}>
+                {displayedTracks.map((track, index) => {
+                  const playCount = trackPlayCountLabel(track);
+                  return (
+                    <SongRow
+                      key={track.id}
+                      track={track}
+                      compact
+                      showIndex={index + 1}
+                      subtitle={track.album?.title}
+                      downloaded={downloadedIds.has(track.id)}
+                      isCurrent={currentTrack?.id === track.id}
+                      isPlaying={playing}
+                      selectionMode={selection.active}
+                      selected={selection.isSelected(track.id)}
+                      onLongPress={() => selection.toggle(track.id)}
+                      onPress={() => {
+                        if (selection.active) selection.toggle(track.id);
+                        else playQueue(index);
+                      }}
+                      onMore={
+                        selection.active
+                          ? undefined
+                          : () =>
+                              openSongMenu(track, {
+                                sourceLabel: `Artist · ${artist?.name ?? 'Artist'}`,
+                              })
+                      }
+                      trailing={
+                        playCount ? (
+                          <Text variant="caption" numberOfLines={1} style={{ maxWidth: 72 }}>
+                            {playCount}
+                          </Text>
+                        ) : undefined
+                      }
+                    />
+                  );
+                })}
+              </View>
 
-            {links.deezer ? (
-              <Pressable
-                onPress={() => void Linking.openURL(links.deezer!)}
-                style={styles.linkPill}
-                accessibilityRole="button"
-                accessibilityLabel="Open in Deezer"
-              >
-                <Ionicons name="disc" size={14} color="#EF5466" />
-                <Text variant="small" style={{ color: colors.text, fontWeight: '600' }}>
-                  Deezer
-                </Text>
-              </Pressable>
-            ) : null}
+              {tracks.length > 5 ? (
+                <Pressable
+                  onPress={() => setShowAllTracks((prev) => !prev)}
+                  style={styles.showMoreButton}
+                  accessibilityRole="button"
+                >
+                  <Text variant="small" style={{ color: colors.accent, fontWeight: '700' }}>
+                    {showAllTracks ? 'Show less' : `Show all ${tracks.length} songs`}
+                  </Text>
+                </Pressable>
+              ) : null}
 
-            {links.musicbrainz ? (
-              <Pressable
-                onPress={() => void Linking.openURL(links.musicbrainz!)}
-                style={styles.linkPill}
-                accessibilityRole="button"
-                accessibilityLabel="Open in MusicBrainz"
-              >
-                <Ionicons name="book-outline" size={14} color="#BA478F" />
-                <Text variant="small" style={{ color: colors.text, fontWeight: '600' }}>
-                  MusicBrainz
-                </Text>
-              </Pressable>
-            ) : null}
-
-            {links.lastfm ? (
-              <Pressable
-                onPress={() => void Linking.openURL(links.lastfm!)}
-                style={styles.linkPill}
-                accessibilityRole="button"
-                accessibilityLabel="Open in Last.fm"
-              >
-                <Ionicons name="radio-outline" size={14} color="#D51007" />
-                <Text variant="small" style={{ color: colors.text, fontWeight: '600' }}>
-                  Last.fm
-                </Text>
-              </Pressable>
-            ) : null}
-
-            {links.homepage ? (
-              <Pressable
-                onPress={() => void Linking.openURL(links.homepage!)}
-                style={styles.linkPill}
-                accessibilityRole="button"
-                accessibilityLabel="Open official website"
-              >
-                <Ionicons name="globe-outline" size={14} color={colors.textSecondary} />
-                <Text variant="small" style={{ color: colors.text, fontWeight: '600' }}>
-                  Website
-                </Text>
-              </Pressable>
-            ) : null}
-          </View>
-        ) : null}
-
-        {/* Popular Tracks Section */}
-        {tracks.length > 0 ? (
-          <View style={styles.section}>
-            <SectionHeader
-              title="Popular songs"
-              subtitle={`${tracks.length} songs`}
-              actionLabel={selection.active ? 'Done' : 'Select'}
-              onAction={selection.active ? selection.cancel : () => selection.begin()}
-            />
-
-            <View style={{ gap: 2 }}>
-              {displayedTracks.map((track, index) => (
-                <SongRow
-                  key={track.id}
-                  track={track}
-                  showIndex={index + 1}
-                  subtitle={track.album?.title}
-                  downloaded={downloadedIds.has(track.id)}
-                  isCurrent={currentTrack?.id === track.id}
-                  isPlaying={playing}
-                  selectionMode={selection.active}
-                  selected={selection.isSelected(track.id)}
-                  onLongPress={() => selection.toggle(track.id)}
-                  onPress={() => {
-                    if (selection.active) selection.toggle(track.id);
-                    else playQueue(index);
-                  }}
-                  onMore={
-                    selection.active
-                      ? undefined
-                      : () => openSongMenu(track, { sourceLabel: `Artist · ${artist?.name}` })
-                  }
-                />
-              ))}
-            </View>
-
-            {tracks.length > 5 ? (
-              <Pressable
-                onPress={() => setShowAllTracks((prev) => !prev)}
-                style={styles.showMoreButton}
-                accessibilityRole="button"
-              >
-                <Text variant="small" style={{ color: colors.accent, fontWeight: '700' }}>
-                  {showAllTracks ? 'Show less' : `Show all ${tracks.length} popular songs`}
-                </Text>
-              </Pressable>
-            ) : null}
-
-            <View style={{ marginTop: spacing.md }}>
               <PrimaryButton
-                label={downloadBusy ? 'Queuing downloads...' : 'Download popular songs'}
+                label={downloadBusy ? 'Queuing downloads…' : 'Download popular songs'}
                 icon="download-outline"
+                variant="secondary"
+                compact
                 onPress={() => void downloadPopular()}
                 disabled={downloadBusy}
+                style={{ marginTop: spacing.sm }}
               />
+            </>
+          ) : (
+            <View style={styles.inlineEmpty}>
+              <Ionicons name="musical-notes-outline" size={18} color={colors.textMuted} />
+              <Text variant="small">No popular songs were returned for this artist.</Text>
             </View>
-          </View>
-        ) : null}
+          )}
+        </View>
 
-        {/* Discography Section */}
+        {/* ---------------------------------------------------------------- */}
+        {/* Discography                                                      */}
+        {/* ---------------------------------------------------------------- */}
         <View style={styles.section}>
-          <SectionHeader title="Discography" subtitle="Albums, singles and releases" />
+          <SectionHeader
+            title="Discography"
+            subtitle={
+              counts.all > 0
+                ? `${counts.all} release${counts.all === 1 ? '' : 's'}`
+                : 'Albums, singles and compilations'
+            }
+          />
 
-          {/* Discography Filter Tabs */}
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.filterTabsRow}
           >
-            <FilterChip
-              label="All"
-              active={activeTab === 'all'}
-              onPress={() => setActiveTab('all')}
-            />
-            <FilterChip
-              label={`Albums (${detail.discography.albums.length})`}
-              active={activeTab === 'albums'}
-              onPress={() => setActiveTab('albums')}
-            />
-            <FilterChip
-              label={`Singles & EPs (${detail.discography.singles.length + detail.discography.eps.length})`}
-              active={activeTab === 'singles'}
-              onPress={() => setActiveTab('singles')}
-            />
-            {detail.discography.compilations.length > 0 ? (
+            {(Object.keys(TAB_LABELS) as DiscographyTab[]).map((tab) => (
               <FilterChip
-                label={`Compilations (${detail.discography.compilations.length})`}
-                active={activeTab === 'compilations'}
-                onPress={() => setActiveTab('compilations')}
+                key={tab}
+                label={TAB_LABELS[tab]}
+                count={counts[tab]}
+                active={activeTab === tab}
+                onPress={() => setActiveTab(tab)}
               />
-            ) : null}
+            ))}
           </ScrollView>
 
-          {/* Sort Selector */}
           <View style={styles.sortRow}>
-            <Text variant="small" style={{ color: colors.textMuted }}>
-              Sort by:
-            </Text>
+            <Text variant="caption">Sort</Text>
             <Pressable
               onPress={() =>
-                setSortOrder((curr) =>
-                  curr === 'newest' ? 'oldest' : curr === 'oldest' ? 'az' : 'newest'
+                setSortOrder((current) =>
+                  current === 'newest' ? 'oldest' : current === 'oldest' ? 'az' : 'newest'
                 )
               }
+              accessibilityRole="button"
+              accessibilityLabel={`Sort releases, currently ${SORT_LABELS[sortOrder]}`}
               style={styles.sortButton}
             >
-              <Text variant="small" style={{ color: colors.accent, fontWeight: '600' }}>
-                {sortOrder === 'newest'
-                  ? 'Newest first'
-                  : sortOrder === 'oldest'
-                    ? 'Oldest first'
-                    : 'Alphabetical (A-Z)'}
+              <Text variant="caption" style={{ color: colors.accent, fontWeight: '700' }}>
+                {SORT_LABELS[sortOrder]}
               </Text>
-              <Ionicons name="swap-vertical" size={14} color={colors.accent} />
+              <Ionicons name="swap-vertical" size={13} color={colors.accent} />
             </Pressable>
           </View>
 
-          {/* Albums Rail / List */}
           {discographyItems.length > 0 ? (
             <SectionRail>
               {discographyItems.map((album) => (
                 <MediaCard
                   key={album.id}
                   title={album.title}
-                  subtitle={album.releaseDate ? album.releaseDate.slice(0, 4) : album.type}
+                  subtitle={albumSubtitle(album)}
                   artworkUri={album.artworkUrl}
-                  onPress={() =>
-                    navigation.navigate('Album', { id: album.id, title: album.title })
-                  }
+                  width={wide ? 168 : 144}
+                  size={wide ? 168 : 144}
+                  onPress={() => navigation.navigate('Album', { id: album.id, title: album.title })}
                 />
               ))}
             </SectionRail>
           ) : (
-            <Text variant="small" style={{ color: colors.textMuted, paddingVertical: spacing.md }}>
-              No releases found for this category.
-            </Text>
+            <View style={styles.inlineEmpty}>
+              <Ionicons name="albums-outline" size={18} color={colors.textMuted} />
+              <Text variant="small">
+                No {TAB_LABELS[activeTab].toLowerCase()} were returned for this artist.
+              </Text>
+            </View>
           )}
         </View>
 
-        {/* Similar Artists Section */}
+        {/* ---------------------------------------------------------------- */}
+        {/* Biography                                                        */}
+        {/* ---------------------------------------------------------------- */}
+        <View style={styles.section}>
+          <SectionHeader title="About" />
+          <View style={styles.aboutCard}>
+            {biography ? (
+              <>
+                <Text
+                  variant="body"
+                  numberOfLines={bioExpanded ? undefined : 3}
+                  style={{ color: colors.textSecondary, lineHeight: 21 }}
+                >
+                  {biography}
+                </Text>
+                {canExpandBio ? (
+                  <Pressable
+                    onPress={() => setBioExpanded((prev) => !prev)}
+                    accessibilityRole="button"
+                    accessibilityLabel={bioExpanded ? 'Show less biography' : 'Read more biography'}
+                    style={{ alignSelf: 'flex-start', marginTop: spacing.xs }}
+                  >
+                    <Text variant="small" style={{ color: colors.accent, fontWeight: '700' }}>
+                      {bioExpanded ? 'Show less' : 'Read more'}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </>
+            ) : (
+              <Text variant="small" style={{ color: colors.textMuted }}>
+                No biography is available from the connected providers.
+              </Text>
+            )}
+
+            {hasLinks ? (
+              <View style={styles.linksRow}>
+                {links.spotify ? (
+                  <LinkPill
+                    icon="musical-notes"
+                    color="#1DB954"
+                    label="Spotify"
+                    onPress={() => openLink(links.spotify)}
+                  />
+                ) : null}
+                {links.deezer ? (
+                  <LinkPill
+                    icon="disc"
+                    color="#EF5466"
+                    label="Deezer"
+                    onPress={() => openLink(links.deezer)}
+                  />
+                ) : null}
+                {links.musicbrainz ? (
+                  <LinkPill
+                    icon="book-outline"
+                    color="#BA478F"
+                    label="MusicBrainz"
+                    onPress={() => openLink(links.musicbrainz)}
+                  />
+                ) : null}
+                {links.lastfm ? (
+                  <LinkPill
+                    icon="radio-outline"
+                    color="#D51007"
+                    label="Last.fm"
+                    onPress={() => openLink(links.lastfm)}
+                  />
+                ) : null}
+                {links.wikidata ? (
+                  <LinkPill
+                    icon="git-branch-outline"
+                    color={colors.textSecondary}
+                    label="Wikidata"
+                    onPress={() => openLink(links.wikidata)}
+                  />
+                ) : null}
+                {links.discogs ? (
+                  <LinkPill
+                    icon="layers-outline"
+                    color={colors.textSecondary}
+                    label="Discogs"
+                    onPress={() => openLink(links.discogs)}
+                  />
+                ) : null}
+                {links.homepage ? (
+                  <LinkPill
+                    icon="globe-outline"
+                    color={colors.textSecondary}
+                    label="Website"
+                    onPress={() => openLink(links.homepage)}
+                  />
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+        </View>
+
+        {/* ---------------------------------------------------------------- */}
+        {/* Similar artists                                                  */}
+        {/* ---------------------------------------------------------------- */}
         {detail.relatedArtists.length > 0 ? (
           <View style={styles.section}>
-            <SectionHeader title="Similar artists" subtitle="Fans also listen to" />
+            <SectionHeader title="Similar artists" subtitle="Related artists from the catalog" />
             <SectionRail>
-              {detail.relatedArtists.map((rel) => (
+              {detail.relatedArtists.map((related) => (
                 <ArtistCard
-                  key={rel.id}
-                  name={rel.name}
-                  artworkUri={rel.artworkUrl}
-                  onPress={() =>
-                    navigation.push('Artist', { id: rel.id, name: rel.name })
-                  }
+                  key={related.id}
+                  name={related.name}
+                  artworkUri={related.artworkUrl}
+                  onPress={() => navigation.push('Artist', { id: related.id, name: related.name })}
                 />
               ))}
             </SectionRail>
           </View>
         ) : null}
 
-        {/* Artist Playlists Section */}
+        {/* ---------------------------------------------------------------- */}
+        {/* Playlists                                                        */}
+        {/* ---------------------------------------------------------------- */}
         {detail.playlists.length > 0 ? (
           <View style={styles.section}>
-            <SectionHeader
-              title="Playlists"
-              subtitle="Featuring this artist"
-            />
+            <SectionHeader title="Playlists" subtitle="Featuring this artist" />
             <SectionRail>
               {detail.playlists.map((playlist) => (
                 <MediaCard
@@ -616,14 +893,13 @@ export function ArtistHubScreen({
                   title={playlist.name}
                   subtitle={`${playlist.trackCount} songs · ${playlist.owner.name}`}
                   artworkUri={playlist.artworkUrl}
+                  width={wide ? 168 : 144}
+                  size={wide ? 168 : 144}
                   onPress={() => {
                     if (playlist.id.startsWith('local:')) {
                       navigation.navigate('LocalPlaylist', { id: playlist.id.slice(6) });
                     } else {
-                      navigation.navigate('Playlist', {
-                        id: playlist.id,
-                        name: playlist.name,
-                      });
+                      navigation.navigate('Playlist', { id: playlist.id, name: playlist.name });
                     }
                   }}
                 />
@@ -631,15 +907,111 @@ export function ArtistHubScreen({
             </SectionRail>
           </View>
         ) : null}
+
+        {/* Provider attribution: never imply a metric exists when it does not. */}
+        <View style={styles.attribution}>
+          <Text variant="caption" style={{ textAlign: 'center', lineHeight: 16 }}>
+            {detail.statistics.sourceProviders.length > 0
+              ? `Metadata from ${detail.statistics.sourceProviders.join(' · ')}`
+              : 'Metadata from public music catalogs'}
+          </Text>
+          <Text variant="caption" style={{ textAlign: 'center', lineHeight: 16 }}>
+            Counts keep their original provider. Sinc does not display Spotify monthly listeners
+            without an authorized source.
+          </Text>
+        </View>
       </ScrollView>
 
-      {/* Track Selection Footer */}
-      <TrackSelectionFooter
-        selection={selection}
-        tracks={tracks}
-        bottomInset={insets.bottom}
-      />
+      <TrackSelectionFooter selection={selection} tracks={tracks} bottomInset={insets.bottom} />
+
+      <BottomSheet
+        visible={moreOpen}
+        onClose={() => setMoreOpen(false)}
+        title={artist?.name ?? 'Artist options'}
+        subtitle={follow.isRemote ? undefined : 'Follows are saved on this device'}
+        scroll
+      >
+        <SheetRow
+          icon="share-outline"
+          label="Share artist"
+          onPress={() => {
+            setMoreOpen(false);
+            void shareEntity({
+              type: 'artist',
+              id: artist?.id ?? id,
+              title: artist?.name ?? 'Artist',
+            });
+          }}
+        />
+        <SheetRow
+          icon="download-outline"
+          label="Download popular songs"
+          detail={`${tracks.length} song${tracks.length === 1 ? '' : 's'}`}
+          disabled={tracks.length === 0 || downloadBusy}
+          onPress={() => {
+            setMoreOpen(false);
+            void downloadPopular();
+          }}
+        />
+        {links.spotify ? (
+          <SheetRow
+            icon="musical-notes"
+            label="Open in Spotify"
+            onPress={() => openLink(links.spotify)}
+          />
+        ) : null}
+        {links.deezer ? (
+          <SheetRow icon="disc" label="Open in Deezer" onPress={() => openLink(links.deezer)} />
+        ) : null}
+        {links.musicbrainz ? (
+          <SheetRow
+            icon="book-outline"
+            label="Open in MusicBrainz"
+            onPress={() => openLink(links.musicbrainz)}
+          />
+        ) : null}
+        {links.lastfm ? (
+          <SheetRow
+            icon="radio-outline"
+            label="Open in Last.fm"
+            onPress={() => openLink(links.lastfm)}
+          />
+        ) : null}
+        {links.homepage ? (
+          <SheetRow
+            icon="globe-outline"
+            label="Official website"
+            onPress={() => openLink(links.homepage)}
+          />
+        ) : null}
+      </BottomSheet>
     </View>
+  );
+}
+
+function LinkPill({
+  icon,
+  label,
+  color,
+  onPress,
+}: {
+  icon: ComponentProps<typeof Ionicons>['name'];
+  label: string;
+  color: string;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`Open ${label}`}
+      style={({ pressed }) => [styles.linkPill, { opacity: pressed ? 0.65 : 1 }]}
+    >
+      <Ionicons name={icon} size={13} color={color} />
+      <Text variant="caption" style={{ color: colors.text, fontWeight: '600' }}>
+        {label}
+      </Text>
+    </Pressable>
   );
 }
 
@@ -647,24 +1019,6 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: colors.background,
-  },
-  heroContainer: {
-    height: 330,
-    width: '100%',
-    position: 'relative',
-    justifyContent: 'flex-end',
-  },
-  heroImage: {
-    ...StyleSheet.absoluteFillObject,
-    width: '100%',
-    height: 330,
-  },
-  heroFallback: {
-    backgroundColor: '#2e1065',
-  },
-  heroGradientOverlay: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(18, 18, 20, 0.65)',
   },
   topBar: {
     position: 'absolute',
@@ -675,147 +1029,194 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  heroContent: {
-    padding: spacing.lg,
-    zIndex: 2,
-  },
-  verifiedRow: {
+  topBarStatic: {
+    paddingHorizontal: spacing.md,
+    paddingBottom: spacing.sm,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    marginBottom: spacing.xs,
+  },
+  heroContent: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: spacing.lg,
+    paddingBottom: spacing.md,
+  },
+  heroFallbackIcon: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroEyebrow: {
+    color: colors.accentBright,
+    marginBottom: 4,
   },
   artistName: {
     color: colors.text,
-    fontSize: 34,
     fontWeight: '800',
-    lineHeight: 40,
-    letterSpacing: -0.5,
+    letterSpacing: -0.8,
+    textShadowColor: 'rgba(0,0,0,0.65)',
+    textShadowOffset: { width: 0, height: 2 },
+    textShadowRadius: 12,
   },
   metaRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    marginTop: spacing.xs,
+    gap: spacing.xs,
+    marginTop: spacing.sm,
     flexWrap: 'wrap',
   },
-  originText: {
-    color: colors.accentBright,
-    fontWeight: '600',
-  },
-  metaSeparator: {
-    color: colors.textMuted,
-  },
-  genreText: {
-    color: colors.textSecondary,
+  metaChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
     backgroundColor: 'rgba(255,255,255,0.08)',
     paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 8,
+    paddingVertical: 3,
+    borderRadius: radii.full,
   },
-  actionStrip: {
+  genreRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: spacing.xs,
+  },
+  genreChip: {
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: radii.full,
+  },
+  actionRow: {
+    flexDirection: 'row',
     alignItems: 'center',
+    gap: spacing.sm,
     paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.md,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.borderSoft,
+    paddingTop: spacing.md,
+    paddingBottom: spacing.sm,
+  },
+  playButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.accent,
+    paddingHorizontal: 22,
+    height: 46,
+    borderRadius: radii.full,
   },
   followButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    gap: 6,
+    minHeight: 40,
+    paddingHorizontal: 14,
     borderRadius: radii.full,
     borderWidth: 1,
+    maxWidth: 140,
   },
-  followedButton: {
+  followingButton: {
     backgroundColor: colors.accentSoft,
     borderColor: colors.accent,
   },
-  unfollowedButton: {
+  notFollowingButton: {
     backgroundColor: colors.card,
     borderColor: colors.border,
   },
-  playbackButtons: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
+  statsSection: {
+    marginTop: spacing.xs,
   },
-  statsContainer: {
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-    paddingVertical: spacing.md,
-    marginHorizontal: spacing.lg,
-    marginTop: spacing.md,
+  statsRow: {
+    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.xs,
+  },
+  statTile: {
+    minWidth: 112,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
     backgroundColor: colors.card,
     borderRadius: radii.lg,
     borderWidth: 1,
     borderColor: colors.borderSoft,
+    alignItems: 'flex-start',
   },
-  statBox: {
-    alignItems: 'center',
+  statTileWide: {
+    minWidth: 136,
   },
   statValue: {
-    fontSize: 20,
-    fontWeight: '800',
     color: colors.text,
+    fontSize: 22,
+    lineHeight: 27,
   },
   statLabel: {
+    color: colors.textSecondary,
+    fontWeight: '600',
+    marginTop: 1,
+  },
+  statSource: {
     color: colors.textMuted,
-    fontSize: 12,
-    marginTop: 2,
-  },
-  bioCard: {
-    marginHorizontal: spacing.lg,
-    marginTop: spacing.md,
-    padding: spacing.md,
-    backgroundColor: colors.card,
-    borderRadius: radii.lg,
-    borderWidth: 1,
-    borderColor: colors.borderSoft,
-  },
-  linksRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing.xs,
-    marginHorizontal: spacing.lg,
-    marginTop: spacing.md,
-  },
-  linkPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: colors.card,
-    borderWidth: 1,
-    borderColor: colors.borderSoft,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: radii.full,
+    marginTop: 1,
   },
   section: {
     marginTop: spacing.xl,
     paddingHorizontal: spacing.lg,
   },
+  inlineEmpty: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    paddingVertical: spacing.md,
+  },
   showMoreButton: {
     alignItems: 'center',
-    paddingVertical: spacing.md,
+    paddingVertical: spacing.sm,
   },
   filterTabsRow: {
     gap: spacing.xs,
-    paddingVertical: spacing.sm,
+    paddingVertical: spacing.xs,
   },
   sortRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.sm,
+    gap: spacing.xs,
+    marginTop: 2,
     marginBottom: spacing.sm,
   },
   sortButton: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
+    paddingVertical: 3,
+  },
+  aboutCard: {
+    padding: spacing.md,
+    backgroundColor: colors.card,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: colors.borderSoft,
+    gap: spacing.xs,
+  },
+  linksRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: spacing.xs,
+  },
+  linkPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: colors.backgroundRaised,
+    borderWidth: 1,
+    borderColor: colors.borderSoft,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radii.full,
+  },
+  attribution: {
+    marginTop: spacing.xxl,
+    paddingHorizontal: spacing.xl,
+    gap: 3,
   },
 });

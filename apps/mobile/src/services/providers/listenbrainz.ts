@@ -14,7 +14,7 @@ import { ProviderError, providerFetchJson } from './http';
 import { createRateLimiter } from './rateLimit';
 
 const BASE_URL = 'https://labs.api.listenbrainz.org';
-const USER_AGENT = 'Sinc/0.4.1 ( https://github.com/fax-solo/Sinc )';
+const USER_AGENT = 'Sinc/0.4.2 ( https://github.com/fax-solo/Sinc )';
 
 /** Verified algorithm identifier from the public dataset hoster. */
 export const DEFAULT_SIMILARITY_ALGORITHM =
