@@ -96,6 +96,30 @@ describe('resolvePreviewUrl', () => {
     await expect(resolvePreviewUrl(track())).resolves.toBeNull();
   });
 
+  it('throws instead of caching a provider outage as "no preview"', async () => {
+    vi.mocked(itunes.lookupTrack).mockRejectedValueOnce(new Error('Provider request failed (503)'));
+    vi.mocked(itunes.searchTracks).mockResolvedValue([]);
+    vi.mocked(deezer.searchTracks).mockResolvedValue([]);
+
+    await expect(resolvePreviewUrl(track())).rejects.toMatchObject({
+      code: 'PREVIEW_FETCH_FAILED',
+    });
+
+    // The outage was not remembered as a definitive miss.
+    vi.mocked(itunes.lookupTrack).mockResolvedValue(candidate());
+    await expect(resolvePreviewUrl(track())).resolves.toBe('https://preview.test/levitating.m4a');
+  });
+
+  it('can force-refresh an inline preview URL after native fetch/decode fails', async () => {
+    vi.mocked(itunes.lookupTrack).mockResolvedValue(
+      candidate({ previewUrl: 'https://preview.test/fresh.m4a' })
+    );
+    const stale = track({ previewUrl: 'https://preview.test/stale.m4a' });
+    await expect(resolvePreviewUrl(stale, { force: true })).resolves.toBe(
+      'https://preview.test/fresh.m4a'
+    );
+  });
+
   it('caches positive results per track', async () => {
     vi.mocked(itunes.lookupTrack).mockResolvedValue(candidate());
     await resolvePreviewUrl(track());

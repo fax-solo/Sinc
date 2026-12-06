@@ -116,7 +116,9 @@ object SincDownloadRules {
       )
     }
 
-    if (actualMs < MIN_FULL_LENGTH_MS && (expectedMs == null || expectedMs >= MIN_FULL_LENGTH_MS)) {
+    // The floor is unconditional: a 20-second track is a preview/clip even
+    // when a lying provider also claims its length is 20 seconds.
+    if (actualMs < MIN_FULL_LENGTH_MS) {
       return ValidationDiagnostic(
         status = "validation_failed",
         reason = "truncated_file",

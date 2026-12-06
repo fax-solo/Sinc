@@ -36,6 +36,9 @@ import org.json.JSONObject
 private class FingerprintRejectedException(val code: String, message: String) :
   Exception(message)
 
+/** MediaStore accepted the insert but the public copy is not usable. */
+private class PublicationFailedException(message: String) : Exception(message)
+
 /** The user paused or cancelled while the transfer/verification was running. */
 private class DownloadCancelledException(message: String) : Exception(message)
 
@@ -542,7 +545,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     // Register on the bridge thread, before the executor queue. Downloads are
     // queued behind a 2-thread pool; registering only inside the worker made
     // pause/cancel silently do nothing until that job eventually started.
-    SincDownloads.begin(
+    val generation = SincDownloads.begin(
       jobId,
       title ?: destinationFileName,
       artist = artist,
@@ -550,6 +553,8 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       kill = {},
       cleanup = { deleteJobFiles(outDir, destinationFileName) },
     )
+    fun attemptStopped(): Boolean =
+      isStopped(jobId) || !SincDownloads.isCurrent(jobId, generation)
     downloadExecutor.execute {
       var outcome = SincDownloads.OUTCOME_COMPLETED
       var failure: String? = null
@@ -561,7 +566,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         // is a bare "Artist - Title" search string that must be resolved first.
         val rawTarget = if (mediaUrl.isNullOrBlank()) query else mediaUrl
         if (rawTarget.isBlank()) throw IllegalStateException("No source to download")
-        if (isStopped(jobId)) throw DownloadCancelledException("Download cancelled")
+        if (attemptStopped()) throw DownloadCancelledException("Download cancelled")
         var targetUrl = if (mediaUrl.isNullOrBlank()) {
           // Downloads resolve in strict mode: no cover/alteration fall-through.
           // A paused run continues from the SAME resolved source (re-resolving
@@ -578,7 +583,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         } else {
           rawTarget
         }
-        if (isStopped(jobId)) throw DownloadCancelledException("Download cancelled")
+        if (attemptStopped()) throw DownloadCancelledException("Download cancelled")
         Log.d(LOG_TAG, "download start jobId=$jobId resumePart=$resumePart target=$targetUrl")
         // Tell the JS store the transfer began — the row flips from
         // "resolving" to a ticking bar NOW, not at the first stderr % line.
@@ -603,7 +608,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           // A query-resolved target (mediaUrl == null) is just as likely to
           // expire mid-transfer as a catalog-provided URL; re-resolve by
           // artist/title in both cases instead of failing the job.
-          val canRecover = !isStopped(jobId) &&
+          val canRecover = !attemptStopped() &&
             !artist.isNullOrBlank() && !title.isNullOrBlank() &&
             (staleUrl || first.message?.contains("403") == true ||
               first.message?.contains("404") == true)
@@ -636,7 +641,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         // while the duration probe and content verification run. Keep the job
         // registered until publishing is decided, and never publish for a
         // stopped job.
-        if (isStopped(jobId)) {
+        if (attemptStopped()) {
           result.file.delete()
           throw DownloadCancelledException("Download cancelled")
         }
@@ -668,47 +673,70 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         // metadata and length gate. Require the finished audio to contain the
         // catalog preview before tagging or publishing it. A missing preview is
         // the only case that falls back to the metadata/length gates.
+        var verificationStatus = "unverified"
+        var verificationReason: String? =
+          if (previewUrl.isNullOrBlank()) "no preview URL" else null
         if (!previewUrl.isNullOrBlank()) {
           val fingerprint = SincAudioFingerprint.verify(result.file, previewUrl)
           when (fingerprint.status) {
-            SincAudioFingerprint.Status.MATCH ->
+            SincAudioFingerprint.Status.AUDIO_MATCHED -> {
+              verificationStatus = "verified"
               Log.i(
                 LOG_TAG,
                 "fingerprint accepted jobId=$jobId score=${fingerprint.matches}/" +
                   "${fingerprint.referenceHashes}"
               )
-            SincAudioFingerprint.Status.MISMATCH -> {
+            }
+            SincAudioFingerprint.Status.AUDIO_MISMATCH -> {
               result.file.delete()
               // The audio itself is wrong. Drop the strict resolve so a retry
               // searches again instead of replaying the same source forever.
               forgetStrictResolution(query, expectedMs)
               streamCache.remove(targetUrl)
               throw FingerprintRejectedException(
-                "DOWNLOAD_FINGERPRINT_MISMATCH",
+                "AUDIO_MISMATCH",
                 "The downloaded audio does not match the selected recording " +
                   "(fingerprint ${fingerprint.matches}/${fingerprint.referenceHashes})"
               )
             }
-            SincAudioFingerprint.Status.UNAVAILABLE -> {
+            SincAudioFingerprint.Status.DOWNLOAD_AUDIO_DECODE_FAILED -> {
+              result.file.delete()
+              throw FingerprintRejectedException(
+                "DOWNLOAD_AUDIO_DECODE_FAILED",
+                "The downloaded audio could not be decoded on this device; " +
+                  "no content mismatch was claimed (${fingerprint.reason})"
+              )
+            }
+            SincAudioFingerprint.Status.PREVIEW_FETCH_FAILED -> {
               result.file.delete()
               // Do not discard the strict resolve here: a preview CDN/network
               // problem says nothing about the download source.
               throw FingerprintRejectedException(
-                "DOWNLOAD_FINGERPRINT_UNAVAILABLE",
-                "Could not verify the downloaded audio against the catalog preview " +
+                "PREVIEW_FETCH_FAILED",
+                "Could not fetch the catalog preview needed to verify this download " +
                   "(${fingerprint.reason})"
               )
             }
-            SincAudioFingerprint.Status.NO_REFERENCE ->
+            SincAudioFingerprint.Status.PREVIEW_DECODE_FAILED -> {
+              result.file.delete()
+              throw FingerprintRejectedException(
+                "PREVIEW_DECODE_FAILED",
+                "The catalog preview could not be decoded; no content mismatch " +
+                  "was claimed (${fingerprint.reason})"
+              )
+            }
+            SincAudioFingerprint.Status.PREVIEW_UNAVAILABLE -> {
+              verificationReason = fingerprint.reason
               Log.w(
                 LOG_TAG,
                 "fingerprint skipped jobId=$jobId reason=${fingerprint.reason}"
               )
+            }
           }
         }
         // Verification can take seconds; a pause/cancel during it must still
         // win over publishing.
-        if (isStopped(jobId)) {
+        if (attemptStopped()) {
           result.file.delete()
           throw DownloadCancelledException("Download cancelled")
         }
@@ -723,9 +751,10 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           } else {
             result.file.name
           }
-        SincDownloads.publishAudioFile(
+        val publication = SincDownloads.publishAudioFile(
           reactApplicationContext,
           reactApplicationContext.contentResolver,
+          jobId,
           result.file,
           displayName,
           title,
@@ -733,6 +762,12 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           album,
           result.mimeType,
         )
+        if (!publication.success) {
+          result.file.delete()
+          throw PublicationFailedException(
+            publication.error ?: "Could not publish to Music/Sinc"
+          )
+        }
         Log.d(
           LOG_TAG,
           "download done jobId=$jobId out=${result.file.name} " +
@@ -748,21 +783,26 @@ class SincYtModule(reactContext: ReactApplicationContext) :
               else 0.0
             )
             putString("mimeType", result.mimeType)
+            putString("verificationStatus", verificationStatus)
+            putString("verificationReason", verificationReason)
             // The published Music/Sinc copy may carry a different extension
             // than publicFileName (m4a/webm container). Removal must target
             // THAT name, so hand it back to the store to remember.
-            putString(
-              "publishedName",
-              if (publicFileName.isNullOrBlank()) result.file.name else displayName
-            )
+            putString("publishedName", publication.displayName)
+            publication.uri?.let { putString("publishedUri", it.toString()) }
           }
         )
+      } catch (e: PublicationFailedException) {
+        outcome = SincDownloads.OUTCOME_FAILED
+        failure = e.message
+        Log.w(LOG_TAG, "download publication failed jobId=$jobId: ${e.message}")
+        promise.reject("PUBLISH_FAILED", e.message)
       } catch (e: DownloadCancelledException) {
         outcome = SincDownloads.OUTCOME_CANCELLED
         Log.i(LOG_TAG, "download cancelled jobId=$jobId: ${e.message}")
         promise.reject("DOWNLOAD_CANCELLED", e.message)
       } catch (e: FingerprintRejectedException) {
-        if (isStopped(jobId)) {
+        if (attemptStopped()) {
           outcome = SincDownloads.OUTCOME_CANCELLED
           Log.i(LOG_TAG, "download cancelled during verification jobId=$jobId")
           promise.reject("DOWNLOAD_CANCELLED", "Download cancelled")
@@ -773,7 +813,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           promise.reject(e.code, e.message)
         }
       } catch (e: Exception) {
-        if (isStopped(jobId)) {
+        if (attemptStopped()) {
           outcome = SincDownloads.OUTCOME_CANCELLED
           Log.i(LOG_TAG, "download cancelled jobId=$jobId: ${e.message}")
           promise.reject("DOWNLOAD_CANCELLED", "Download cancelled")
@@ -784,7 +824,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           promise.reject("YT_DOWNLOAD_ERROR", e.message)
         }
       } finally {
-        SincDownloads.end(jobId, outcome, failure)
+        SincDownloads.end(jobId, outcome, failure, generation)
       }
     }
   }
@@ -797,14 +837,19 @@ class SincYtModule(reactContext: ReactApplicationContext) :
    * the output dir so a crafted localUri cannot traverse.
    */
   @ReactMethod
-  fun remove(fileName: String, publicFileName: String?, promise: Promise) {
+  fun remove(
+    fileName: String,
+    publicFileName: String?,
+    publishedUri: String?,
+    promise: Promise,
+  ) {
     try {
       val outDir = File(reactApplicationContext.filesDir, "sinc_yt")
       val target = File(outDir, fileName)
       if (target.canonicalPath.startsWith(outDir.canonicalPath + File.separator)) {
         deleteJobFiles(outDir, fileName)
       }
-      SincDownloads.removePublished(publicFileName)
+      SincDownloads.removePublished(publicFileName, publishedUri)
       promise.resolve(null)
     } catch (e: Exception) {
       Log.w(LOG_TAG, "remove failed for $fileName: ${e.message}")

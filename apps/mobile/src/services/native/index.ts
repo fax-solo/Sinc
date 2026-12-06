@@ -121,8 +121,13 @@ function createDownloader(): NativeDownloaderModule {
         metadata ?? null,
         Boolean(resumePart)
       ),
-    remove: (jobId, fileName, publicFileName) =>
-      module.remove(jobId, fileName ?? null, publicFileName ?? null),
+    remove: (jobId, fileName, publicFileName, publishedUri) =>
+      module.remove(jobId, fileName ?? null, publicFileName ?? null, publishedUri ?? null),
+    recover:
+      typeof module.recoverJob === 'function'
+        ? (jobId: string) => module.recoverJob(jobId)
+        : undefined,
+    ack: typeof module.ackJob === 'function' ? (jobId: string) => module.ackJob(jobId) : undefined,
     addProgressListener: (listener: (e: NativeDownloadProgress) => void) => {
       const sub = emitter.addListener('SincDownloadProgress', listener);
       return () => sub.remove();
@@ -181,8 +186,10 @@ function createYt(): NativeYtModule {
     // Older native builds lack `remove`; JS feature-detects before calling.
     remove:
       typeof module.remove === 'function'
-        ? (fileName: string, publicFileName?: string) =>
-            module.remove(fileName, publicFileName ?? null)
+        ? (fileName: string, publicFileName?: string, publishedUri?: string) =>
+            publishedUri
+              ? module.remove(fileName, publicFileName ?? null, publishedUri)
+              : module.remove(fileName, publicFileName ?? null)
         : undefined,
   };
 }

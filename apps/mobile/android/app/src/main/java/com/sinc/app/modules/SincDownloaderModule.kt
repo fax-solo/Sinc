@@ -81,20 +81,22 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
   /**
    * Publishes a finished audio file into the phone's public Music/Sinc folder
    * via MediaStore, tagged with track metadata so it shows up complete in
-   * music apps. Best-effort: playback always uses the app-private copy, so a
-   * failure here never fails the download.
+   * music apps. The caller must not report success unless this returns a
+   * successful result: a silently missing public copy is a failed publish.
    */
   private fun publishToPublicStorage(
+    jobId: String,
     source: File,
     displayName: String,
     title: String?,
     artist: String?,
     album: String?,
     mimeType: String,
-  ) {
+  ): SincDownloads.PublishResult =
     SincDownloads.publishAudioFile(
       reactApplicationContext,
       reactApplicationContext.contentResolver,
+      jobId,
       source,
       displayName,
       title,
@@ -102,11 +104,10 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
       album,
       mimeType,
     )
-  }
 
-  /** Deletes the public MediaStore copy for a file name, if one exists. */
-  private fun removeFromPublicStorage(fileName: String) {
-    SincDownloads.removePublished(fileName)
+  /** Deletes the public MediaStore copy, preferring the exact tracked URI. */
+  private fun removeFromPublicStorage(fileName: String, publishedUri: String? = null) {
+    SincDownloads.removePublished(fileName, publishedUri)
   }
 
   private fun publicNameWithExtension(publicName: String, extension: String): String {
@@ -236,7 +237,7 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
     // otherwise leave two transfers writing one file).
     active.remove(jobId)?.cancel()
     active[jobId] = call
-    SincDownloads.begin(
+    val generation = SincDownloads.begin(
       jobId,
       metaTitle ?: target.nameWithoutExtension,
       artist = metaArtist,
@@ -244,6 +245,10 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
       kill = call::cancel,
       cleanup = { part.delete() },
     )
+    // The job id is stable across retries; the generation is not. A superseded
+    // callback must not publish over (or end) the attempt that replaced it.
+    fun attemptStopped(): Boolean =
+      isStopped(jobId) || !SincDownloads.isCurrent(jobId, generation)
 
     call.enqueue(object : Callback {
       /** Only this call may deregister itself — a superseding retry reuses the jobId. */
@@ -252,25 +257,30 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
       }
 
       private fun fail(code: String, message: String?) {
-        val stopped = isStopped(jobId)
+        val stopped = attemptStopped()
         releaseSelf()
         clearSpeedSample(jobId)
         if (stopped) {
-          SincDownloads.end(jobId, SincDownloads.OUTCOME_CANCELLED)
+          SincDownloads.end(jobId, SincDownloads.OUTCOME_CANCELLED, generation = generation)
           Log.i(LOG_TAG, "download cancelled jobId=$jobId")
           promise.reject("DOWNLOAD_CANCELLED", "Download cancelled")
           return
         }
-        SincDownloads.end(jobId, SincDownloads.OUTCOME_FAILED, message ?: code)
+        SincDownloads.end(
+            jobId,
+            SincDownloads.OUTCOME_FAILED,
+            message ?: code,
+            generation,
+          )
         Log.w(LOG_TAG, "download failed jobId=$jobId: $code $message")
         promise.reject(code, message ?: "Download failed")
       }
 
       /** Range refused or the part is corrupt: start over exactly once. */
       private fun restartFromZero() {
-        if (isStopped(jobId)) {
+        if (attemptStopped()) {
           releaseSelf()
-          SincDownloads.end(jobId, SincDownloads.OUTCOME_CANCELLED)
+          SincDownloads.end(jobId, SincDownloads.OUTCOME_CANCELLED, generation = generation)
           clearSpeedSample(jobId)
           promise.reject("DOWNLOAD_CANCELLED", "Download cancelled")
           return
@@ -298,16 +308,16 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
       override fun onFailure(call: Call, e: IOException) {
         // The `.part` survives so a resume/retry continues from the same
         // offset instead of restarting the whole transfer.
-        val stopped = isStopped(jobId)
+        val stopped = attemptStopped()
         releaseSelf()
         clearSpeedSample(jobId)
         if (stopped) {
-          SincDownloads.end(jobId, SincDownloads.OUTCOME_CANCELLED)
+          SincDownloads.end(jobId, SincDownloads.OUTCOME_CANCELLED, generation = generation)
           Log.i(LOG_TAG, "download cancelled jobId=$jobId: ${e.message}")
           promise.reject("DOWNLOAD_CANCELLED", "Download cancelled")
           return
         }
-        SincDownloads.end(jobId, SincDownloads.OUTCOME_FAILED, e.message)
+        SincDownloads.end(jobId, SincDownloads.OUTCOME_FAILED, e.message, generation)
         Log.w(LOG_TAG, "download failed jobId=$jobId: ${e.message}")
         promise.reject("DOWNLOAD_ERROR", e.message ?: "Download failed")
       }
@@ -365,9 +375,9 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
             // The transfer is done, but the user can still pause/cancel while
             // the probe and fingerprint verification run. Never publish a file
             // for a job the user has already stopped.
-            if (isStopped(jobId)) {
+            if (attemptStopped()) {
               target.delete()
-              SincDownloads.end(jobId, SincDownloads.OUTCOME_CANCELLED)
+              SincDownloads.end(jobId, SincDownloads.OUTCOME_CANCELLED, generation = generation)
               promise.reject("DOWNLOAD_CANCELLED", "Download cancelled")
               return
             }
@@ -388,9 +398,9 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
               metaAlbum,
               metaArtworkUrl,
             )
-            if (isStopped(jobId)) {
+            if (attemptStopped()) {
               finalFile.delete()
-              SincDownloads.end(jobId, SincDownloads.OUTCOME_CANCELLED)
+              SincDownloads.end(jobId, SincDownloads.OUTCOME_CANCELLED, generation = generation)
               promise.reject("DOWNLOAD_CANCELLED", "Download cancelled")
               return
             }
@@ -419,6 +429,7 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
                 jobId,
                 SincDownloads.OUTCOME_FAILED,
                 validation.message ?: "Downloaded file failed duration validation",
+                generation,
               )
               promise.reject("DOWNLOAD_UNVERIFIED", diagnosticJson)
               return
@@ -428,67 +439,114 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
             // tributes, same-length edits). Match the finished bytes against the
             // trusted catalog preview before publishing. No preview means there
             // is no reference to compare against; every other failure is closed.
+            var verificationStatus = "unverified"
+            var verificationReason: String? =
+              if (previewUrl.isNullOrBlank()) "no preview URL" else null
             if (!previewUrl.isNullOrBlank()) {
               val fingerprint = SincAudioFingerprint.verify(finalFile, previewUrl)
               when (fingerprint.status) {
-                SincAudioFingerprint.Status.MATCH ->
+                SincAudioFingerprint.Status.AUDIO_MATCHED -> {
+                  verificationStatus = "verified"
                   Log.i(
                     LOG_TAG,
                     "fingerprint accepted jobId=$jobId score=${fingerprint.matches}/" +
                       "${fingerprint.referenceHashes}"
                   )
-                SincAudioFingerprint.Status.MISMATCH -> {
+                }
+                SincAudioFingerprint.Status.AUDIO_MISMATCH -> {
                   finalFile.delete()
                   SincDownloads.end(
                     jobId,
                     SincDownloads.OUTCOME_FAILED,
                     "Downloaded audio does not match the selected recording",
+                    generation,
                   )
                   Log.w(
                     LOG_TAG,
-                    "download rejected: fingerprint ${fingerprint.matches}/" +
+                    "download rejected: audio mismatch ${fingerprint.matches}/" +
                       "${fingerprint.referenceHashes} for jobId=$jobId"
                   )
                   promise.reject(
-                    "DOWNLOAD_FINGERPRINT_MISMATCH",
-                    "Downloaded audio does not match the selected recording"
+                    "AUDIO_MISMATCH",
+                    "Downloaded audio does not match the selected recording",
                   )
                   return
                 }
-                SincAudioFingerprint.Status.UNAVAILABLE -> {
+                SincAudioFingerprint.Status.DOWNLOAD_AUDIO_DECODE_FAILED -> {
                   finalFile.delete()
                   SincDownloads.end(
                     jobId,
                     SincDownloads.OUTCOME_FAILED,
-                    "Could not verify the downloaded audio against the catalog preview",
+                    "The downloaded audio could not be decoded; no mismatch was claimed",
+                    generation,
                   )
                   Log.w(
                     LOG_TAG,
-                    "download rejected: fingerprint unavailable (${fingerprint.reason}) " +
-                      "for jobId=$jobId"
+                    "download rejected: decode failed (${fingerprint.reason}) jobId=$jobId"
                   )
                   promise.reject(
-                    "DOWNLOAD_FINGERPRINT_UNAVAILABLE",
-                    "Could not verify the downloaded audio against the catalog preview"
+                    "DOWNLOAD_AUDIO_DECODE_FAILED",
+                    "The downloaded audio could not be decoded on this device",
                   )
                   return
                 }
-                SincAudioFingerprint.Status.NO_REFERENCE ->
+                SincAudioFingerprint.Status.PREVIEW_FETCH_FAILED -> {
+                  finalFile.delete()
+                  SincDownloads.end(
+                    jobId,
+                    SincDownloads.OUTCOME_FAILED,
+                    "Could not fetch the catalog preview needed for verification",
+                    generation,
+                  )
+                  Log.w(
+                    LOG_TAG,
+                    "download rejected: preview fetch failed (${fingerprint.reason}) " +
+                      "jobId=$jobId"
+                  )
+                  promise.reject(
+                    "PREVIEW_FETCH_FAILED",
+                    "Could not fetch the catalog preview needed to verify this download",
+                  )
+                  return
+                }
+                SincAudioFingerprint.Status.PREVIEW_DECODE_FAILED -> {
+                  finalFile.delete()
+                  SincDownloads.end(
+                    jobId,
+                    SincDownloads.OUTCOME_FAILED,
+                    "The catalog preview could not be decoded; no mismatch was claimed",
+                    generation,
+                  )
+                  Log.w(
+                    LOG_TAG,
+                    "download rejected: preview decode failed (${fingerprint.reason}) " +
+                      "jobId=$jobId"
+                  )
+                  promise.reject(
+                    "PREVIEW_DECODE_FAILED",
+                    "The catalog preview could not be decoded",
+                  )
+                  return
+                }
+                SincAudioFingerprint.Status.PREVIEW_UNAVAILABLE -> {
+                  verificationReason = fingerprint.reason
                   Log.w(
                     LOG_TAG,
                     "fingerprint skipped jobId=$jobId reason=${fingerprint.reason}"
                   )
+                }
               }
             }
             // The verification can take seconds; a pause/cancel during it must
             // still win over publishing.
-            if (isStopped(jobId)) {
+            if (attemptStopped()) {
               finalFile.delete()
-              SincDownloads.end(jobId, SincDownloads.OUTCOME_CANCELLED)
+              SincDownloads.end(jobId, SincDownloads.OUTCOME_CANCELLED, generation = generation)
               promise.reject("DOWNLOAD_CANCELLED", "Download cancelled")
               return
             }
-            publishToPublicStorage(
+            val publication = publishToPublicStorage(
+              jobId,
               finalFile,
               displayName,
               metaTitle,
@@ -496,26 +554,43 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
               metaAlbum,
               mimeType,
             )
-            SincDownloads.end(jobId, SincDownloads.OUTCOME_COMPLETED)
+            if (!publication.success) {
+              finalFile.delete()
+              SincDownloads.end(
+                jobId,
+                SincDownloads.OUTCOME_FAILED,
+                publication.error ?: "Could not publish to Music/Sinc",
+                generation,
+              )
+              promise.reject(
+                "PUBLISH_FAILED",
+                publication.error ?: "Could not publish to Music/Sinc",
+              )
+              return
+            }
+            SincDownloads.end(jobId, SincDownloads.OUTCOME_COMPLETED, generation = generation)
             promise.resolve(
               Arguments.createMap().apply {
                 putString("localUri", "file://${finalFile.absolutePath}")
                 putDouble("sizeBytes", finalFile.length().toDouble())
                 putDouble("durationMs", durationMs.toDouble())
                 putString("mimeType", mimeType)
-                putString("publishedName", displayName)
+                putString("verificationStatus", verificationStatus)
+                putString("verificationReason", verificationReason)
+                putString("publishedName", publication.displayName)
+                publication.uri?.let { putString("publishedUri", it.toString()) }
               },
             )
           } catch (e: Exception) {
-            val stopped = isStopped(jobId)
+            val stopped = attemptStopped()
             releaseSelf()
             clearSpeedSample(jobId)
             if (stopped) {
-              SincDownloads.end(jobId, SincDownloads.OUTCOME_CANCELLED)
+              SincDownloads.end(jobId, SincDownloads.OUTCOME_CANCELLED, generation = generation)
               Log.i(LOG_TAG, "download cancelled jobId=$jobId: ${e.message}")
               promise.reject("DOWNLOAD_CANCELLED", "Download cancelled")
             } else {
-              SincDownloads.end(jobId, SincDownloads.OUTCOME_FAILED, e.message)
+              SincDownloads.end(jobId, SincDownloads.OUTCOME_FAILED, e.message, generation)
               promise.reject("DOWNLOAD_ERROR", e.message ?: "Download failed")
             }
           }
@@ -535,7 +610,13 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
   }
 
   @ReactMethod
-  fun remove(jobId: String, fileName: String?, publicFileName: String?, promise: Promise) {
+  fun remove(
+    jobId: String,
+    fileName: String?,
+    publicFileName: String?,
+    publishedUri: String?,
+    promise: Promise,
+  ) {
     // Internal cleanup (duration reject, user delete) must not emit a
     // "cancelled" action: JS uses that signal to stop its own fallback chain.
     SincDownloads.discard(jobId)
@@ -558,9 +639,15 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
                 it.name.startsWith("$stem-")
             }
             ?.forEach { it.delete() }
-          removeFromPublicStorage(fileName)
-          // The public copy may have been published under the song title.
-          if (!publicFileName.isNullOrBlank() && publicFileName != fileName) {
+          // Prefer the exact URI from the completed record. The name fallback
+          // is only for legacy rows and can no longer delete a same-named
+          // different track when the URI is known.
+          removeFromPublicStorage(fileName, publishedUri)
+          if (
+            publishedUri.isNullOrBlank() &&
+            !publicFileName.isNullOrBlank() &&
+            publicFileName != fileName
+          ) {
             removeFromPublicStorage(publicFileName)
           }
         }
@@ -585,6 +672,22 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
     val dir = File(reactApplicationContext.filesDir, "sinc_downloads")
     val file = dir.listFiles()?.firstOrNull { it.name.startsWith("$jobId.") && it.length() > 0 }
     promise.resolve(file?.let { "file://${it.absolutePath}" })
+  }
+
+  /**
+   * Reconciles a publication that finished natively before JS persisted it.
+   * Returns null when there is nothing to recover.
+   */
+  @ReactMethod
+  fun recoverJob(jobId: String, promise: Promise) {
+    promise.resolve(SincDownloads.recoverJob(jobId))
+  }
+
+  /** Clears the recovery journal once JS has persisted the completed row. */
+  @ReactMethod
+  fun ackJob(jobId: String, promise: Promise) {
+    SincDownloads.ackJob(jobId)
+    promise.resolve(null)
   }
 
   /** Last (timestamp, bytes) per job, so emits can carry a live speed. */

@@ -533,6 +533,7 @@ async function archiveSearchDocs(title: string, artist: string): Promise<Archive
     : [`title:"${safeTitle}"`];
   const docs: ArchiveDoc[] = [];
   const seen = new Set<string>();
+  let lastError: unknown = null;
   for (const q of queries) {
     try {
       const search = await providerFetchJson<{ response?: { docs?: ArchiveDoc[] } }>(
@@ -546,10 +547,14 @@ async function archiveSearchDocs(title: string, artist: string): Promise<Archive
         // artist-scoped one is full of albums/covers.
         if (docs.length >= 10) return docs;
       }
-    } catch {
-      continue;
+    } catch (err) {
+      lastError = err;
     }
   }
+  // A failed query cannot be interpreted as "no such recording". Propagate
+  // the outage so callers retry instead of caching a 20-minute false miss and
+  // telling a bulk import there is no licensed source.
+  if (lastError && docs.length === 0) throw lastError;
   return docs;
 }
 
@@ -559,50 +564,54 @@ export async function findArchiveSource(
   const title = searchTitle(track.title);
   if (!title) return null;
   const artist = track.artists[0]?.name ?? '';
-  try {
-    const docs = await archiveSearchDocs(title, artist);
-    if (docs.length === 0) return null;
-    // Fetch item metadata concurrently: a miss must not spend 10 sequential
-    // timeouts before the engine tier gets a turn. Results are evaluated in
-    // search relevance order, so the first usable doc still wins.
-    const settled = await Promise.allSettled(
-      docs.map((doc) =>
-        providerFetchJson<ArchiveMetadata>(
-          `https://archive.org/metadata/${encodeURIComponent(doc.identifier)}`
-        )
+  const docs = await archiveSearchDocs(title, artist);
+  if (docs.length === 0) return null;
+  // Fetch item metadata concurrently: a miss must not spend 10 sequential
+  // timeouts before the engine tier gets a turn. Results are evaluated in
+  // search relevance order, so the first usable doc still wins.
+  const settled = await Promise.allSettled(
+    docs.map((doc) =>
+      providerFetchJson<ArchiveMetadata>(
+        `https://archive.org/metadata/${encodeURIComponent(doc.identifier)}`
       )
-    );
-    for (let i = 0; i < docs.length; i += 1) {
-      const result = settled[i];
-      if (result.status !== 'fulfilled') continue;
-      const doc = docs[i];
-      const meta = result.value;
-      try {
-        const itemTitles = [meta.metadata?.title, doc.title].filter(
-          (itemTitle): itemTitle is string => Boolean(itemTitle)
-        );
-        const itemArtist =
-          archiveText(meta.metadata?.artist) ||
-          archiveText(meta.metadata?.creator) ||
-          archiveText(doc.creator);
-        const picked = pickArchiveTrack(meta.files, track, itemTitles, itemArtist);
-        if (!picked?.file.name) continue;
-        return {
-          url: `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${encodeURIComponent(picked.file.name)}`,
-          provider: 'archive',
-          mimeType: archiveMimeType(picked.file.name),
-          // Full expected duration: the downloader probes the finished file
-          // and rejects lengths that do not match this track.
-          expectedDurationMs: track.durationMs > 45_000 ? track.durationMs : undefined,
-        };
-      } catch {
-        continue;
-      }
+    )
+  );
+  let firstMetadataError: unknown = null;
+  for (let i = 0; i < docs.length; i += 1) {
+    const result = settled[i];
+    if (result.status !== 'fulfilled') {
+      firstMetadataError ??= result.reason;
+      continue;
     }
-    return null;
-  } catch {
-    return null;
+    const doc = docs[i];
+    const meta = result.value;
+    try {
+      const itemTitles = [meta.metadata?.title, doc.title].filter(
+        (itemTitle): itemTitle is string => Boolean(itemTitle)
+      );
+      const itemArtist =
+        archiveText(meta.metadata?.artist) ||
+        archiveText(meta.metadata?.creator) ||
+        archiveText(doc.creator);
+      const picked = pickArchiveTrack(meta.files, track, itemTitles, itemArtist);
+      if (!picked?.file.name) continue;
+      return {
+        url: `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${encodeURIComponent(picked.file.name)}`,
+        provider: 'archive',
+        mimeType: archiveMimeType(picked.file.name),
+        // Full expected duration: the downloader probes the finished file
+        // and rejects lengths that do not match this track.
+        expectedDurationMs: track.durationMs > 45_000 ? track.durationMs : undefined,
+      };
+    } catch {
+      // A malformed item is a definitive miss for that item, not an outage.
+      continue;
+    }
   }
+  // Some item could not be inspected, so a null result is not a proven miss.
+  // Surface the outage rather than caching it as "no licensed source".
+  if (firstMetadataError) throw firstMetadataError;
+  return null;
 }
 
 // --- Jamendo (needs client id) -------------------------------------------------
@@ -625,42 +634,38 @@ export async function findJamendoSource(
   if (!clientId) return null;
   const title = searchTitle(track.title);
   if (!title) return null;
-  try {
-    const json = await providerFetchJson<JamendoResponse>(
-      `https://api.jamendo.com/v3.0/tracks/?client_id=${encodeURIComponent(clientId)}&format=json&limit=5&namesearch=${encodeURIComponent(searchQuery(track))}&audioformat=mp32`
-    );
-    // Validate before trusting any result — the old code took results[0]
-    // blindly. name/artist_name/duration come standard on the tracks endpoint.
-    const expectedMs = track.durationMs > 0 ? track.durationMs : null;
-    let best: { score: number; url: string } | null = null;
-    for (const hit of json.results ?? []) {
-      if (!hit.audio || !hit.name) continue;
-      const hitMs = (hit.duration ?? 0) > 0 ? Math.round(hit.duration! * 1000) : 0;
-      if (
-        !validateDownloadHit(
-          title,
-          track.artists[0]?.name ?? '',
-          hit.name,
-          hit.artist_name,
-          hitMs,
-          expectedMs
-        )
-      ) {
-        continue;
-      }
-      const score = hitMs > 0 && expectedMs ? -Math.abs(hitMs - expectedMs) : 0;
-      if (!best || score > best.score) best = { score, url: hit.audio };
+  const json = await providerFetchJson<JamendoResponse>(
+    `https://api.jamendo.com/v3.0/tracks/?client_id=${encodeURIComponent(clientId)}&format=json&limit=5&namesearch=${encodeURIComponent(searchQuery(track))}&audioformat=mp32`
+  );
+  // Validate before trusting any result — the old code took results[0]
+  // blindly. name/artist_name/duration come standard on the tracks endpoint.
+  const expectedMs = track.durationMs > 0 ? track.durationMs : null;
+  let best: { score: number; url: string } | null = null;
+  for (const hit of json.results ?? []) {
+    if (!hit.audio || !hit.name) continue;
+    const hitMs = (hit.duration ?? 0) > 0 ? Math.round(hit.duration! * 1000) : 0;
+    if (
+      !validateDownloadHit(
+        title,
+        track.artists[0]?.name ?? '',
+        hit.name,
+        hit.artist_name,
+        hitMs,
+        expectedMs
+      )
+    ) {
+      continue;
     }
-    if (!best) return null;
-    return {
-      url: best.url,
-      provider: 'jamendo',
-      mimeType: 'audio/mpeg',
-      expectedDurationMs: track.durationMs > 45_000 ? track.durationMs : undefined,
-    };
-  } catch {
-    return null;
+    const score = hitMs > 0 && expectedMs ? -Math.abs(hitMs - expectedMs) : 0;
+    if (!best || score > best.score) best = { score, url: hit.audio };
   }
+  if (!best) return null;
+  return {
+    url: best.url,
+    provider: 'jamendo',
+    mimeType: 'audio/mpeg',
+    expectedDurationMs: track.durationMs > 45_000 ? track.durationMs : undefined,
+  };
 }
 
 // --- Free Music Archive (needs api key) ------------------------------------------
@@ -686,42 +691,38 @@ export async function findFmaSource(
   if (!apiKey) return null;
   const title = searchTitle(track.title);
   if (!title) return null;
-  try {
-    const json = await providerFetchJson<FmaResponse>(
-      `https://freemusicarchive.org/api/v1/tracks.json?api_key=${encodeURIComponent(apiKey)}&search=${encodeURIComponent(searchQuery(track))}&limit=5`
-    );
-    // Field names vary slightly across FMA API responses — read defensively.
-    const expectedMs = track.durationMs > 0 ? track.durationMs : null;
-    let best: { score: number; url: string } | null = null;
-    for (const hit of json.dataset ?? []) {
-      const url = hit.track_file ?? hit.track_url;
-      const hitTitle = hit.title ?? hit.track_title;
-      if (!url || !hitTitle) continue;
-      const durationSec = hit.duration ?? 0;
-      const hitMs = durationSec > 0 ? Math.round(durationSec * 1000) : 0;
-      if (
-        !validateDownloadHit(
-          title,
-          track.artists[0]?.name ?? '',
-          hitTitle,
-          hit.artist_name ?? hit.artist,
-          hitMs,
-          expectedMs
-        )
-      ) {
-        continue;
-      }
-      const score = hitMs > 0 && expectedMs ? -Math.abs(hitMs - expectedMs) : 0;
-      if (!best || score > best.score) best = { score, url };
+  const json = await providerFetchJson<FmaResponse>(
+    `https://freemusicarchive.org/api/v1/tracks.json?api_key=${encodeURIComponent(apiKey)}&search=${encodeURIComponent(searchQuery(track))}&limit=5`
+  );
+  // Field names vary slightly across FMA API responses — read defensively.
+  const expectedMs = track.durationMs > 0 ? track.durationMs : null;
+  let best: { score: number; url: string } | null = null;
+  for (const hit of json.dataset ?? []) {
+    const url = hit.track_file ?? hit.track_url;
+    const hitTitle = hit.title ?? hit.track_title;
+    if (!url || !hitTitle) continue;
+    const durationSec = hit.duration ?? 0;
+    const hitMs = durationSec > 0 ? Math.round(durationSec * 1000) : 0;
+    if (
+      !validateDownloadHit(
+        title,
+        track.artists[0]?.name ?? '',
+        hitTitle,
+        hit.artist_name ?? hit.artist,
+        hitMs,
+        expectedMs
+      )
+    ) {
+      continue;
     }
-    if (!best) return null;
-    return {
-      url: best.url,
-      provider: 'fma',
-      mimeType: 'audio/mpeg',
-      expectedDurationMs: track.durationMs > 45_000 ? track.durationMs : undefined,
-    };
-  } catch {
-    return null;
+    const score = hitMs > 0 && expectedMs ? -Math.abs(hitMs - expectedMs) : 0;
+    if (!best || score > best.score) best = { score, url };
   }
+  if (!best) return null;
+  return {
+    url: best.url,
+    provider: 'fma',
+    mimeType: 'audio/mpeg',
+    expectedDurationMs: track.durationMs > 45_000 ? track.durationMs : undefined,
+  };
 }

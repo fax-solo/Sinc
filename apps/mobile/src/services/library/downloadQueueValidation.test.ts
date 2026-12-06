@@ -199,7 +199,9 @@ describe('Test A: Three-song queue reliability', () => {
 
     // 2. Allow first song to complete
     completeHeldDownload(gates, jobIdForTrack(tracks[0]));
-    await vi.waitFor(() => expect(useDownloadsStore.getState().getDownload('song-1')?.phase).toBe('completed'));
+    await vi.waitFor(() =>
+      expect(useDownloadsStore.getState().getDownload('song-1')?.phase).toBe('completed')
+    );
 
     // 3. Verify third song starts transfer immediately after slot opens
     await vi.waitFor(() => expect(downloaderMock.download).toHaveBeenCalledTimes(3));
@@ -207,7 +209,9 @@ describe('Test A: Three-song queue reliability', () => {
 
     // 4. Allow second song to complete
     completeHeldDownload(gates, jobIdForTrack(tracks[1]));
-    await vi.waitFor(() => expect(useDownloadsStore.getState().getDownload('song-2')?.phase).toBe('completed'));
+    await vi.waitFor(() =>
+      expect(useDownloadsStore.getState().getDownload('song-2')?.phase).toBe('completed')
+    );
 
     // 5. Allow third song to complete
     completeHeldDownload(gates, jobIdForTrack(tracks[2]));
@@ -225,23 +229,20 @@ describe('Test A: Three-song queue reliability', () => {
     expect(all.every((d) => d.phase === 'completed')).toBe(true);
   });
 
-  it('processes three songs via batch queueTracksForDownload with engine fallback enabled', async () => {
-    findArchive.mockResolvedValue(null); // Direct sources return null
-    ytMock.download.mockImplementation(async (...args: unknown[]) => {
-      const jobId = (args[0] as string | undefined) ?? 'test';
-      return {
-        localUri: `file:///data/sinc_yt/${jobId}.mp3`,
-        durationMs: 180_000,
-        mimeType: 'audio/mpeg',
-      };
-    });
+  it('processes three songs via batch queueTracksForDownload without the engine', async () => {
+    findArchive.mockImplementation(async (candidate: CanonicalTrack) => ({
+      url: `https://archive.org/download/${candidate.id}.mp3`,
+      provider: 'archive',
+      mimeType: 'audio/mpeg',
+      expectedDurationMs: candidate.durationMs,
+    }));
 
     const tracks = ['batch-1', 'batch-2', 'batch-3'].map((id) => makeTrack(id));
-    const result = await queueTracksForDownload(tracks, { allowEngine: true });
+    // This is the shape every batch caller uses: no allowEngine opt-in.
+    const result = await queueTracksForDownload(tracks);
     expect(result.queued).toBe(3);
     expect(result.skipped).toBe(0);
 
-    // Wait for all 3 downloads to finish through the engine
     await vi.waitFor(
       () => {
         const store = useDownloadsStore.getState();
@@ -251,9 +252,12 @@ describe('Test A: Three-song queue reliability', () => {
       { timeout: 5000 }
     );
 
+    expect(ytMock.download).not.toHaveBeenCalled();
     const store = useDownloadsStore.getState();
     expect(store.getDownload('batch-3')?.phase).toBe('completed');
     expect(store.getDownload('batch-3')?.error).toBeUndefined();
+    expect(store.downloads.every((d) => d.requestType === 'bulk')).toBe(true);
+    expect(store.downloads.every((d) => d.allowEngine === false)).toBe(true);
   });
 });
 
@@ -315,17 +319,23 @@ describe('Test C: Consecutive downloads without state leakage', () => {
     // Batch 1: 3 songs
     const batch1 = ['c1-a', 'c1-b', 'c1-c'].map((id) => makeTrack(id));
     await Promise.all(batch1.map((t) => useDownloadsStore.getState().downloadTrack(t)));
-    expect(useDownloadsStore.getState().downloads.filter((d) => d.phase === 'completed')).toHaveLength(3);
+    expect(
+      useDownloadsStore.getState().downloads.filter((d) => d.phase === 'completed')
+    ).toHaveLength(3);
 
     // Batch 2: 3 different songs immediately after
     const batch2 = ['c2-a', 'c2-b', 'c2-c'].map((id) => makeTrack(id));
     await Promise.all(batch2.map((t) => useDownloadsStore.getState().downloadTrack(t)));
-    expect(useDownloadsStore.getState().downloads.filter((d) => d.phase === 'completed')).toHaveLength(6);
+    expect(
+      useDownloadsStore.getState().downloads.filter((d) => d.phase === 'completed')
+    ).toHaveLength(6);
 
     // Batch 3: 4 more songs
     const batch3 = ['c3-a', 'c3-b', 'c3-c', 'c3-d'].map((id) => makeTrack(id));
     await Promise.all(batch3.map((t) => useDownloadsStore.getState().downloadTrack(t)));
-    expect(useDownloadsStore.getState().downloads.filter((d) => d.phase === 'completed')).toHaveLength(10);
+    expect(
+      useDownloadsStore.getState().downloads.filter((d) => d.phase === 'completed')
+    ).toHaveLength(10);
     expect(useDownloadsStore.getState().downloads.every((d) => d.phase === 'completed')).toBe(true);
   });
 });
@@ -512,9 +522,10 @@ describe('Test G: Retry behavior and queue isolation', () => {
 
   it('ensures failure of one queued task does not break or stall the rest of the queue', async () => {
     findArchive.mockImplementation(async (candidate: CanonicalTrack) => {
-      if (candidate.id === 'fail-mid-2') {
-        throw new Error('Unrecoverable provider 500 error');
-      }
+      // A definitive miss, not a provider outage: the latter is retried and
+      // covered separately. This test is about one failed slot not stalling
+      // the rest of the queue.
+      if (candidate.id === 'fail-mid-2') return null;
       return {
         url: `https://archive.org/download/${candidate.id}.mp3`,
         provider: 'archive',
@@ -526,7 +537,16 @@ describe('Test G: Retry behavior and queue isolation', () => {
     const tracks = ['fail-mid-1', 'fail-mid-2', 'fail-mid-3', 'fail-mid-4'].map((id) =>
       makeTrack(id)
     );
-    await Promise.all(tracks.map((t) => useDownloadsStore.getState().downloadTrack(t)));
+    await Promise.all(
+      tracks.map((t) =>
+        useDownloadsStore.getState().downloadTrack(
+          t,
+          // Keep this row on the licensed tier so the miss is permanent; an
+          // engine-enabled individual row would legitimately fall back.
+          t.id === 'fail-mid-2' ? { allowEngine: false } : undefined
+        )
+      )
+    );
 
     const store = useDownloadsStore.getState();
     expect(store.getDownload('fail-mid-1')?.phase).toBe('completed');

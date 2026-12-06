@@ -13,6 +13,8 @@ import { EmptyState, Pill } from '../components/State';
 import { colors, radii, spacing } from '../theme';
 import {
   isDownloadInProgress,
+  recordAllowsEngine,
+  recordRequestType,
   useDownloadsStore,
   type DownloadRecord,
 } from '../../services/library/downloadsStore';
@@ -100,23 +102,14 @@ export function DownloadsScreen() {
   const retryAll = () => {
     const snapshot = failed;
     if (snapshot.length === 0) return;
-    // Bulk rows keep their no-engine policy. A single-row Retry may opt into
-    // the engine, but Retry All must not mass-trigger it.
-    const retryable = snapshot.filter((record) => record.allowEngine !== false);
-    const blocked = snapshot.length - retryable.length;
-    if (retryable.length === 0) {
-      toast('These downloads need to be opened individually', 'default');
-      return;
-    }
-    toast(
-      blocked > 0
-        ? `Retrying ${retryable.length}; ${blocked} need individual download`
-        : `Retrying ${retryable.length} download${retryable.length === 1 ? '' : 's'}`,
-      'success'
-    );
+    // Every row keeps its original request policy. Bulk/legacy rows retry
+    // through licensed sources only; Retry All never mass-triggers the engine.
+    const retryable = snapshot;
+    toast(`Retrying ${retryable.length} download${retryable.length === 1 ? '' : 's'}`, 'success');
     for (const record of retryable) {
       void retryDownload(record.jobId, {
-        allowEngine: record.allowEngine ?? true,
+        allowEngine: recordAllowsEngine(record),
+        requestType: recordRequestType(record),
       }).catch(() => undefined);
     }
   };
@@ -375,7 +368,7 @@ export function DownloadsScreen() {
               item.provider === 'youtube' || item.provider === 'soundcloud'
                 ? ' · on-device engine'
                 : ''
-            }`}
+            }${item.verificationStatus === 'verified' ? '' : ' · unverified'}`}
             isCurrent={currentTrack?.id === item.track.id}
             isPlaying={playing}
             onLongPress={() => selection.toggle(item.track.id)}

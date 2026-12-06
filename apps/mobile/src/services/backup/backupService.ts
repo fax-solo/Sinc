@@ -90,9 +90,10 @@ export function buildBackupPayload(): SincBackupPayload {
     lastActiveDate: storedProfile.lastActiveDate ?? new Date().toISOString(),
   };
 
-  // Only back up completed or valid downloads
+  // Only back up completed downloads that still have a playable file. A
+  // completed row without a localUri is a repair case, not a library item.
   const completedDownloads = downloadsState.downloads.filter(
-    (d) => d.phase === 'completed' || d.localUri
+    (d) => d.phase === 'completed' && Boolean(d.localUri)
   );
 
   return {
@@ -191,24 +192,55 @@ export async function restoreFromBackup(payload: SincBackupPayload): Promise<boo
       fileMap.set(f.fileName.toLowerCase(), f.uri);
     }
 
-    // 2. Reconnect downloads
-    const reconnectedDownloads: DownloadRecord[] = [];
+    // 2. Reconnect downloads. A backup row is only completed if its audio can
+    // actually be found on this device. Forcing `completed` with no file hid
+    // missing downloads from the user and made every collection think the song
+    // was available.
+    const byTrackId = new Map<string, DownloadRecord>();
     const restoredDownloadIds = new Set<string>();
 
     for (const rec of payload.downloads ?? []) {
       const pubName = (rec.publishedName ?? '').toLowerCase();
       const directUri = pubName && fileMap.has(pubName) ? fileMap.get(pubName) : undefined;
       const finalUri = directUri ?? rec.localUri;
+      const usable = typeof finalUri === 'string' && finalUri.length > 0;
 
-      const restoredRecord: DownloadRecord = {
-        ...rec,
-        phase: 'completed',
-        progress: 100,
-        localUri: finalUri,
-      };
-      reconnectedDownloads.push(restoredRecord);
-      restoredDownloadIds.add(rec.track.id);
+      const restoredRecord: DownloadRecord = usable
+        ? {
+            ...rec,
+            phase: 'completed',
+            progress: 100,
+            localUri: finalUri,
+            // The file was located by name, not re-verified. Never carry a
+            // previous "verified" claim into a restored library.
+            verificationStatus: 'unverified',
+            verificationReason: 'restored from backup; not re-verified',
+            retryAt: undefined,
+          }
+        : {
+            ...rec,
+            phase: 'failed',
+            progress: 0,
+            localUri: undefined,
+            // The public row was not found; keeping its name/URI could delete a
+            // different song with the same title later.
+            publishedName: undefined,
+            publishedUri: undefined,
+            verificationStatus: undefined,
+            verificationReason: undefined,
+            attempts: 0,
+            retryAt: undefined,
+            error: 'The backed-up audio file was not found on this device. Download it again.',
+          };
+
+      if (usable) restoredDownloadIds.add(rec.track.id);
+      // One row per track: prefer a usable row over a failed duplicate.
+      const existing = byTrackId.get(rec.track.id);
+      if (!existing || (existing.phase !== 'completed' && usable)) {
+        byTrackId.set(rec.track.id, restoredRecord);
+      }
     }
+    const reconnectedDownloads = [...byTrackId.values()];
 
     // Update downloads store
     useDownloadsStore.setState({

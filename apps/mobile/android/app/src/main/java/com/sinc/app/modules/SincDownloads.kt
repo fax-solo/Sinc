@@ -37,6 +37,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import org.json.JSONObject
 
 /**
  * Shared registry + ongoing notification for active downloads (both the native
@@ -69,6 +70,11 @@ object SincDownloads {
     val artworkUrl: String?,
     /** Stable start order, so the foreground card never jumps between jobs. */
     val order: Long,
+    /**
+     * Monotonic attempt generation. A retry reuses the stable job id, so an
+     * older native attempt must not be able to end or publish over it.
+     */
+    val generation: Long,
     val kill: () -> Unit,
     val cleanup: () -> Unit,
   )
@@ -86,6 +92,7 @@ object SincDownloads {
   private val bytesTotal = ConcurrentHashMap<String, Long>()
   private val serviceStarted = AtomicBoolean(false)
   private val nextOrder = AtomicInteger(0)
+  private val nextGeneration = java.util.concurrent.atomic.AtomicLong(0)
 
   /** Notification ids, allocated per job attempt so retries never collide. */
   private val progressNotifIds = ConcurrentHashMap<String, Int>()
@@ -152,13 +159,22 @@ object SincDownloads {
     artworkUrl: String? = null,
     kill: () -> Unit,
     cleanup: () -> Unit = {},
-  ) {
+  ): Long {
+    val generation = nextGeneration.incrementAndGet()
     // A re-entrant start for the same job must stop the old transfer before it
     // replaces the handle; otherwise the old process can keep writing/publish
     // after the new attempt has taken over the job id.
     active.put(
       jobId,
-      Job(title, artist, artworkUrl, nextOrder.getAndIncrement().toLong(), kill, cleanup),
+      Job(
+        title,
+        artist,
+        artworkUrl,
+        nextOrder.getAndIncrement().toLong(),
+        generation,
+        kill,
+        cleanup,
+      ),
     )?.let { previous ->
       try {
         previous.kill()
@@ -180,7 +196,12 @@ object SincDownloads {
     mainHandler.removeCallbacks(serviceStopRunnable)
     ensureServiceRunning()
     refresh()
+    return generation
   }
+
+  /** True while [generation] still owns the stable job id. */
+  fun isCurrent(jobId: String, generation: Long): Boolean =
+    (active[jobId] ?: paused[jobId])?.generation == generation
 
   fun update(jobId: String, percent: Int) {
     if (!active.containsKey(jobId)) return
@@ -295,7 +316,11 @@ object SincDownloads {
     jobId: String,
     outcome: String = OUTCOME_COMPLETED,
     message: String? = null,
+    generation: Long? = null,
   ) {
+    // A superseded native attempt settles asynchronously after its retry has
+    // already begun. It must not remove the new job or post a stale result.
+    if (generation != null && !isCurrent(jobId, generation)) return
     val wasActive = active.containsKey(jobId)
     val wasPaused = paused.containsKey(jobId)
     val job = active.remove(jobId) ?: paused.remove(jobId)
@@ -314,37 +339,149 @@ object SincDownloads {
   }
 
   /**
+   * A publication is not successful just because MediaStore accepted an
+   * insert. The caller needs the exact URI/name to report completion and to
+   * remove only this copy later.
+   */
+  data class PublishResult(
+    val success: Boolean,
+    val uri: Uri? = null,
+    val displayName: String = "",
+    val error: String? = null,
+  )
+
+  private const val JOURNAL_DIR = "sinc_download_journal"
+
+  private fun journalFile(context: Context, jobId: String): File {
+    val safe = jobId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(120)
+    return File(File(context.filesDir, JOURNAL_DIR), "$safe.json")
+  }
+
+  /**
+   * Records a successful publication before the native promise resolves. If
+   * the process dies while JS is persisting the completed row, the next launch
+   * can reconcile the artifact instead of downloading and publishing it again.
+   */
+  private fun writeJournal(
+    context: Context,
+    jobId: String,
+    source: File,
+    publication: PublishResult,
+    mimeType: String,
+  ) {
+    if (jobId.isBlank()) return
+    try {
+      val file = journalFile(context, jobId)
+      file.parentFile?.mkdirs()
+      val json = JSONObject().apply {
+        put("jobId", jobId)
+        put("localUri", source.absolutePath)
+        put("publishedName", publication.displayName)
+        put("publishedUri", publication.uri?.toString() ?: "")
+        put("mimeType", mimeType)
+        put("createdAt", System.currentTimeMillis())
+      }
+      file.writeText(json.toString())
+    } catch (e: Exception) {
+      Log.w(LOG_TAG, "could not write download journal for $jobId: ${e.message}")
+    }
+  }
+
+  /**
+   * Returns a reconciled completion for [jobId], or null when there is no
+   * journal entry / its artifacts are gone. The caller persists the row and
+   * then calls [ackJob].
+   */
+  fun recoverJob(jobId: String): WritableMap? {
+    val ctx = react ?: return null
+    val file = journalFile(ctx, jobId)
+    if (!file.isFile) return null
+    try {
+      val json = JSONObject(file.readText())
+      val sourcePath = json.optString("localUri")
+      val publishedUri = json.optString("publishedUri").takeIf { it.isNotBlank() }
+      val publishedName = json.optString("publishedName").takeIf { it.isNotBlank() }
+      val mimeType = json.optString("mimeType").takeIf { it.isNotBlank() }
+      val source = sourcePath.takeIf { it.isNotBlank() }?.let(::File)
+      val sourceExists = source?.isFile == true && source.length() > 0
+      val publishedExists =
+        publishedUri != null &&
+          try {
+            ctx.contentResolver.query(Uri.parse(publishedUri), arrayOf(MediaStore.MediaColumns._ID), null, null, null)
+              ?.use { it.count > 0 } ?: false
+          } catch (_: Exception) {
+            false
+          }
+      if (!sourceExists && !publishedExists) {
+        ackJob(jobId)
+        return null
+      }
+      return Arguments.createMap().apply {
+        putString(
+          "localUri",
+          if (sourceExists) "file://${source!!.absolutePath}" else publishedUri,
+        )
+        putString("publishedName", publishedName)
+        putString("publishedUri", publishedUri)
+        putString("mimeType", mimeType)
+        putDouble("sizeBytes", if (sourceExists) source!!.length().toDouble() else 0.0)
+        putString("verificationStatus", "unverified")
+        putString("verificationReason", "recovered from a completed native publication")
+      }
+    } catch (e: Exception) {
+      Log.w(LOG_TAG, "could not recover download journal for $jobId: ${e.message}")
+      ackJob(jobId)
+      return null
+    }
+  }
+
+  fun ackJob(jobId: String) {
+    val ctx = react ?: return
+    try {
+      journalFile(ctx, jobId).delete()
+    } catch (_: Exception) {
+      // Stale journal entries are harmless: recovery only runs for in-flight rows.
+    }
+  }
+
+  /**
    * Publishes a finished audio file into the phone's public Music/Sinc folder
    * via MediaStore, tagged with track metadata so it shows up complete
    * (title, artist, album, artwork when embedded) in other music players.
-   * Best-effort: playback always uses the app-private copy, so a failure here
-   * never fails the download — but every failure is LOGGED now: a silently
-   * missing public copy is how "the other players lost my songs" happened.
+   *
+   * Returns a [PublishResult] only after the bytes were copied and the row was
+   * made visible. A null insert, null output stream, short copy, or failed
+   * pending update removes the half-written row and reports failure; callers
+   * must not mark the download completed in that case.
    */
   fun publishAudioFile(
     context: Context,
     resolver: ContentResolver,
+    jobId: String,
     source: File,
     displayName: String,
     title: String?,
     artist: String?,
     album: String?,
     mimeType: String? = null,
-  ) {
-    val mime = mimeType?.takeIf { it.isNotBlank() } ?: mimeForFileName(displayName)
+  ): PublishResult {
+    val safeName = File(displayName).name.takeIf { it.isNotBlank() } ?: "song.mp3"
+    val mime = mimeType?.takeIf { it.isNotBlank() } ?: mimeForFileName(safeName)
+    if (!source.isFile || source.length() == 0L) {
+      val message = "source missing or empty: ${source.path}"
+      Log.w(LOG_TAG, "publish refused: $message")
+      return PublishResult(false, displayName = safeName, error = message)
+    }
     try {
-      if (!source.isFile || source.length() == 0L) {
-        Log.w(LOG_TAG, "publish refused: source missing or empty: ${source.path}")
-        return
-      }
       val collection: Uri =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
           MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         } else {
           MediaStore.Files.getContentUri("external")
         }
+      val uniqueName = uniqueDisplayName(resolver, collection, safeName)
       val values = ContentValues().apply {
-        put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+        put(MediaStore.MediaColumns.DISPLAY_NAME, uniqueName)
         put(MediaStore.MediaColumns.MIME_TYPE, mime)
         put(MediaStore.MediaColumns.SIZE, source.length())
         if (!title.isNullOrBlank()) put(MediaStore.Audio.Media.TITLE, title)
@@ -356,21 +493,25 @@ object SincDownloads {
         }
       }
       val uri = resolver.insert(collection, values)
-      if (uri == null) {
-        Log.w(LOG_TAG, "publish: MediaStore insert returned null for '$displayName' (mime=$mime)")
-        return
-      }
+        ?: return PublishResult(false, displayName = uniqueName, error = "MediaStore insert returned null")
       try {
+        var copied = 0L
         resolver.openOutputStream(uri)?.use { out ->
-          source.inputStream().use { it.copyTo(out) }
-        } ?: Log.w(LOG_TAG, "publish: output stream null for '$displayName'")
+          source.inputStream().use { input ->
+            copied = input.copyTo(out)
+          }
+        } ?: throw IOException("MediaStore output stream unavailable")
+        if (copied != source.length()) {
+          throw IOException("published $copied of ${source.length()} bytes")
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-          resolver.update(
+          val updated = resolver.update(
             uri,
             ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
             null,
             null,
           )
+          if (updated <= 0) throw IOException("could not finalize MediaStore row")
         }
         val storedPath = resolver.query(
           uri,
@@ -385,13 +526,65 @@ object SincDownloads {
           // row, this just guarantees the scan notification as well.
           MediaScannerConnection.scanFile(context, arrayOf(storedPath), arrayOf(mime), null)
         }
-        Log.d(LOG_TAG, "published '$displayName' ($mime, ${source.length()}B) -> $storedPath")
-      } catch (e: IOException) {
-        Log.w(LOG_TAG, "publish copy failed for '$displayName': ${e.message}")
-        resolver.delete(uri, null, null)
+        val publication = PublishResult(true, uri, uniqueName)
+        writeJournal(context, jobId, source, publication, mime)
+        Log.d(LOG_TAG, "published '$uniqueName' ($mime, ${source.length()}B) -> $storedPath")
+        return publication
+      } catch (e: Exception) {
+        Log.w(LOG_TAG, "publish copy failed for '$uniqueName': ${e.message}")
+        try {
+          resolver.delete(uri, null, null)
+        } catch (_: Exception) {
+          // Best effort; the original failure is still reported.
+        }
+        return PublishResult(false, displayName = uniqueName, error = e.message)
       }
     } catch (e: Exception) {
-      Log.w(LOG_TAG, "publish failed for '$displayName': ${e.message}")
+      Log.w(LOG_TAG, "publish failed for '$safeName': ${e.message}")
+      return PublishResult(false, displayName = safeName, error = e.message)
+    }
+  }
+
+  /** Never overwrite (or later delete) another track that happens to share a title. */
+  private fun uniqueDisplayName(
+    resolver: ContentResolver,
+    collection: Uri,
+    requested: String,
+  ): String {
+    val dot = requested.lastIndexOf('.')
+    val base = if (dot > 0) requested.substring(0, dot) else requested
+    val ext = if (dot > 0) requested.substring(dot) else ""
+    var candidate = requested
+    var suffix = 2
+    while (publishedNameExists(resolver, collection, candidate)) {
+      candidate = "$base ($suffix)$ext"
+      suffix += 1
+      if (suffix > 100) return "$base (${System.currentTimeMillis()})$ext"
+    }
+    return candidate
+  }
+
+  private fun publishedNameExists(
+    resolver: ContentResolver,
+    collection: Uri,
+    displayName: String,
+  ): Boolean {
+    val selection = StringBuilder("${MediaStore.MediaColumns.DISPLAY_NAME}=?")
+    val args = mutableListOf(displayName)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      selection.append(" AND ${MediaStore.MediaColumns.RELATIVE_PATH}=?")
+      args.add("${Environment.DIRECTORY_MUSIC}/Sinc")
+    }
+    return try {
+      resolver.query(
+        collection,
+        arrayOf(MediaStore.MediaColumns._ID),
+        selection.toString(),
+        args.toTypedArray(),
+        null,
+      )?.use { it.count > 0 } ?: false
+    } catch (_: Exception) {
+      false
     }
   }
 
@@ -400,13 +593,25 @@ object SincDownloads {
 
   /**
    * Deletes a previously published Music/Sinc (or legacy Downloads/Sinc)
-   * MediaStore copy by display name. Shared by both downloader modules so a
-   * removed download cannot leave a ghost entry behind for other players.
+   * MediaStore copy. When [publishedUri] is known it deletes exactly that row,
+   * so two songs with the same title cannot remove each other. The name-based
+   * fallback is only for legacy records that predate URI tracking.
    */
-  fun removePublished(displayName: String?) {
+  fun removePublished(displayName: String?, publishedUri: String? = null) {
     val ctx = react ?: return
-    if (displayName.isNullOrBlank()) return
     val resolver = ctx.contentResolver
+    if (!publishedUri.isNullOrBlank()) {
+      try {
+        val uri = Uri.parse(publishedUri)
+        if (uri.scheme == ContentResolver.SCHEME_CONTENT) {
+          resolver.delete(uri, null, null)
+          return
+        }
+      } catch (_: Exception) {
+        // Fall through to the legacy name lookup.
+      }
+    }
+    if (displayName.isNullOrBlank()) return
     val collection: Uri =
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -424,7 +629,18 @@ object SincDownloads {
           selection.append(" AND ${MediaStore.MediaColumns.RELATIVE_PATH}=?")
           args.add(relativePath)
         }
-        resolver.delete(collection, selection.toString(), args.toTypedArray())
+        // Legacy rows have no URI. Delete at most ONE matching row (newest
+        // first) instead of every same-named song in the folder.
+        val id = resolver.query(
+          collection,
+          arrayOf(MediaStore.MediaColumns._ID),
+          selection.toString(),
+          args.toTypedArray(),
+          "${MediaStore.MediaColumns.DATE_ADDED} DESC",
+        )?.use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
+        if (id != null) {
+          resolver.delete(android.content.ContentUris.withAppendedId(collection, id), null, null)
+        }
       } catch (_: Exception) {
         // Cleanup is best-effort.
       }

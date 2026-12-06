@@ -18,6 +18,20 @@ import { searchTitle, validateDownloadHit } from './download-source';
 const previewCache = new Map<string, string>();
 const PREVIEW_CACHE_LIMIT = 500;
 
+/**
+ * A provider outage is not the same thing as "this track has no preview".
+ * Callers must retry/fail distinctly instead of silently dropping content
+ * verification and accepting an unverified file.
+ */
+export class PreviewFetchError extends Error {
+  readonly code = 'PREVIEW_FETCH_FAILED';
+
+  constructor(message = 'Could not resolve the catalog preview') {
+    super(message);
+    this.name = 'PreviewFetchError';
+  }
+}
+
 function artistOf(track: CanonicalTrack): string {
   return track.artists[0]?.name ?? '';
 }
@@ -64,10 +78,17 @@ function usable(candidate: CanonicalTrack, requested: CanonicalTrack, expectedMs
  * found. Network/API failures are non-fatal: the download path then falls back
  * to its metadata/duration gates.
  */
-export async function resolvePreviewUrl(track: CanonicalTrack): Promise<string | null> {
-  if (track.previewUrl && isFreshPreviewUrl(track.previewUrl)) return track.previewUrl;
-  const cached = previewCache.get(track.id);
-  if (cached && isFreshPreviewUrl(cached)) return cached;
+export async function resolvePreviewUrl(
+  track: CanonicalTrack,
+  opts?: { force?: boolean }
+): Promise<string | null> {
+  if (!opts?.force) {
+    if (track.previewUrl && isFreshPreviewUrl(track.previewUrl)) return track.previewUrl;
+    const cached = previewCache.get(track.id);
+    if (cached && isFreshPreviewUrl(cached)) return cached;
+  } else {
+    previewCache.delete(track.id);
+  }
 
   const remember = (url: string | undefined): string | null => {
     if (!url) return null;
@@ -79,6 +100,13 @@ export async function resolvePreviewUrl(track: CanonicalTrack): Promise<string |
     return url;
   };
 
+  let providerFailures = 0;
+  let lastFailure: unknown = null;
+  const failed = (err: unknown): void => {
+    providerFailures += 1;
+    lastFailure = err;
+  };
+
   const providerIds = track.providerIds ?? {};
   // Exact provider ids: trust the id, but still refuse a clearly different
   // title/artist (stale catalog ids happen). Duration is skipped because the
@@ -88,8 +116,8 @@ export async function resolvePreviewUrl(track: CanonicalTrack): Promise<string |
     try {
       const candidate = await itunes.lookupTrack(itunesId);
       if (candidate && usable(candidate, track, null)) return remember(candidate.previewUrl);
-    } catch {
-      // fall through
+    } catch (err) {
+      failed(err);
     }
   }
   const deezerId = providerIds.deezer;
@@ -97,30 +125,45 @@ export async function resolvePreviewUrl(track: CanonicalTrack): Promise<string |
     try {
       const candidate = await deezer.lookupTrack(deezerId);
       if (candidate && usable(candidate, track, null)) return remember(candidate.previewUrl);
-    } catch {
-      // fall through
+    } catch (err) {
+      failed(err);
     }
   }
 
   // No usable provider id (or the lookup was incomplete): strict text search.
   const query = `${artistOf(track)} ${searchTitle(track.title)}`.trim();
-  if (!query) return null;
+  if (!query) {
+    if (providerFailures > 0) throw new PreviewFetchError();
+    return null;
+  }
   const expectedMs = track.durationMs > 0 ? track.durationMs : null;
   try {
     const candidates = await itunes.searchTracks(query, 10);
     const found = candidates.find((candidate) => usable(candidate, track, expectedMs));
     if (found) return remember(found.previewUrl);
-  } catch {
-    // fall through to Deezer
+  } catch (err) {
+    failed(err);
   }
   try {
     const candidates = await deezer.searchTracks(query, 10);
     const found = candidates.find((candidate) => usable(candidate, track, expectedMs));
     if (found) return remember(found.previewUrl);
-  } catch {
-    // no preview available
+  } catch (err) {
+    failed(err);
+  }
+  if (providerFailures > 0) {
+    throw new PreviewFetchError(
+      lastFailure instanceof Error && lastFailure.message
+        ? lastFailure.message
+        : 'Could not resolve the catalog preview'
+    );
   }
   return null;
+}
+
+/** Forgets a preview URL after a native fetch/decode failure so it can refresh. */
+export function invalidatePreviewUrl(trackId: string): void {
+  previewCache.delete(trackId);
 }
 
 /** Test isolation. */

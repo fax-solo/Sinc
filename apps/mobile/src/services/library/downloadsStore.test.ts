@@ -11,8 +11,11 @@ import {
   isBadDownloadDuration,
   isTransientDownloadError,
   isFingerprintError,
+  isAudioMismatchError,
+  isVerificationInfraError,
   resetDirectSourceMissCache,
   resetDownloadQueueForTests,
+  normalizePersistedDownloads,
 } from './downloadsStore';
 
 const {
@@ -38,6 +41,8 @@ const {
       })
     ),
     remove: vi.fn((..._args: unknown[]): Promise<void> => Promise.resolve()),
+    recover: vi.fn(),
+    ack: vi.fn((..._args: unknown[]): Promise<void> => Promise.resolve()),
   },
   ytMock: {
     available: vi.fn(() => true),
@@ -75,6 +80,8 @@ vi.mock('../native', () => ({
       available: () => true,
       download: downloaderMock.download,
       remove: downloaderMock.remove,
+      recover: downloaderMock.recover,
+      ack: downloaderMock.ack,
       addProgressListener: vi.fn(() => undefined),
       removeProgressListener: vi.fn(() => undefined),
     },
@@ -176,6 +183,10 @@ beforeEach(() => {
   }));
   downloaderMock.remove.mockReset();
   downloaderMock.remove.mockImplementation(async () => undefined);
+  downloaderMock.recover.mockReset();
+  downloaderMock.recover.mockResolvedValue(null);
+  downloaderMock.ack.mockReset();
+  downloaderMock.ack.mockImplementation(async () => undefined);
   ytMock.available.mockClear();
   ytMock.download.mockClear();
   trackAnalytics.mockClear();
@@ -618,17 +629,25 @@ describe('downloadsStore (local)', () => {
       provider: 'archive',
       mimeType: 'audio/mpeg',
     });
+    downloaderMock.download.mockResolvedValueOnce({
+      localUri: 'file:///sdcard/Sinc/song.mp3',
+      sizeBytes: 1234,
+      durationMs: 180_000,
+      publishedName: 'Track itunes 1.mp3',
+      publishedUri: 'content://media/external/audio/media/42',
+    });
     await useDownloadsStore.getState().downloadTrack(track('itunes:1'));
     const record = useDownloadsStore.getState().getDownload('itunes:1')!;
 
     await useDownloadsStore.getState().removeDownload(record.jobId);
     expect(useDownloadsStore.getState().getDownload('itunes:1')).toBeUndefined();
-    // Third arg: the published Music/Sinc copy's display name, so the
-    // MediaStore ghost entry gets cleaned up too.
+    // Exact MediaStore identity is passed through so cleanup cannot delete a
+    // different song that happens to share the title.
     expect(downloaderMock.remove).toHaveBeenCalledWith(
       record.jobId,
       'song.mp3',
-      expect.any(String)
+      'Track itunes 1.mp3',
+      'content://media/external/audio/media/42'
     );
   });
 
@@ -681,6 +700,35 @@ describe('downloadsStore (local)', () => {
     expect(downloaderMock.download).toHaveBeenCalledTimes(1);
     expect(ytMock.download).toHaveBeenCalledTimes(1);
     expect(useDownloadsStore.getState().getDownload('itunes:1')?.phase).toBe('completed');
+  });
+
+  it('records verification honestly instead of assuming a completed file was verified', async () => {
+    findArchive.mockResolvedValue({
+      url: 'https://archive.org/download/x/verify.mp3',
+      provider: 'archive',
+      mimeType: 'audio/mpeg',
+    });
+    downloaderMock.download.mockResolvedValueOnce({
+      localUri: 'file:///sdcard/Sinc/verify-a.mp3',
+      sizeBytes: 100,
+      durationMs: 180_000,
+      verificationStatus: 'verified',
+    });
+    await useDownloadsStore.getState().downloadTrack(track('itunes:verified'));
+    expect(useDownloadsStore.getState().getDownload('itunes:verified')?.verificationStatus).toBe(
+      'verified'
+    );
+
+    downloaderMock.download.mockResolvedValueOnce({
+      localUri: 'file:///sdcard/Sinc/verify-b.mp3',
+      sizeBytes: 100,
+      durationMs: 180_000,
+      // Older/partial native results omit the field: unverified, not verified.
+    });
+    await useDownloadsStore.getState().downloadTrack(track('itunes:unverified'));
+    expect(useDownloadsStore.getState().getDownload('itunes:unverified')?.verificationStatus).toBe(
+      'unverified'
+    );
   });
 
   it('passes the trusted catalog preview to the direct and engine tiers', async () => {
@@ -765,6 +813,26 @@ describe('downloadsStore (local)', () => {
     );
     expect(isFingerprintError(new Error('HTTP_500'))).toBe(false);
     expect(isFingerprintError(Object.assign(new Error(''), { code: 'HTTP_401' }))).toBe(false);
+  });
+
+  it('separates an audio mismatch from preview/decode infrastructure failures', () => {
+    expect(isAudioMismatchError(Object.assign(new Error(''), { code: 'AUDIO_MISMATCH' }))).toBe(
+      true
+    );
+    expect(
+      isAudioMismatchError(Object.assign(new Error(''), { code: 'PREVIEW_FETCH_FAILED' }))
+    ).toBe(false);
+    expect(
+      isVerificationInfraError(Object.assign(new Error(''), { code: 'PREVIEW_FETCH_FAILED' }))
+    ).toBe(true);
+    expect(
+      isVerificationInfraError(
+        Object.assign(new Error(''), { code: 'DOWNLOAD_AUDIO_DECODE_FAILED' })
+      )
+    ).toBe(true);
+    expect(isVerificationInfraError(Object.assign(new Error(''), { code: 'AUDIO_MISMATCH' }))).toBe(
+      false
+    );
   });
 
   it('falls back to yt-dlp when the direct source transfer fails with an HTTP error', async () => {
@@ -931,7 +999,10 @@ describe('downloadsStore (local)', () => {
     expect(downloaderMock.remove).toHaveBeenCalledWith(
       record!.jobId,
       safeFileName(t),
-      publicFileName(t)
+      // Nothing was published; do not guess a MediaStore name and risk
+      // deleting a different song with the same title.
+      undefined,
+      undefined
     );
     expect(useDownloadsStore.getState().getDownload(t.id)).toBeUndefined();
 
@@ -982,6 +1053,197 @@ describe('downloadsStore (local)', () => {
     expect(
       isTransientDownloadError(new Error('No downloadable source was found for this track'))
     ).toBe(false);
+  });
+
+  it('reads the HTTP status from a code-only bridge rejection', () => {
+    // RN bridge rejections carry the status in `code` and an empty message.
+    expect(isTransientDownloadError(Object.assign(new Error(''), { code: 'HTTP_503' }))).toBe(true);
+    expect(isTransientDownloadError(Object.assign(new Error(''), { code: 'HTTP_429' }))).toBe(true);
+    expect(isTransientDownloadError(Object.assign(new Error(''), { code: 'HTTP_401' }))).toBe(
+      false
+    );
+  });
+
+  it('does not complete a download when native publication fails', async () => {
+    findArchive.mockResolvedValueOnce({
+      url: 'https://archive.org/download/x/publish-fail.mp3',
+      provider: 'archive',
+      mimeType: 'audio/mpeg',
+    });
+    downloaderMock.download.mockRejectedValueOnce(
+      Object.assign(new Error('Could not publish to Music/Sinc'), { code: 'PUBLISH_FAILED' })
+    );
+
+    await useDownloadsStore.getState().downloadTrack(track('itunes:publish-fail'));
+
+    const record = useDownloadsStore.getState().getDownload('itunes:publish-fail');
+    expect(record?.phase).toBe('failed');
+    expect(record?.error).toMatch(/publish/i);
+    expect(useDownloadsStore.getState().isDownloaded('itunes:publish-fail')).toBe(false);
+    expect(ytMock.download).not.toHaveBeenCalled();
+  });
+
+  it('retries a 5xx direct transfer on the same source instead of falling back', async () => {
+    vi.useFakeTimers();
+    try {
+      findArchive.mockResolvedValueOnce({
+        url: 'https://archive.org/download/x/flaky.mp3',
+        provider: 'archive',
+        mimeType: 'audio/mpeg',
+      });
+      downloaderMock.download
+        .mockRejectedValueOnce(Object.assign(new Error(''), { code: 'HTTP_503' }))
+        .mockResolvedValueOnce({
+          localUri: 'file:///sdcard/Sinc/flaky.mp3',
+          sizeBytes: 1234,
+          durationMs: 180_000,
+        });
+
+      const pending = useDownloadsStore.getState().downloadTrack(track('itunes:flaky'));
+      await vi.advanceTimersByTimeAsync(0);
+      const waiting = useDownloadsStore.getState().getDownload('itunes:flaky');
+      expect(waiting?.attempts).toBe(1);
+      expect(waiting?.error).toMatch(/Retrying in 5s/);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      await pending;
+
+      expect(downloaderMock.download).toHaveBeenCalledTimes(2);
+      expect(findArchive).toHaveBeenCalledTimes(1);
+      expect(ytMock.download).not.toHaveBeenCalled();
+      expect(useDownloadsStore.getState().getDownload('itunes:flaky')?.phase).toBe('completed');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not cache a provider outage as a definitive direct-source miss', async () => {
+    vi.useFakeTimers();
+    try {
+      findArchive
+        .mockRejectedValueOnce(new Error('Provider request failed (503)'))
+        .mockResolvedValueOnce({
+          url: 'https://archive.org/download/x/recovered.mp3',
+          provider: 'archive',
+          mimeType: 'audio/mpeg',
+        });
+      findJamendo.mockResolvedValue(null);
+      findFma.mockResolvedValue(null);
+
+      const pending = useDownloadsStore.getState().downloadTrack(track('itunes:provider-outage'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(useDownloadsStore.getState().getDownload('itunes:provider-outage')?.attempts).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      await pending;
+
+      expect(findArchive).toHaveBeenCalledTimes(2);
+      expect(useDownloadsStore.getState().getDownload('itunes:provider-outage')?.phase).toBe(
+        'completed'
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports a preview fetch failure distinctly and never as AUDIO_MISMATCH', async () => {
+    vi.useFakeTimers();
+    try {
+      findArchive.mockResolvedValue({
+        url: 'https://archive.org/download/x/song.mp3',
+        provider: 'archive',
+        mimeType: 'audio/mpeg',
+      });
+      downloaderMock.download.mockRejectedValue(
+        Object.assign(new Error(''), { code: 'PREVIEW_FETCH_FAILED' })
+      );
+
+      const pending = useDownloadsStore.getState().downloadTrack(track('itunes:preview-fail'));
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await pending;
+
+      const record = useDownloadsStore.getState().getDownload('itunes:preview-fail');
+      expect(record?.phase).toBe('failed');
+      expect(record?.error).toMatch(/catalog preview/i);
+      expect(record?.error).not.toMatch(/does not match|mismatch/i);
+      expect(record?.verificationStatus).not.toBe('verified');
+      // A preview/CDN failure must not silently switch tiers.
+      expect(ytMock.download).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('repairs a completed row that has no file instead of treating it as downloaded', async () => {
+    const t = track('itunes:repair');
+    useDownloadsStore.setState({
+      downloads: [
+        {
+          jobId: jobIdForTrack(t),
+          track: t,
+          phase: 'completed',
+          progress: 100,
+          createdAt: Date.now(),
+          requestType: 'individual',
+          allowEngine: true,
+        },
+      ],
+      downloadedIds: new Set(),
+    });
+    findArchive.mockResolvedValueOnce({
+      url: 'https://archive.org/download/x/repair.mp3',
+      provider: 'archive',
+      mimeType: 'audio/mpeg',
+    });
+
+    await useDownloadsStore.getState().downloadTrack(t);
+
+    expect(downloaderMock.download).toHaveBeenCalledTimes(1);
+    const record = useDownloadsStore.getState().getDownload(t.id);
+    expect(record?.phase).toBe('completed');
+    expect(record?.localUri).toBeTruthy();
+    expect(useDownloadsStore.getState().isDownloaded(t.id)).toBe(true);
+  });
+
+  it('cannot convert a bulk record into an engine download', async () => {
+    const t = track('itunes:bulk-cannot-convert');
+    findArchive.mockResolvedValue(null);
+
+    await useDownloadsStore.getState().downloadTrack(t, {
+      priority: 'bulk',
+      allowEngine: true,
+    });
+
+    expect(ytMock.download).not.toHaveBeenCalled();
+    const record = useDownloadsStore.getState().getDownload(t.id);
+    expect(record?.requestType).toBe('bulk');
+    expect(record?.allowEngine).toBe(false);
+  });
+
+  it('retries a legacy row conservatively when its policy is missing', async () => {
+    const t = track('itunes:legacy-policy');
+    useDownloadsStore.setState({
+      downloads: [
+        {
+          jobId: jobIdForTrack(t),
+          track: t,
+          phase: 'source',
+          progress: 0,
+          createdAt: Date.now(),
+        },
+      ],
+    });
+    findArchive.mockResolvedValue(null);
+
+    await useDownloadsStore.getState().resumeInFlight();
+
+    expect(ytMock.download).not.toHaveBeenCalled();
+    const record = useDownloadsStore.getState().getDownload(t.id);
+    expect(record?.requestType).toBe('bulk');
+    expect(record?.allowEngine).toBe(false);
+    expect(record?.phase).toBe('failed');
   });
 
   it('auto-retries a transient transfer error and resumes from the part', async () => {
@@ -1157,6 +1419,88 @@ describe('downloadsStore (local)', () => {
     completeDownload(gates, row.jobId);
     await resumed;
     expect(useDownloadsStore.getState().getDownload(t.id)?.phase).toBe('completed');
+  });
+
+  it('reconciles a native publication instead of restarting an in-flight row', async () => {
+    const t = track('itunes:native-recovered');
+    const jobId = jobIdForTrack(t);
+    useDownloadsStore.setState({
+      downloads: [
+        {
+          jobId,
+          track: t,
+          phase: 'transfer',
+          progress: 90,
+          createdAt: Date.now(),
+          requestType: 'individual',
+          allowEngine: true,
+        },
+      ],
+    });
+    downloaderMock.recover.mockResolvedValueOnce({
+      localUri: 'file:///data/sinc_downloads/recovered.mp3',
+      sizeBytes: 4321,
+      publishedName: 'Track itunes native recovered.mp3',
+      publishedUri: 'content://media/external/audio/media/77',
+      verificationStatus: 'unverified',
+    });
+
+    await useDownloadsStore.getState().resumeInFlight();
+
+    expect(downloaderMock.download).not.toHaveBeenCalled();
+    expect(findArchive).not.toHaveBeenCalled();
+    const record = useDownloadsStore.getState().getDownload(t.id);
+    expect(record?.phase).toBe('completed');
+    expect(record?.localUri).toBe('file:///data/sinc_downloads/recovered.mp3');
+    expect(record?.publishedUri).toBe('content://media/external/audio/media/77');
+    expect(record?.verificationStatus).toBe('unverified');
+    expect(downloaderMock.ack).toHaveBeenCalledWith(jobId);
+  });
+
+  it('migrates persisted rows conservatively and drops malformed/duplicate ones', () => {
+    const legacyBulk = track('itunes:persist-bulk');
+    const legacyIndividual = track('itunes:persist-individual');
+    const rows = normalizePersistedDownloads([
+      null,
+      'not-a-record',
+      { jobId: 'bad-phase', track: legacyBulk, phase: 'nonsense', createdAt: 1 },
+      {
+        jobId: jobIdForTrack(legacyBulk),
+        track: legacyBulk,
+        phase: 'source',
+        progress: 0,
+        createdAt: 100,
+      },
+      {
+        jobId: jobIdForTrack(legacyBulk),
+        track: legacyBulk,
+        phase: 'completed',
+        progress: 100,
+        createdAt: 200,
+        localUri: 'file:///data/song.mp3',
+      },
+      {
+        jobId: jobIdForTrack(legacyIndividual),
+        track: legacyIndividual,
+        phase: 'failed',
+        progress: 0,
+        createdAt: 300,
+        allowEngine: true,
+      },
+    ]);
+
+    expect(rows).toHaveLength(2);
+    const bulk = rows.find((row) => row.track.id === legacyBulk.id)!;
+    // The usable completed duplicate wins, but a legacy row with no explicit
+    // engine opt-in is still conservatively bulk.
+    expect(bulk.phase).toBe('completed');
+    expect(bulk.localUri).toBe('file:///data/song.mp3');
+    expect(bulk.requestType).toBe('bulk');
+    expect(bulk.allowEngine).toBe(false);
+
+    const individual = rows.find((row) => row.track.id === legacyIndividual.id)!;
+    expect(individual.requestType).toBe('individual');
+    expect(individual.allowEngine).toBe(true);
   });
 
   it('resumes a persisted queued job on the next launch without stale parts', async () => {

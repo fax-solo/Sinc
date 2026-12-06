@@ -37,13 +37,17 @@ object SincAudioFingerprint {
 
   enum class Status {
     /** The finished file contains the preview recording. */
-    MATCH,
+    AUDIO_MATCHED,
     /** The finished file is a different recording. */
-    MISMATCH,
-    /** There is no usable reference (no preview, or a silent preview). */
-    NO_REFERENCE,
-    /** A preview URL was supplied but could not be downloaded/decoded. */
-    UNAVAILABLE,
+    AUDIO_MISMATCH,
+    /** There is no usable reference (no preview, or an unusable preview). */
+    PREVIEW_UNAVAILABLE,
+    /** A preview URL was supplied but the audio could not be downloaded. */
+    PREVIEW_FETCH_FAILED,
+    /** The preview bytes were fetched but could not be decoded as audio. */
+    PREVIEW_DECODE_FAILED,
+    /** The finished download bytes could not be decoded; not a mismatch. */
+    DOWNLOAD_AUDIO_DECODE_FAILED,
   }
 
   data class Verification(
@@ -77,33 +81,49 @@ object SincAudioFingerprint {
     previewDir = File(cacheRoot, "sinc_previews")
   }
 
+  private data class PreviewFetch(val file: File?, val error: String?)
+
   fun verify(file: File, previewUrl: String?): Verification {
     val url = previewUrl?.trim().orEmpty()
-    if (url.isEmpty()) return Verification(Status.NO_REFERENCE, "no preview URL")
-    val ffmpeg = ffmpegBinary ?: return Verification(Status.UNAVAILABLE, "verifier not configured")
-    val libs = libDir ?: return Verification(Status.UNAVAILABLE, "verifier not configured")
-    val cache = previewDir ?: return Verification(Status.UNAVAILABLE, "preview cache unavailable")
+    if (url.isEmpty()) return Verification(Status.PREVIEW_UNAVAILABLE, "no preview URL")
+    val ffmpeg =
+      ffmpegBinary ?: return Verification(Status.PREVIEW_UNAVAILABLE, "verifier not configured")
+    val libs =
+      libDir ?: return Verification(Status.PREVIEW_UNAVAILABLE, "verifier not configured")
+    val cache =
+      previewDir ?: return Verification(Status.PREVIEW_UNAVAILABLE, "preview cache unavailable")
 
     return try {
       gate.acquire()
       try {
-        val preview = downloadPreview(url, cache)
-          ?: return Verification(Status.UNAVAILABLE, "preview download failed")
-        // A stale/truncated cache entry is recoverable; a genuinely bad URL is
-        // reported as unavailable below on the second attempt.
+        val first = downloadPreview(url, cache)
+        val preview = first.file
+          ?: return Verification(
+            Status.PREVIEW_FETCH_FAILED,
+            first.error ?: "preview download failed",
+          )
+        // A stale/truncated cache entry is recoverable: discard it, fetch a
+        // fresh body, and only then distinguish fetch from decode failure.
         val reference = decodeSamples(ffmpeg, libs, preview, PREVIEW_MAX_SECONDS)
           ?: run {
             preview.delete()
             val fresh = downloadPreview(url, cache)
-              ?: return Verification(Status.UNAVAILABLE, "preview download failed")
-            decodeSamples(ffmpeg, libs, fresh, PREVIEW_MAX_SECONDS)
-              ?: return Verification(Status.UNAVAILABLE, "preview decode failed")
+            val freshFile = fresh.file
+              ?: return Verification(
+                Status.PREVIEW_FETCH_FAILED,
+                fresh.error ?: "preview download failed",
+              )
+            decodeSamples(ffmpeg, libs, freshFile, PREVIEW_MAX_SECONDS)
+              ?: return Verification(
+                Status.PREVIEW_DECODE_FAILED,
+                "preview could not be decoded as audio",
+              )
           }
 
         val referenceHashes = SincFingerprint.fingerprint(reference)
         if (referenceHashes.size < SincFingerprint.MIN_REFERENCE_HASHES) {
           return Verification(
-            Status.NO_REFERENCE,
+            Status.PREVIEW_UNAVAILABLE,
             "preview has too little audio detail",
             referenceHashes = referenceHashes.size,
           )
@@ -113,7 +133,7 @@ object SincAudioFingerprint {
         // can be ~20 MB of PCM and the hashes are all that is needed.
         val full = decodeSamples(ffmpeg, libs, file, FULL_MAX_SECONDS)
           ?: return Verification(
-            Status.MISMATCH,
+            Status.DOWNLOAD_AUDIO_DECODE_FAILED,
             "downloaded audio could not be decoded",
             referenceHashes = referenceHashes.size,
           )
@@ -121,7 +141,7 @@ object SincAudioFingerprint {
         val match = SincFingerprint.match(referenceHashes, fullHashes)
         val accepted = SincFingerprint.isMatch(match)
         val result = Verification(
-          status = if (accepted) Status.MATCH else Status.MISMATCH,
+          status = if (accepted) Status.AUDIO_MATCHED else Status.AUDIO_MISMATCH,
           reason = if (accepted) "matched catalog preview" else "audio does not match catalog preview",
           matches = match.matches,
           referenceHashes = match.referenceHashes,
@@ -138,30 +158,39 @@ object SincAudioFingerprint {
       }
     } catch (e: InterruptedException) {
       Thread.currentThread().interrupt()
-      Verification(Status.UNAVAILABLE, "verification interrupted")
+      Verification(Status.PREVIEW_FETCH_FAILED, "verification interrupted")
     } catch (e: Exception) {
       Log.w(LOG_TAG, "verification failed: ${e.message}")
-      Verification(Status.UNAVAILABLE, "verification failed")
+      Verification(Status.PREVIEW_FETCH_FAILED, "verification failed")
     }
   }
 
-  private fun downloadPreview(url: String, cache: File): File? {
-    val parsed = url.toHttpUrlOrNull() ?: return null
-    if (parsed.scheme != "https" && parsed.scheme != "http") return null
+  private fun downloadPreview(url: String, cache: File): PreviewFetch {
+    val parsed = url.toHttpUrlOrNull()
+      ?: return PreviewFetch(null, "invalid preview URL")
+    if (parsed.scheme != "https" && parsed.scheme != "http") {
+      return PreviewFetch(null, "invalid preview URL")
+    }
     cache.mkdirs()
     val name = MessageDigest.getInstance("SHA-256")
       .digest(url.toByteArray(Charsets.UTF_8))
       .joinToString("") { "%02x".format(it) }
     val target = File(cache, "$name.audio")
-    if (target.exists() && target.length() > 1_024L) return target
+    if (target.exists() && target.length() > 1_024L) {
+      // Old app versions cached any HTTP body, including HTML error pages.
+      // Never trust a cache entry without checking its container magic.
+      if (looksLikeAudio(target)) return PreviewFetch(target, null)
+      target.delete()
+    }
 
+    var lastError = "preview download failed"
     repeat(2) { attempt ->
       if (attempt > 0) {
         try {
           Thread.sleep(500)
         } catch (e: InterruptedException) {
           Thread.currentThread().interrupt()
-          return null
+          return PreviewFetch(null, "preview download interrupted")
         }
       }
       try {
@@ -170,10 +199,20 @@ object SincAudioFingerprint {
           .header("User-Agent", USER_AGENT)
           .build()
         client.newCall(request).execute().use { response ->
-          if (!response.isSuccessful) return@use
-          val body = response.body ?: return@use
+          if (!response.isSuccessful) {
+            lastError = "preview request failed (${response.code})"
+            return@use
+          }
+          val body = response.body
+          if (body == null) {
+            lastError = "preview response had no body"
+            return@use
+          }
           val length = body.contentLength()
-          if (length > PREVIEW_MAX_BYTES) return@use
+          if (length > PREVIEW_MAX_BYTES) {
+            lastError = "preview is too large"
+            return@use
+          }
           val temp = File(cache, "$name.tmp")
           var total = 0L
           var tooLarge = false
@@ -192,8 +231,19 @@ object SincAudioFingerprint {
               }
             }
           }
-          if (tooLarge || total < 1_024L) {
+          if (tooLarge) {
             temp.delete()
+            lastError = "preview is too large"
+            return@use
+          }
+          if (total < 1_024L) {
+            temp.delete()
+            lastError = "preview response was too small"
+            return@use
+          }
+          if (!looksLikeAudio(temp)) {
+            temp.delete()
+            lastError = "preview response was not audio"
             return@use
           }
           target.delete()
@@ -202,13 +252,62 @@ object SincAudioFingerprint {
             temp.delete()
           }
           prunePreviews(cache)
-          return target
+          return PreviewFetch(target, null)
         }
       } catch (e: Exception) {
+        lastError = e.message ?: "preview download failed"
         Log.w(LOG_TAG, "preview fetch attempt ${attempt + 1} failed: ${e.message}")
       }
     }
-    return null
+    return PreviewFetch(null, lastError)
+  }
+
+  /**
+   * Validates container magic before accepting preview bytes. Providers
+   * occasionally answer with an HTML/JSON error page and HTTP 200; feeding
+   * that to ffmpeg used to be reported as a content mismatch.
+   */
+  internal fun looksLikeAudio(file: File): Boolean {
+    if (file.length() < 12L) return false
+    val header = ByteArray(12)
+    val read = try {
+      file.inputStream().use { it.read(header) }
+    } catch (e: Exception) {
+      return false
+    }
+    if (read < 4) return false
+    fun byteAt(index: Int): Int = header[index].toInt() and 0xFF
+    // ID3-tagged MP3.
+    if (byteAt(0) == 0x49 && byteAt(1) == 0x44 && byteAt(2) == 0x33) return true
+    // MPEG audio/ADTS frame sync.
+    if (byteAt(0) == 0xFF && (byteAt(1) and 0xE0) == 0xE0) return true
+    // FLAC.
+    if (byteAt(0) == 0x66 && byteAt(1) == 0x4C && byteAt(2) == 0x61 && byteAt(3) == 0x43) {
+      return true
+    }
+    // Ogg / Opus.
+    if (byteAt(0) == 0x4F && byteAt(1) == 0x67 && byteAt(2) == 0x67 && byteAt(3) == 0x53) {
+      return true
+    }
+    // RIFF/WAVE.
+    if (
+      read >= 12 &&
+      byteAt(0) == 0x52 && byteAt(1) == 0x49 && byteAt(2) == 0x46 && byteAt(3) == 0x46 &&
+      byteAt(8) == 0x57 && byteAt(9) == 0x41 && byteAt(10) == 0x56 && byteAt(11) == 0x45
+    ) {
+      return true
+    }
+    // ISO BMFF (m4a/mp4): 4-byte box size followed by "ftyp".
+    if (read >= 8 && byteAt(4) == 0x66 && byteAt(5) == 0x74 && byteAt(6) == 0x79 && byteAt(7) == 0x70) {
+      return true
+    }
+    // Matroska/WebM EBML.
+    if (
+      byteAt(0) == 0x1A && byteAt(1) == 0x45 && byteAt(2) == 0xDF && byteAt(3) == 0xA3
+    ) {
+      return true
+    }
+    return false
   }
 
   /** Bound disk use from repeated preview caching. */

@@ -44,6 +44,17 @@ export type DownloadPhase =
 /** User taps jump bulk imports; restart resumes queue behind both. */
 export type DownloadPriority = 'user' | 'resume' | 'bulk';
 
+/**
+ * The user-visible request that created this job. This is distinct from queue
+ * priority: a bulk request may be resumed at user priority, but it still must
+ * never use the on-device engine. Persisted explicitly so retries and restarts
+ * cannot turn a bulk import into an engine download (or vice versa).
+ */
+export type DownloadRequestType = 'individual' | 'bulk';
+
+/** Content verification outcome recorded on a completed download. */
+export type DownloadVerificationStatus = 'verified' | 'unverified';
+
 /** True while a record still owns a queue slot or a native transfer. */
 export function isDownloadInProgress(phase: DownloadPhase): boolean {
   return (
@@ -91,8 +102,41 @@ export interface DownloadRecord {
   retryAt?: number;
   /** Whether this task may fall back to the on-device yt-dlp engine. */
   allowEngine?: boolean;
+  /**
+   * Original request policy. Missing on legacy rows; those are treated
+   * conservatively as bulk unless their stored allowEngine explicitly says
+   * otherwise.
+   */
+  requestType?: DownloadRequestType;
+  /** Explicit content-verification state; absent means unverified. */
+  verificationStatus?: DownloadVerificationStatus;
+  /** Why verification was skipped (e.g. no usable catalog preview). */
+  verificationReason?: string;
   /** Actual Music/Sinc display name; may differ from publicFileName (m4a/webm). */
   publishedName?: string;
+  /** Actual MediaStore URI; preferred over name-based cleanup. */
+  publishedUri?: string;
+}
+
+/**
+ * Resolves whether a record may use the engine. A bulk request is always
+ * blocked, even if a caller accidentally passes allowEngine=true. Legacy rows
+ * without requestType are opt-in only: an explicit stored `true` is the only
+ * evidence they were individual.
+ */
+export function recordAllowsEngine(
+  record: Pick<DownloadRecord, 'requestType' | 'allowEngine'>
+): boolean {
+  if (record.requestType === 'bulk') return false;
+  if (record.requestType === 'individual') return record.allowEngine !== false;
+  return record.allowEngine === true;
+}
+
+export function recordRequestType(
+  record: Pick<DownloadRecord, 'requestType' | 'allowEngine'>
+): DownloadRequestType {
+  if (record.requestType) return record.requestType;
+  return record.allowEngine === true ? 'individual' : 'bulk';
 }
 
 interface DownloadsState {
@@ -103,13 +147,21 @@ interface DownloadsState {
   getDownload: (trackId: string) => DownloadRecord | undefined;
   downloadTrack: (
     track: CanonicalTrack,
-    opts?: { resumePart?: boolean; priority?: DownloadPriority; allowEngine?: boolean }
+    opts?: {
+      resumePart?: boolean;
+      priority?: DownloadPriority;
+      allowEngine?: boolean;
+      requestType?: DownloadRequestType;
+    }
   ) => Promise<void>;
   pauseDownload: (jobId: string) => Promise<void>;
   resumeDownload: (jobId: string) => Promise<void>;
   cancelDownload: (jobId: string) => Promise<void>;
   /** Re-runs a failed job (transient failures already auto-retry). */
-  retryDownload: (jobId: string, opts?: { allowEngine?: boolean }) => Promise<void>;
+  retryDownload: (
+    jobId: string,
+    opts?: { allowEngine?: boolean; requestType?: DownloadRequestType }
+  ) => Promise<void>;
   setPhaseTransfer: (jobId: string) => void;
   removeDownload: (jobId: string) => Promise<void>;
   resumeInFlight: () => Promise<void>;
@@ -288,7 +340,8 @@ function scheduleRetryResume(record: DownloadRecord): void {
     void useDownloadsStore.getState().downloadTrack(current.track, {
       resumePart: false,
       priority: 'resume',
-      allowEngine: current.allowEngine ?? false,
+      allowEngine: recordAllowsEngine(current),
+      requestType: recordRequestType(current),
     });
   }, delayMs);
   (timer as unknown as { unref?: () => void }).unref?.();
@@ -300,27 +353,35 @@ function scheduleRetryResume(record: DownloadRecord): void {
  * therefore has no `localUri`. Cancelling only the native process left `.part`
  * files (and, for the engine, eventually a tagged file) on disk forever.
  */
+/** Clears the native recovery journal once JS owns the final state. */
+function ackNativeJob(jobId: string): void {
+  void nativeBridge.downloader.ack?.(jobId)?.catch(() => undefined);
+}
+
 async function removeNativeArtifacts(record: DownloadRecord): Promise<void> {
   const fileName = record.localUri?.split('/').pop() ?? safeFileName(record.track);
-  const published = record.publishedName ?? publicFileName(record.track);
+  // Never invent a public name: a cancelled job that never published would
+  // otherwise delete an unrelated song that happens to share the title.
+  const published = record.publishedName;
   const engineSource =
     record.localUri?.includes('/sinc_yt/') ||
     record.provider === 'youtube' ||
     record.provider === 'soundcloud';
   try {
     if (engineSource) {
-      await nativeBridge.yt.remove?.(fileName, published);
+      await nativeBridge.yt.remove?.(fileName, published, record.publishedUri);
     } else if (record.localUri) {
-      await nativeBridge.downloader.remove(record.jobId, fileName, published);
+      await nativeBridge.downloader.remove(record.jobId, fileName, published, record.publishedUri);
     } else {
       // The job was cancelled before it recorded a provider. Try both
       // module-owned directories; each cleanup is confined to its own dir.
-      await nativeBridge.yt.remove?.(fileName, published);
-      await nativeBridge.downloader.remove(record.jobId, fileName, published);
+      await nativeBridge.yt.remove?.(fileName, published, record.publishedUri);
+      await nativeBridge.downloader.remove(record.jobId, fileName, published, record.publishedUri);
     }
   } catch {
     // Local cleanup is best-effort; the store record is what matters.
   }
+  ackNativeJob(record.jobId);
 }
 
 /**
@@ -393,7 +454,97 @@ function idsOf(items: Array<{ id?: string; track?: { id: string } }>): Set<strin
 }
 
 function deriveDownloadedIds(downloads: DownloadRecord[]): Set<string> {
-  return idsOf(downloads.filter((d) => d.phase === 'completed'));
+  // A completed row with no file is not a usable download. It must remain
+  // visible as needing repair instead of being hidden behind the "downloaded"
+  // shortcut in every collection screen.
+  return idsOf(downloads.filter((d) => d.phase === 'completed' && Boolean(d.localUri)));
+}
+
+const DOWNLOAD_PHASES = new Set<DownloadPhase>([
+  'queued',
+  'source',
+  'transfer',
+  'processing',
+  'tagging',
+  'validating',
+  'completed',
+  'failed',
+]);
+
+function isRecordObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+/**
+ * Persisted state is user data crossing an app upgrade boundary. Validate it
+ * before handing it to the scheduler: one malformed row used to be able to
+ * crash hydration or revive an impossible phase.
+ */
+function normalizeDownloadRecord(value: unknown): DownloadRecord | null {
+  if (!isRecordObject(value)) return null;
+  const jobId = value.jobId;
+  const track = value.track;
+  const phase = value.phase;
+  if (typeof jobId !== 'string' || !jobId) return null;
+  if (typeof phase !== 'string' || !DOWNLOAD_PHASES.has(phase as DownloadPhase)) return null;
+  if (!isRecordObject(track) || typeof track.id !== 'string' || !track.id) return null;
+  if (typeof track.title !== 'string') return null;
+  if (!Array.isArray(track.artists)) return null;
+  if (typeof value.createdAt !== 'number' || !Number.isFinite(value.createdAt)) return null;
+
+  const legacyAllowEngine = value.allowEngine === true;
+  const rawRequestType = value.requestType;
+  const requestType: DownloadRequestType =
+    rawRequestType === 'individual' || rawRequestType === 'bulk'
+      ? rawRequestType
+      : legacyAllowEngine
+        ? 'individual'
+        : 'bulk';
+  const allowEngine = requestType === 'bulk' ? false : value.allowEngine !== false;
+  const verificationStatus =
+    value.verificationStatus === 'verified' || value.verificationStatus === 'unverified'
+      ? value.verificationStatus
+      : undefined;
+  const verificationReason =
+    typeof value.verificationReason === 'string' ? value.verificationReason : undefined;
+
+  return {
+    ...(value as unknown as DownloadRecord),
+    jobId,
+    track: track as unknown as CanonicalTrack,
+    phase: phase as DownloadPhase,
+    requestType,
+    allowEngine,
+    verificationStatus,
+    verificationReason,
+  };
+}
+
+/** Exported for upgrade/migration tests; the persist middleware uses it too. */
+export function normalizePersistedDownloads(value: unknown): DownloadRecord[] {
+  if (!Array.isArray(value)) return [];
+  const normalized = value
+    .map(normalizeDownloadRecord)
+    .filter((record): record is DownloadRecord => record != null);
+
+  // Keep one row per track. Prefer a completed row with a real file (terminal
+  // user data), otherwise the newest attempt.
+  const byTrack = new Map<string, DownloadRecord>();
+  for (const record of normalized) {
+    const existing = byTrack.get(record.track.id);
+    if (!existing) {
+      byTrack.set(record.track.id, record);
+      continue;
+    }
+    const existingUsable = existing.phase === 'completed' && Boolean(existing.localUri);
+    const candidateUsable = record.phase === 'completed' && Boolean(record.localUri);
+    if (candidateUsable && !existingUsable) {
+      byTrack.set(record.track.id, record);
+    } else if (!existingUsable && record.createdAt > existing.createdAt) {
+      byTrack.set(record.track.id, record);
+    }
+  }
+  return [...byTrack.values()];
 }
 
 export function jobIdForTrack(track: CanonicalTrack): string {
@@ -404,12 +555,39 @@ export function jobIdForTrack(track: CanonicalTrack): string {
 async function findDirectSourceUncached(
   track: CanonicalTrack
 ): Promise<LocalDownloadSource | null> {
-  const archive = await findArchiveSource(track);
+  const failures: unknown[] = [];
+  const attempt = async (
+    lookup: () => Promise<LocalDownloadSource | null>
+  ): Promise<LocalDownloadSource | null> => {
+    try {
+      return await lookup();
+    } catch (err) {
+      failures.push(err);
+      return null;
+    }
+  };
+
+  const archive = await attempt(() => findArchiveSource(track));
   if (archive) return archive;
-  const jamendo = await findJamendoSource(track, config.jamendoClientId);
+  const jamendo = await attempt(() => findJamendoSource(track, config.jamendoClientId));
   if (jamendo) return jamendo;
-  const fma = await findFmaSource(track, config.fmaApiKey);
+  const fma = await attempt(() => findFmaSource(track, config.fmaApiKey));
   if (fma) return fma;
+
+  // A provider outage is not a proven miss. Throwing keeps the 20-minute miss
+  // cache clean and lets the outer retry loop try again instead of claiming
+  // there is no licensed source.
+  if (failures.length > 0) {
+    const detail = failures
+      .map((err) => (err instanceof Error ? err.message : String(err ?? '')))
+      .filter(Boolean)
+      .join('; ');
+    const error = new Error(
+      detail ? `Provider lookup failed: ${detail}` : 'Provider lookup failed'
+    );
+    Object.assign(error, { code: 'PROVIDER_UNAVAILABLE', cause: failures[failures.length - 1] });
+    throw error;
+  }
   return null;
 }
 
@@ -547,7 +725,7 @@ export const MAX_UNKNOWN_TRACK_MS = 20 * 60 * 1000;
 export const MIN_DURATION_TOLERANCE_MS = 8_000;
 export const MAX_DURATION_TOLERANCE_MS = 15_000;
 export const DURATION_TOLERANCE_RATIO = 0.04;
-export const TRUNCATED_DURATION_RATIO = 0.50;
+export const TRUNCATED_DURATION_RATIO = 0.5;
 
 export interface ValidationDiagnostic {
   status: 'validation_passed' | 'validation_failed';
@@ -645,13 +823,15 @@ export function validateDownloadDuration(
     };
   }
 
-  if (
-    durationMs < MIN_FULL_TRACK_MS &&
-    (!expectedDurationMs || expectedDurationMs >= MIN_FULL_TRACK_MS)
-  ) {
+  // The floor is unconditional: a 20-second track is a preview/clip even when
+  // a lying provider also claims its length is 20 seconds. This is the same
+  // rule the native layer enforces; do not let one implementation drift.
+  if (durationMs < MIN_FULL_TRACK_MS) {
     const diff = expectedSec != null ? Math.max(0, expectedSec - actualSec) : undefined;
     const diffPct =
-      expectedSec != null ? Math.max(0, ((expectedSec - actualSec) / expectedSec) * 100) : undefined;
+      expectedSec != null
+        ? Math.max(0, ((expectedSec - actualSec) / expectedSec) * 100)
+        : undefined;
     return {
       status: 'validation_failed',
       reason: 'truncated_file',
@@ -764,36 +944,95 @@ export function isUnreachableNetworkError(err: unknown): boolean {
   );
 }
 
+/** The bridge carries structured failures in `code`, often with an empty message. */
+function errorCode(err: unknown): string {
+  return ((err as { code?: string } | null)?.code ?? '').trim();
+}
+
+/** Extracts an HTTP status from either the native code or a legacy message. */
+export function httpStatusFromError(err: unknown): number | null {
+  const message = err instanceof Error ? err.message : String(err ?? '');
+  const candidates = [errorCode(err), message.trim()];
+  for (const candidate of candidates) {
+    const match = /^HTTP_(\d{3})$/i.exec(candidate);
+    if (match) return Number(match[1]);
+    const embedded = /\bHTTP[_ ](\d{3})\b/i.exec(candidate);
+    if (embedded) return Number(embedded[1]);
+  }
+  return null;
+}
+
+/** 408/425/429/5xx are transport hiccups, not a bad file or a dead source. */
+export function isTransientHttpStatus(status: number): boolean {
+  return status === 408 || status === 425 || status === 429 || status >= 500;
+}
+
 export function isTransientDownloadError(err: unknown): boolean {
   const raw = err instanceof Error ? err.message : String(err ?? '');
   const message = raw.trim();
-  const httpCode = /^HTTP_(\d{3})$/i.exec(message);
-  if (httpCode) return httpCode[1].startsWith('5');
-  return /timed out|timeout|temporary|temporarily|network|connection|connect\b|socket|econn|eai_again|reset by peer|unexpected end|connection closed|broken pipe/i.test(
+  const code = errorCode(err);
+  if (code === 'PROVIDER_UNAVAILABLE') return true;
+  const status = httpStatusFromError(err);
+  if (status != null) return isTransientHttpStatus(status);
+  const providerStatus = (err as { status?: unknown } | null)?.status;
+  if (typeof providerStatus === 'number' && providerStatus > 0) {
+    return isTransientHttpStatus(providerStatus);
+  }
+  return /timed out|timeout|temporary|temporarily|network|connection|connect\b|socket|econn|eai_again|reset by peer|unexpected end|connection closed|broken pipe|provider request failed|provider unavailable/i.test(
     message
   );
 }
 
-/**
- * Content verification failures are not network failures: the file was
- * fetched, but it was the wrong recording (or the preview reference could not
- * be fetched). Retry once with a freshly resolved source instead of parking or
- * surfacing the first candidate's mismatch.
- */
-export function isFingerprintError(err: unknown): boolean {
-  const code = (err as { code?: string } | null)?.code ?? '';
+const AUDIO_MISMATCH_CODES = new Set(['AUDIO_MISMATCH', 'DOWNLOAD_FINGERPRINT_MISMATCH']);
+
+const VERIFICATION_INFRA_CODES = new Set([
+  'PREVIEW_FETCH_FAILED',
+  'PREVIEW_DECODE_FAILED',
+  'DOWNLOAD_AUDIO_DECODE_FAILED',
+  // Older native builds used one code for all preview-layer failures.
+  'DOWNLOAD_FINGERPRINT_UNAVAILABLE',
+]);
+
+function errorMatches(err: unknown, codes: ReadonlySet<string>): boolean {
+  const code = errorCode(err);
+  if (codes.has(code)) return true;
   const message = err instanceof Error ? err.message : String(err ?? '');
-  return /^DOWNLOAD_FINGERPRINT_/.test(code) || /DOWNLOAD_FINGERPRINT_/.test(message);
+  return [...codes].some((candidate) => message.includes(candidate));
 }
 
-/** A code-only bridge rejection still needs a useful message for the user. */
-function fingerprintFailureMessage(err: unknown): string {
+/** The audio itself is the wrong recording (as opposed to a decoder failure). */
+export function isAudioMismatchError(err: unknown): boolean {
+  return errorMatches(err, AUDIO_MISMATCH_CODES);
+}
+
+/** Preview fetch/decode or full-file decode failed; this is not a mismatch. */
+export function isVerificationInfraError(err: unknown): boolean {
+  return errorMatches(err, VERIFICATION_INFRA_CODES);
+}
+
+/** Any content-verification failure, regardless of the sub-reason. */
+export function isFingerprintError(err: unknown): boolean {
+  return isAudioMismatchError(err) || isVerificationInfraError(err);
+}
+
+/** A code-only bridge rejection still needs a distinct, useful message. */
+function verificationFailureMessage(err: unknown): string {
+  const code = errorCode(err);
+  if (code === 'DOWNLOAD_AUDIO_DECODE_FAILED') {
+    return 'The downloaded audio could not be decoded on this device. No content match was claimed.';
+  }
+  if (code === 'PREVIEW_FETCH_FAILED' || code === 'DOWNLOAD_FINGERPRINT_UNAVAILABLE') {
+    return 'Could not fetch the catalog preview needed to verify this download. Please retry.';
+  }
+  if (code === 'PREVIEW_DECODE_FAILED') {
+    return 'The catalog preview could not be decoded. The downloaded file was not marked as a mismatch.';
+  }
+  if (code === 'PREVIEW_UNAVAILABLE') {
+    return 'No usable catalog preview was available; this download is unverified.';
+  }
   const message = err instanceof Error ? err.message.trim() : '';
   if (message) return message;
-  const code = (err as { code?: string } | null)?.code ?? '';
-  return /UNAVAILABLE/.test(code)
-    ? 'Could not verify the downloaded audio against the catalog preview. Please try again.'
-    : 'The downloaded audio did not match the selected song. Please try again.';
+  return 'The downloaded audio did not match the selected song. Please try again.';
 }
 
 /** A pause/cancel can beat the native action event to JS; never mark it failed. */
@@ -956,7 +1195,10 @@ export const useDownloadsStore = create<DownloadsState>()(
           const existing = get().getDownload(track.id);
           // An explicit tap/resume replaces the persisted backoff timer.
           clearRetryTimer(jobId);
-          if (existing?.phase === 'completed') return;
+          // A completed row is terminal only while its file still exists. A
+          // completed row with no localUri is a repair case, not a reason to
+          // tell the user the song is already downloaded.
+          if (existing?.phase === 'completed' && existing.localUri) return;
           if (hasScheduledDownload(jobId)) return;
           // Retries and resumes continue from any surviving `.part` rather
           // than trashing bytes the first attempt already transferred.
@@ -965,6 +1207,7 @@ export const useDownloadsStore = create<DownloadsState>()(
           // same direct source on the next attempt; go straight to the engine,
           // which re-searches with a fresh candidate.
           let skipDirectAfterFingerprint = false;
+          let directSourceRejected = false;
 
           // Keep the automatic-retry budget across a pause/restart, but a
           // manual retry of a hard-failed row starts a fresh budget. A
@@ -973,10 +1216,13 @@ export const useDownloadsStore = create<DownloadsState>()(
           const carriedAttempts =
             existing && existing.phase !== 'failed' ? (existing.attempts ?? 0) : 0;
 
-          // Bulk imports only use licensed/direct sources. The engine fallback
-          // is reserved for an explicit individual download or retry.
+          // Bulk imports only use licensed/direct sources. A bulk request can
+          // never be converted into an engine fallback by a retry, a queue
+          // default, or a caller passing allowEngine by mistake.
           const priority = opts?.priority ?? 'user';
-          const allowEngine = opts?.allowEngine ?? priority !== 'bulk';
+          const requestType: DownloadRequestType =
+            opts?.requestType ?? (priority === 'bulk' ? 'bulk' : 'individual');
+          const allowEngine = requestType === 'bulk' ? false : (opts?.allowEngine ?? true);
 
           const downloads = [
             {
@@ -988,6 +1234,7 @@ export const useDownloadsStore = create<DownloadsState>()(
               attempts: carriedAttempts,
               retryAt: undefined,
               allowEngine,
+              requestType,
             },
             ...get().downloads.filter((d) => d.jobId !== jobId),
           ];
@@ -1004,17 +1251,34 @@ export const useDownloadsStore = create<DownloadsState>()(
           launchToken.set(jobId, token);
           const stopped = () => launchToken.get(jobId) !== token || get().pausedIds.has(jobId);
 
-          // Resolved below, once per job, before the first attempt. Catalogue
-          // rows already carry it; legacy rows are looked up by provider id or
-          // strict text search. A missing preview is not fatal here, but the
-          // downloader then has no content-level reference and falls back to its
-          // metadata/length gates.
+          // Resolved lazily inside the attempt loop so a provider outage can be
+          // retried instead of silently becoming "no preview" (and therefore
+          // an unverified completed file). Catalogue rows already carry one;
+          // legacy rows use provider ids or strict text search. A definitive
+          // "no preview exists" is still non-fatal, but it is recorded as
+          // unverified rather than claimed as verified.
           let previewUrl: string | null = null;
+          let previewResolved = false;
+          let forcePreviewRefresh = false;
+
+          const ensurePreview = async (): Promise<void> => {
+            if (previewResolved) return;
+            try {
+              previewUrl = await resolvePreviewUrl(track, { force: forcePreviewRefresh });
+              previewResolved = true;
+              forcePreviewRefresh = false;
+            } catch (previewErr) {
+              previewUrl = null;
+              throw previewErr;
+            }
+          };
 
           /** Runs one full attempt: direct tier first, then yt-dlp. */
           const attempt = async (): Promise<void> => {
             // A pause/cancel during a slow provider search must not start a
             // fresh native transfer afterwards.
+            if (stopped()) throw new Error('Download stopped');
+            await ensurePreview();
             if (stopped()) throw new Error('Download stopped');
             // Fast path: a direct, downloadable file URL. On a resume/retry,
             // reuse the exact URL that produced the surviving `.part`; only a
@@ -1061,27 +1325,36 @@ export const useDownloadsStore = create<DownloadsState>()(
                 if (get().pausedIds.has(jobId)) return;
                 // The RN bridge rejects with the status in `code` and an EMPTY
                 // message, so the message alone is not enough to classify.
-                const code = (directErr as { code?: string } | null)?.code ?? '';
+                const code = errorCode(directErr);
                 const message = (
                   directErr instanceof Error ? directErr.message : String(directErr ?? '')
                 ).trim();
-                const fingerprintRejected = isFingerprintError(directErr);
-                const rejectedSource =
-                  /^HTTP_/.test(code) ||
-                  /^HTTP_/.test(message) ||
-                  code === 'DOWNLOAD_UNVERIFIED' ||
-                  /^DOWNLOAD_UNVERIFIED/.test(message) ||
-                  fingerprintRejected;
+                const status = httpStatusFromError(directErr);
+                // A 5xx/429 is a temporary host failure. Keep the chosen
+                // source and let the outer retry loop resume it. Treating it
+                // as a rejected source is how one CDN hiccup became a false
+                // bulk failure.
+                if (status != null && isTransientHttpStatus(status)) throw directErr;
+                // Preview/decode infrastructure failures are not evidence
+                // that this URL contains the wrong song. Retry distinctly
+                // instead of silently switching tiers or claiming mismatch.
+                if (isVerificationInfraError(directErr)) throw directErr;
+
+                const audioMismatch = isAudioMismatchError(directErr);
+                const unverified =
+                  code === 'DOWNLOAD_UNVERIFIED' || /^DOWNLOAD_UNVERIFIED/.test(message);
+                const definitiveHttp =
+                  status != null && !isTransientHttpStatus(status) && status >= 400;
+                const rejectedSource = definitiveHttp || unverified || audioMismatch;
                 if (!rejectedSource) throw directErr; // network errors: retry/park loop keeps the resume
-                // A `HTTP_<code>` means the file host rejected THIS url
-                // (401/403 auth, 404 taken-down, 5xx). `DOWNLOAD_UNVERIFIED`
-                // means the native layer probed the finished file and its
-                // length did not match the chosen track (it deletes the file
-                // before publishing). `DOWNLOAD_FINGERPRINT_*` means it fetched
-                // audio but the bytes did not match the catalog preview, or the
-                // preview could not be checked. In every case the track may
-                // still be engine-fetchable, so degrade to the yt-dlp tier.
-                if (fingerprintRejected) skipDirectAfterFingerprint = true;
+                // A definitive `HTTP_<code>` means the file host rejected THIS
+                // url (401/403 auth, 404 taken-down, etc.). `DOWNLOAD_UNVERIFIED`
+                // means native probed the finished file and its length did not
+                // match. `AUDIO_MISMATCH` means the bytes were a different
+                // recording. In these cases another licensed candidate or the
+                // engine tier may still succeed.
+                directSourceRejected = true;
+                if (audioMismatch) skipDirectAfterFingerprint = true;
                 directJobSources.delete(jobId);
                 console.warn('Sinc direct source rejected, falling back:', jobId, code || message);
               }
@@ -1102,6 +1375,9 @@ export const useDownloadsStore = create<DownloadsState>()(
                     JSON.stringify(durationValidation)
                   );
                   await nativeBridge.downloader.remove(jobId, privateName, publicName);
+                  // This publication was explicitly rejected by the JS
+                  // backstop; it must not be recovered as a completion later.
+                  ackNativeJob(jobId);
                   directJobSources.delete(jobId);
                   // fall through to the yt-dlp tier below
                 } else {
@@ -1117,8 +1393,12 @@ export const useDownloadsStore = create<DownloadsState>()(
                     completedAt: Date.now(),
                     attempts: 0,
                     retryAt: undefined,
+                    verificationStatus: result.verificationStatus ?? 'unverified',
+                    verificationReason: result.verificationReason,
                     publishedName: result.publishedName ?? publicName,
+                    publishedUri: result.publishedUri,
                   });
+                  ackNativeJob(jobId);
                   return;
                 }
               }
@@ -1131,7 +1411,9 @@ export const useDownloadsStore = create<DownloadsState>()(
             if (stopped()) throw new Error('Download stopped');
             if (!allowEngine) {
               throw new Error(
-                'No licensed source found. Bulk downloads do not use the on-device engine; open this song to download it individually.'
+                directSourceRejected
+                  ? 'Licensed sources were found, but none produced a valid copy. Bulk downloads do not use the on-device engine; open this song to download it individually.'
+                  : 'No authorized direct source is available. Bulk downloads do not use the on-device engine; open this song to download it individually.'
               );
             }
             if (!nativeBridge.yt.available()) {
@@ -1179,8 +1461,12 @@ export const useDownloadsStore = create<DownloadsState>()(
               attempts: 0,
               retryAt: undefined,
               error: undefined,
+              verificationStatus: result.verificationStatus ?? 'unverified',
+              verificationReason: result.verificationReason,
               publishedName: result.publishedName ?? publicFileName(track),
+              publishedUri: result.publishedUri,
             });
+            ackNativeJob(jobId);
           };
 
           const run = async (): Promise<void> => {
@@ -1190,9 +1476,6 @@ export const useDownloadsStore = create<DownloadsState>()(
             if (cleanup) await cleanup;
             if (stopped()) return;
             upsert(jobId, { phase: 'source', progress: 0, error: undefined });
-            previewUrl = await resolvePreviewUrl(track).catch(() => null);
-            if (launchToken.get(jobId) !== token) return;
-            if (get().pausedIds.has(jobId)) return;
             for (let attemptIndex = carriedAttempts; ; attemptIndex += 1) {
               try {
                 await attempt();
@@ -1211,19 +1494,53 @@ export const useDownloadsStore = create<DownloadsState>()(
                 // action event reaches this store. Leave the row resumable
                 // instead of surfacing a user-initiated stop as a failure.
                 if (isCancelledDownloadError(err)) return;
-                // The source downloaded successfully but its bytes are not the
-                // selected recording (or the preview reference was
-                // unavailable). The direct tier already fell through to the
-                // engine; give the engine one fresh candidate, skipping the
-                // rejected direct source entirely.
-                if (attemptIndex < 1 && isFingerprintError(err)) {
+                // The source downloaded successfully but its bytes are not
+                // the selected recording. The direct tier already fell through
+                // to the engine; give the engine one fresh candidate, skipping
+                // the rejected direct source entirely. Preview/decode failures
+                // take the retry path below instead: they say nothing about
+                // whether this recording is the right one.
+                if (attemptIndex < 1 && isAudioMismatchError(err)) {
                   skipDirectAfterFingerprint = true;
+                  directSourceRejected = true;
                   resumeNext = false;
                   upsert(jobId, {
                     phase: 'source',
                     error: 'Trying a different source…',
                     retryAt: undefined,
                   });
+                  continue;
+                }
+                // A broken preview/decode is retryable infrastructure, not a
+                // content mismatch. Do not mark the song as wrong or silently
+                // accept it as verified. Refresh a stale/invalid preview URL
+                // before the next attempt.
+                if (isVerificationInfraError(err)) {
+                  const code = errorCode(err);
+                  if (
+                    code === 'PREVIEW_FETCH_FAILED' ||
+                    code === 'PREVIEW_DECODE_FAILED' ||
+                    code === 'DOWNLOAD_FINGERPRINT_UNAVAILABLE'
+                  ) {
+                    previewResolved = false;
+                    forcePreviewRefresh = true;
+                    previewUrl = null;
+                  }
+                }
+                if (attemptIndex < RETRY_DELAYS_MS.length && isVerificationInfraError(err)) {
+                  const delayMs = RETRY_DELAYS_MS[attemptIndex] ?? RETRY_DELAYS_MS[0];
+                  const nextAttempt = attemptIndex + 1;
+                  upsert(jobId, {
+                    phase: 'source',
+                    error: 'Could not verify the audio; retrying…',
+                    attempts: nextAttempt,
+                    retryAt: Date.now() + delayMs,
+                  });
+                  await sleepUnlessStopped(delayMs, stopped);
+                  if (launchToken.get(jobId) !== token) return;
+                  if (get().pausedIds.has(jobId)) return;
+                  upsert(jobId, { retryAt: undefined });
+                  resumeNext = true;
                   continue;
                 }
                 // Connection loss or a degraded link is not a failure: park
@@ -1265,7 +1582,7 @@ export const useDownloadsStore = create<DownloadsState>()(
                 directJobSources.delete(jobId);
                 useDownloadProgressStore.getState().clearProgress(jobId);
                 const message = isFingerprintError(err)
-                  ? fingerprintFailureMessage(err)
+                  ? verificationFailureMessage(err)
                   : err instanceof Error
                     ? err.message
                     : 'Download failed';
@@ -1332,7 +1649,8 @@ export const useDownloadsStore = create<DownloadsState>()(
           await get().downloadTrack(record.track, {
             resumePart: true,
             priority: 'resume',
-            allowEngine: record.allowEngine ?? false,
+            allowEngine: recordAllowsEngine(record),
+            requestType: recordRequestType(record),
           });
         },
 
@@ -1375,10 +1693,17 @@ export const useDownloadsStore = create<DownloadsState>()(
           // A single-row Retry is an explicit individual action, so it may use
           // the engine fallback. Retry All passes the stored policy instead so
           // a bulk import cannot mass-trigger the engine.
+          // Preserve the original request policy by default. A caller that
+          // genuinely wants to convert a failed bulk row into an individual
+          // download must explicitly pass requestType:'individual' and
+          // allowEngine:true.
+          const requestType = opts?.requestType ?? recordRequestType(record);
           await get().downloadTrack(record.track, {
             resumePart: true,
             priority: 'user',
-            allowEngine: opts?.allowEngine ?? true,
+            allowEngine:
+              requestType === 'bulk' ? false : (opts?.allowEngine ?? recordAllowsEngine(record)),
+            requestType,
           });
         },
 
@@ -1423,11 +1748,42 @@ export const useDownloadsStore = create<DownloadsState>()(
               scheduleRetryResume(record);
               continue;
             }
+            // Native may have finished publishing just before the process
+            // died, leaving JS with an in-flight row. Reconcile that artifact
+            // first: restarting would download and publish a duplicate.
+            const recovered = await (
+              nativeBridge.downloader.recover?.(record.jobId) ?? Promise.resolve(null)
+            ).catch(() => null);
+            if (recovered?.localUri) {
+              const downloads = get().downloads.map((candidate) =>
+                candidate.jobId === record.jobId
+                  ? {
+                      ...candidate,
+                      phase: 'completed' as const,
+                      progress: 100,
+                      localUri: recovered.localUri,
+                      sizeBytes: recovered.sizeBytes,
+                      completedAt: candidate.completedAt ?? Date.now(),
+                      attempts: 0,
+                      retryAt: undefined,
+                      error: undefined,
+                      verificationStatus: recovered.verificationStatus ?? 'unverified',
+                      verificationReason: recovered.verificationReason,
+                      publishedName: recovered.publishedName ?? candidate.publishedName,
+                      publishedUri: recovered.publishedUri ?? candidate.publishedUri,
+                    }
+                  : candidate
+              );
+              set({ downloads, downloadedIds: deriveDownloadedIds(downloads) });
+              ackNativeJob(record.jobId);
+              continue;
+            }
             pendingResumes.push(
               get().downloadTrack(record.track, {
                 resumePart: false,
                 priority: 'resume',
-                allowEngine: record.allowEngine ?? false,
+                allowEngine: recordAllowsEngine(record),
+                requestType: recordRequestType(record),
               })
             );
           }
@@ -1456,7 +1812,8 @@ export const useDownloadsStore = create<DownloadsState>()(
               get().downloadTrack(record.track, {
                 resumePart: true,
                 priority: 'resume',
-                allowEngine: record.allowEngine ?? false,
+                allowEngine: recordAllowsEngine(record),
+                requestType: recordRequestType(record),
               })
             );
           }
@@ -1502,20 +1859,31 @@ export const useDownloadsStore = create<DownloadsState>()(
         setItem: (key, value) => storage.setString(key, value),
         removeItem: (key) => storage.remove(key),
       })),
-      version: 1,
+      version: 2,
       partialize: (state) => ({
         downloads: state.downloads,
         // Persisted: a manual pause must survive an app restart — otherwise
         // resumeInFlight() restarted jobs the user explicitly paused.
         pausedIds: Array.from(state.pausedIds),
       }),
-      // Sets don't survive JSON persistence; rebuild from the array.
+      // Sets don't survive JSON persistence; rebuild from the array. Every
+      // persisted row is validated and migrated before it can affect the
+      // queue. Legacy rows with no request type are treated as bulk unless
+      // allowEngine was explicitly true.
       merge: (persisted, current) => {
-        const saved = persisted as Partial<{ downloads: DownloadRecord[]; pausedIds: string[] }>;
+        const saved = persisted as Partial<{ downloads: unknown; pausedIds: unknown }>;
+        const downloads = normalizePersistedDownloads(saved?.downloads);
+        const activeIds = new Set(downloads.map((record) => record.jobId));
+        const paused = Array.isArray(saved?.pausedIds)
+          ? saved.pausedIds.filter(
+              (id): id is string => typeof id === 'string' && activeIds.has(id)
+            )
+          : [];
         return {
           ...current,
-          ...saved,
-          pausedIds: new Set(saved.pausedIds ?? []),
+          downloads,
+          downloadedIds: deriveDownloadedIds(downloads),
+          pausedIds: new Set(paused),
         };
       },
       onRehydrateStorage: () => (state) => {

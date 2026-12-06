@@ -36,6 +36,8 @@ approximate file size for every failure.
       yt-dlp fallback **only after an individual user action**.
 - [ ] A bulk import never silently falls back to yt-dlp. Individual rows may
       show the fallback explanation and proceed only when the user starts them.
+- [ ] A provider timeout/5xx during the direct lookup shows a retry, not
+      "No licensed source found"; a later lookup can still find the track.
 - [ ] A pop single whose only search results are covers, sped-up edits, live
       re-uploads or wrong-length videos fails honestly instead of saving the
       wrong audio. Playback for the same track still works leniently.
@@ -56,7 +58,9 @@ approximate file size for every failure.
 - [ ] Cancelling a `Queued` row removes it without touching the current
       transfers.
 - [ ] Force-kill and relaunch with queued/running rows: the queue recovers
-      without duplicate native jobs and completed rows stay completed.
+      without duplicate native jobs and completed rows stay completed. If the
+      native publication finished just before the kill, the recovery journal
+      reconciles it instead of downloading/publishing a second copy.
 
 ## 3. Progress and stage honesty
 
@@ -96,6 +100,8 @@ approximate file size for every failure.
 - [ ] Leave a paused yt-dlp job for longer than the stream URL lifetime, then
       resume. An expired `googlevideo`/403 target must re-resolve once instead
       of failing permanently.
+- [ ] A 5xx/408/425/429 retries the **same** chosen source with backoff; it is
+      not treated as a rejected source or a permanent failure.
 - [ ] A hard 403/404 or exhausted retry budget fails with a clear message and
       leaves Retry/Cancel available.
 
@@ -130,7 +136,17 @@ approximate file size for every failure.
       up and retried through the alternate path — or fails honestly.
 - [ ] No success is reported unless the file exists, has an acceptable
       duration, passes the fingerprint gate (when a preview is available) and
-      has been published.
+      has been published. A failed MediaStore copy, null stream or short copy
+      fails the job instead of reporting success.
+- [ ] Verification outcomes are distinguishable: `PREVIEW_UNAVAILABLE`,
+      `PREVIEW_FETCH_FAILED`, `PREVIEW_DECODE_FAILED`,
+      `DOWNLOAD_AUDIO_DECODE_FAILED`, `AUDIO_MISMATCH`, `AUDIO_MATCHED`.
+      A decoder failure is never shown as a mismatch.
+- [ ] An HTML/JSON error body served as a preview is rejected as non-audio
+      before decoding. A stale preview URL is refreshed after a fetch/decode
+      failure.
+- [ ] A completed row with no `localUri` is not counted as downloaded; it is
+      repaired only by an explicit download/retry, never auto-restarted.
 
 ## 7. Background, restart and permissions
 
@@ -153,8 +169,11 @@ approximate file size for every failure.
       is under `Music/Sinc`.
 - [ ] The published file is indexed immediately and appears in a fresh media
       scan.
-- [ ] Removing the download removes the MediaStore row; it does not leave a
-      playable ghost entry.
+- [ ] Removing the download removes exactly the tracked MediaStore URI; it does
+      not delete a different song with the same title and leaves no playable
+      ghost entry.
+- [ ] Two tracks with the same title publish under distinct names and each can
+      be removed independently.
 - [ ] A failed/cancelled job never leaves a `.part`, `.ytdl`, temporary tagged
       file or stale published copy.
 - [ ] Low-storage failure is reported honestly; a partial output is not marked
@@ -169,13 +188,19 @@ approximate file size for every failure.
   `on-device engine` label.
 - Bulk jobs never fall back. They fail with an explanation and must be opened
   individually to use the engine.
-- Automatic restarts/resumes keep the original policy. An explicit Retry is an
-  individual action and may opt into the engine.
+- Automatic restarts/resumes and Retry/Retry All keep the original persisted
+  policy. A retry of a bulk job stays on licensed sources; only a new explicit
+  individual download action may use the engine.
 
 ## Intended restart rule
 
 A force-kill loses the in-memory source-to-partial mapping. Restarting a direct
 or yt-dlp transfer therefore discards the old partial and starts fresh — this is
-deliberate corruption protection. Same-session pause/resume does continue from
-the existing `.part`, because the original URL/resolved target is still known.
+deliberate corruption protection. Before restarting, native recovery checks for
+a publication journal from an attempt that finished while JS was dying; that
+artifact is adopted as completed instead of being downloaded again. A native
+attempt generation prevents a superseded transfer from ending or publishing
+over the retry that replaced it. Completed rows are terminal unless an explicit
+repair proves their file missing. Same-session pause/resume continues from the
+existing `.part`, because the original URL/resolved target is still known.
 Any checklist claim of byte-range resume after a process kill is obsolete.

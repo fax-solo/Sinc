@@ -93,6 +93,12 @@ export interface NativeDownloadResult {
   mimeType?: string;
   /** Actual published name after native container-extension correction. */
   publishedName?: string;
+  /** Actual MediaStore URI after publication; used for exact cleanup. */
+  publishedUri?: string;
+  /** True only when the fingerprint compared the finished audio to a preview. */
+  verificationStatus?: 'verified' | 'unverified';
+  /** Human-readable reason when verification was skipped (e.g. no preview). */
+  verificationReason?: string;
 }
 
 /** Track metadata written into the published Music/Sinc MediaStore entry. */
@@ -122,7 +128,19 @@ export interface NativeDownloaderModule {
     /** Continue from an existing `.part` via an HTTP Range request. */
     resumePart?: boolean
   ): Promise<NativeDownloadResult>;
-  remove(jobId: string, fileName?: string, publicFileName?: string): Promise<void>;
+  remove(
+    jobId: string,
+    fileName?: string,
+    publicFileName?: string,
+    publishedUri?: string
+  ): Promise<void>;
+  /**
+   * Reconciles a native publication whose completion never reached JS.
+   * Optional for older native builds.
+   */
+  recover?(jobId: string): Promise<NativeDownloadResult | null>;
+  /** Clears the recovery journal after the completed row is persisted. */
+  ack?(jobId: string): Promise<void>;
   addProgressListener(listener: (event: NativeDownloadProgress) => void): () => void;
 }
 
@@ -140,6 +158,12 @@ export interface NativeYtDownload {
   mimeType: string;
   /** Actual Music/Sinc display name (container-correct extension). Old builds omit it. */
   publishedName?: string;
+  /** Actual MediaStore URI after publication; used for exact cleanup. */
+  publishedUri?: string;
+  /** True only when the fingerprint compared the finished audio to a preview. */
+  verificationStatus?: 'verified' | 'unverified';
+  /** Human-readable reason when verification was skipped (e.g. no preview). */
+  verificationReason?: string;
 }
 
 /**
@@ -176,7 +200,7 @@ export interface NativeYtModule {
     previewUrl?: string | null
   ): Promise<NativeYtDownload | null>;
   /** Deletes a finished download from the yt output dir; optional on old builds. */
-  remove?(fileName: string, publicFileName?: string): Promise<void>;
+  remove?(fileName: string, publicFileName?: string, publishedUri?: string): Promise<void>;
 }
 
 /** Live progress for an engine (yt-dlp) download. */

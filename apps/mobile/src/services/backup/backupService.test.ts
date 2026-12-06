@@ -174,6 +174,35 @@ describe('backupService', () => {
     expect(downloads.isDownloaded('track-1')).toBe(true);
   });
 
+  it('does not mark a download completed when the backed-up audio is missing', async () => {
+    vi.spyOn(nativeBridge.backup, 'available').mockReturnValue(true);
+    vi.spyOn(nativeBridge.backup, 'scanDownloadedFiles').mockResolvedValue([]);
+    const payload = buildBackupPayload();
+    payload.downloads = [
+      {
+        jobId: 'dl-missing',
+        track: mockTrack,
+        publishedName: 'Solo Artist - Test Song.mp3',
+        publishedUri: 'content://media/external/audio/media/999',
+        phase: 'completed',
+        progress: 100,
+        createdAt: 1000,
+      },
+    ];
+
+    const success = await restoreFromBackup(payload);
+    expect(success).toBe(true);
+
+    const downloads = useDownloadsStore.getState();
+    const restored = downloads.downloads[0];
+    expect(restored?.phase).toBe('failed');
+    expect(restored?.localUri).toBeUndefined();
+    expect(restored?.publishedName).toBeUndefined();
+    expect(restored?.publishedUri).toBeUndefined();
+    expect(restored?.error).toMatch(/not found on this device/i);
+    expect(downloads.isDownloaded(mockTrack.id)).toBe(false);
+  });
+
   it('auto-restores if local library is completely fresh', async () => {
     const payload = buildBackupPayload();
     payload.favoriteTracks = [mockTrack];
