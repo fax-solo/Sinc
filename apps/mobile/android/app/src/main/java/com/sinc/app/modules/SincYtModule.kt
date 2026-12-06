@@ -637,10 +637,9 @@ class SincYtModule(reactContext: ReactApplicationContext) :
             resumePart,
           )
         }
-        // The file transfer finished, but the user can still pause/cancel
-        // while the duration probe and content verification run. Keep the job
-        // registered until publishing is decided, and never publish for a
-        // stopped job.
+        // downloadInternal has finished tagging by the time it returns. The
+        // user can still pause/cancel while the duration probe and content
+        // verification run, so re-check ownership before doing any more work.
         if (attemptStopped()) {
           result.file.delete()
           throw DownloadCancelledException("Download cancelled")
@@ -751,22 +750,43 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           } else {
             result.file.name
           }
-        val publication = SincDownloads.publishAudioFile(
-          reactApplicationContext,
-          reactApplicationContext.contentResolver,
-          jobId,
-          result.file,
-          displayName,
-          title,
-          artist,
-          album,
-          result.mimeType,
-        )
+        val publication = SincDownloads.publishIfCurrent(jobId, generation) {
+          SincDownloads.publishAudioFile(
+            reactApplicationContext,
+            reactApplicationContext.contentResolver,
+            jobId,
+            generation,
+            result.file,
+            displayName,
+            title,
+            artist,
+            album,
+            result.mimeType,
+          )
+        } ?: run {
+          result.file.delete()
+          throw DownloadCancelledException("Download cancelled")
+        }
         if (!publication.success) {
           result.file.delete()
           throw PublicationFailedException(
             publication.error ?: "Could not publish to Music/Sinc"
           )
+        }
+        // A newer retry/cancel may have won after the publication transaction
+        // released its lock. Never report success for a stale attempt; remove
+        // only the exact MediaStore row this attempt created.
+        if (attemptStopped()) {
+          SincDownloads.removePublished(publication.displayName, publication.uri?.toString())
+          SincDownloads.ackJob(jobId, generation)
+          result.file.delete()
+          throw DownloadCancelledException("Download cancelled")
+        }
+        if (!SincDownloads.end(jobId, SincDownloads.OUTCOME_COMPLETED, generation = generation)) {
+          SincDownloads.removePublished(publication.displayName, publication.uri?.toString())
+          SincDownloads.ackJob(jobId, generation)
+          result.file.delete()
+          throw DownloadCancelledException("Download cancelled")
         }
         Log.d(
           LOG_TAG,

@@ -116,9 +116,12 @@ object SincDownloadRules {
       )
     }
 
-    // The floor is unconditional: a 20-second track is a preview/clip even
-    // when a lying provider also claims its length is 20 seconds.
-    if (actualMs < MIN_FULL_LENGTH_MS) {
+    // Evidence-based preview guard: a short file is only suspicious when we
+    // have no reference or the requested track is itself full-length. A
+    // legitimate 20/30/44-second track whose catalog duration agrees with the
+    // file must not be rejected. With no expected duration there is no
+    // evidence that a short file is complete, so keep the conservative floor.
+    if (actualMs < MIN_FULL_LENGTH_MS && (expectedMs == null || expectedMs >= MIN_FULL_LENGTH_MS)) {
       return ValidationDiagnostic(
         status = "validation_failed",
         reason = "truncated_file",

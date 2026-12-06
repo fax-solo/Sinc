@@ -14,6 +14,122 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /**
+ * One attempt to materialize a preview locally. [file] is non-null only when
+ * the bytes are a validated audio container; [error] explains a fetch failure.
+ */
+internal data class PreviewFetch(val file: File?, val error: String?)
+
+/**
+ * Pure verification state machine, separated from OkHttp/ffmpeg so every
+ * branch can be tested on the JVM. The production verifier injects the real
+ * downloader/decoder/fingerprint; tests inject deterministic fakes.
+ */
+internal class VerificationEngine(
+  private val fetchPreview: (url: String, cache: File) -> PreviewFetch,
+  private val decodeSamples: (file: File, maxSeconds: Int) -> ShortArray?,
+  private val isAudioFile: (File) -> Boolean,
+  private val fingerprint: (ShortArray) -> List<SincFingerprint.Hash> = SincFingerprint::fingerprint,
+  private val match: (List<SincFingerprint.Hash>, List<SincFingerprint.Hash>) -> SincFingerprint.Match =
+    SincFingerprint::match,
+  private val isMatch: (SincFingerprint.Match) -> Boolean = SincFingerprint::isMatch,
+  private val minReferenceHashes: Int = SincFingerprint.MIN_REFERENCE_HASHES,
+  private val previewMaxSeconds: Int = 60,
+  private val fullMaxSeconds: Int = 20 * 60,
+) {
+  fun verify(
+    file: File,
+    previewUrl: String?,
+    cache: File,
+  ): SincAudioFingerprint.Verification {
+    val url = previewUrl?.trim().orEmpty()
+    if (url.isEmpty()) {
+      return SincAudioFingerprint.Verification(
+        SincAudioFingerprint.Status.PREVIEW_UNAVAILABLE,
+        "no preview URL",
+      )
+    }
+    return try {
+      val first = fetchPreview(url, cache)
+      val preview = first.file
+        ?: return SincAudioFingerprint.Verification(
+          SincAudioFingerprint.Status.PREVIEW_FETCH_FAILED,
+          first.error ?: "preview download failed",
+        )
+      if (!isAudioFile(preview)) {
+        preview.delete()
+        return SincAudioFingerprint.Verification(
+          SincAudioFingerprint.Status.PREVIEW_FETCH_FAILED,
+          "preview response was not audio",
+        )
+      }
+      // A stale/truncated cache entry is recoverable: discard it, fetch a
+      // fresh body, and only then distinguish fetch from decode failure.
+      val reference = decodeSamples(preview, previewMaxSeconds)
+        ?: run {
+          preview.delete()
+          val fresh = fetchPreview(url, cache)
+          val freshFile = fresh.file
+            ?: return SincAudioFingerprint.Verification(
+              SincAudioFingerprint.Status.PREVIEW_FETCH_FAILED,
+              fresh.error ?: "preview download failed",
+            )
+          if (!isAudioFile(freshFile)) {
+            freshFile.delete()
+            return SincAudioFingerprint.Verification(
+              SincAudioFingerprint.Status.PREVIEW_FETCH_FAILED,
+              "preview response was not audio",
+            )
+          }
+          decodeSamples(freshFile, previewMaxSeconds)
+            ?: return SincAudioFingerprint.Verification(
+              SincAudioFingerprint.Status.PREVIEW_DECODE_FAILED,
+              "preview could not be decoded as audio",
+            )
+        }
+
+      val referenceHashes = fingerprint(reference)
+      if (referenceHashes.size < minReferenceHashes) {
+        return SincAudioFingerprint.Verification(
+          SincAudioFingerprint.Status.PREVIEW_UNAVAILABLE,
+          "preview has too little audio detail",
+          referenceHashes = referenceHashes.size,
+        )
+      }
+
+      // Release the reference PCM before decoding the full track: long files
+      // can be ~20 MB of PCM and the hashes are all that is needed.
+      val full = decodeSamples(file, fullMaxSeconds)
+        ?: return SincAudioFingerprint.Verification(
+          SincAudioFingerprint.Status.DOWNLOAD_AUDIO_DECODE_FAILED,
+          "downloaded audio could not be decoded",
+          referenceHashes = referenceHashes.size,
+        )
+      val fullHashes = fingerprint(full)
+      val result = match(referenceHashes, fullHashes)
+      val accepted = isMatch(result)
+      SincAudioFingerprint.Verification(
+        status =
+          if (accepted) {
+            SincAudioFingerprint.Status.AUDIO_MATCHED
+          } else {
+            SincAudioFingerprint.Status.AUDIO_MISMATCH
+          },
+        reason =
+          if (accepted) "matched catalog preview" else "audio does not match catalog preview",
+        matches = result.matches,
+        referenceHashes = result.referenceHashes,
+        offsetFrames = result.offsetFrames,
+      )
+    } catch (e: Exception) {
+      SincAudioFingerprint.Verification(
+        SincAudioFingerprint.Status.PREVIEW_FETCH_FAILED,
+        "verification failed: ${e.message ?: "unknown error"}",
+      )
+    }
+  }
+}
+
+/**
  * Content-level download verification.
  *
  * The catalog's short preview is the trusted reference. Both it and the
@@ -28,8 +144,6 @@ import okhttp3.Request
 object SincAudioFingerprint {
   private const val LOG_TAG = "SincAudioFingerprint"
   private const val PREVIEW_MAX_BYTES = 12L * 1024 * 1024
-  private const val PREVIEW_MAX_SECONDS = 60
-  private const val FULL_MAX_SECONDS = 20 * 60
   private const val DECODE_TIMEOUT_MS = 180_000L
   private const val MAX_CACHED_PREVIEWS = 32
   private const val USER_AGENT =
@@ -81,8 +195,6 @@ object SincAudioFingerprint {
     previewDir = File(cacheRoot, "sinc_previews")
   }
 
-  private data class PreviewFetch(val file: File?, val error: String?)
-
   fun verify(file: File, previewUrl: String?): Verification {
     val url = previewUrl?.trim().orEmpty()
     if (url.isEmpty()) return Verification(Status.PREVIEW_UNAVAILABLE, "no preview URL")
@@ -96,57 +208,14 @@ object SincAudioFingerprint {
     return try {
       gate.acquire()
       try {
-        val first = downloadPreview(url, cache)
-        val preview = first.file
-          ?: return Verification(
-            Status.PREVIEW_FETCH_FAILED,
-            first.error ?: "preview download failed",
-          )
-        // A stale/truncated cache entry is recoverable: discard it, fetch a
-        // fresh body, and only then distinguish fetch from decode failure.
-        val reference = decodeSamples(ffmpeg, libs, preview, PREVIEW_MAX_SECONDS)
-          ?: run {
-            preview.delete()
-            val fresh = downloadPreview(url, cache)
-            val freshFile = fresh.file
-              ?: return Verification(
-                Status.PREVIEW_FETCH_FAILED,
-                fresh.error ?: "preview download failed",
-              )
-            decodeSamples(ffmpeg, libs, freshFile, PREVIEW_MAX_SECONDS)
-              ?: return Verification(
-                Status.PREVIEW_DECODE_FAILED,
-                "preview could not be decoded as audio",
-              )
-          }
-
-        val referenceHashes = SincFingerprint.fingerprint(reference)
-        if (referenceHashes.size < SincFingerprint.MIN_REFERENCE_HASHES) {
-          return Verification(
-            Status.PREVIEW_UNAVAILABLE,
-            "preview has too little audio detail",
-            referenceHashes = referenceHashes.size,
-          )
-        }
-
-        // Release the reference PCM before decoding the full track: long files
-        // can be ~20 MB of PCM and the hashes are all that is needed.
-        val full = decodeSamples(ffmpeg, libs, file, FULL_MAX_SECONDS)
-          ?: return Verification(
-            Status.DOWNLOAD_AUDIO_DECODE_FAILED,
-            "downloaded audio could not be decoded",
-            referenceHashes = referenceHashes.size,
-          )
-        val fullHashes = SincFingerprint.fingerprint(full)
-        val match = SincFingerprint.match(referenceHashes, fullHashes)
-        val accepted = SincFingerprint.isMatch(match)
-        val result = Verification(
-          status = if (accepted) Status.AUDIO_MATCHED else Status.AUDIO_MISMATCH,
-          reason = if (accepted) "matched catalog preview" else "audio does not match catalog preview",
-          matches = match.matches,
-          referenceHashes = match.referenceHashes,
-          offsetFrames = match.offsetFrames,
+        val engine = VerificationEngine(
+          fetchPreview = { targetUrl, targetCache -> downloadPreview(targetUrl, targetCache) },
+          decodeSamples = { target, maxSeconds ->
+            decodeSamples(ffmpeg, libs, target, maxSeconds)
+          },
+          isAudioFile = { looksLikeAudio(it) },
         )
+        val result = engine.verify(file, url, cache)
         Log.i(
           LOG_TAG,
           "verify ${result.status} file=${file.name} score=${result.matches}/" +

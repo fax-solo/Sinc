@@ -431,12 +431,25 @@ describe('Test D: Duration tolerance & structured diagnostics', () => {
 });
 
 describe('Test E: Truncated audio detection', () => {
-  it('rejects files shorter than 45s minimum length', () => {
+  it('accepts legitimate short tracks when the catalog duration agrees', () => {
+    for (const durationMs of [20_000, 30_000, 44_000, 45_000]) {
+      const diag = validateDownloadDuration(durationMs, durationMs);
+      expect(diag.status, `${durationMs}ms track`).toBe('validation_passed');
+      expect(isBadDownloadDuration(durationMs, durationMs), `${durationMs}ms track`).toBe(false);
+    }
+  });
+
+  it('rejects a short preview of a full-length track', () => {
     // 30s preview snippet for 180s song
     const diag = validateDownloadDuration(30_000, 180_000);
     expect(diag.status).toBe('validation_failed');
     expect(diag.reason).toBe('truncated_file');
     expect(isBadDownloadDuration(30_000, 180_000)).toBe(true);
+  });
+
+  it('rejects severe truncation and a short file with no reference', () => {
+    expect(isBadDownloadDuration(40_000, 180_000)).toBe(true);
+    expect(isBadDownloadDuration(20_000, null)).toBe(true);
   });
 
   it('rejects files shorter than 50% of expected duration', () => {

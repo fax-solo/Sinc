@@ -823,10 +823,16 @@ export function validateDownloadDuration(
     };
   }
 
-  // The floor is unconditional: a 20-second track is a preview/clip even when
-  // a lying provider also claims its length is 20 seconds. This is the same
-  // rule the native layer enforces; do not let one implementation drift.
-  if (durationMs < MIN_FULL_TRACK_MS) {
+  // Evidence-based preview guard: a short file is only suspicious when we
+  // have no reference or the requested track is itself full-length. A
+  // legitimate 20/30/44-second track whose catalog duration agrees with the
+  // file must not be rejected. With no expected duration there is no evidence
+  // that a short file is complete, so keep the conservative floor. This is the
+  // same rule the native layer enforces; do not let one implementation drift.
+  if (
+    durationMs < MIN_FULL_TRACK_MS &&
+    (!expectedDurationMs || expectedDurationMs >= MIN_FULL_TRACK_MS)
+  ) {
     const diff = expectedSec != null ? Math.max(0, expectedSec - actualSec) : undefined;
     const diffPct =
       expectedSec != null

@@ -26,10 +26,29 @@ class SincDownloadRulesTest {
   }
 
   @Test
-  fun rejectsPreviewsAndFailedProbes() {
+  fun acceptsLegitimateShortTracksWhenTheReferenceAgrees() {
+    assertTrue(isDurationAcceptable(20_000, 20_000))
+    assertTrue(isDurationAcceptable(30_000, 30_000))
+    assertTrue(isDurationAcceptable(44_000, 44_000))
+    assertTrue(isDurationAcceptable(45_000, 45_000))
+  }
+
+  @Test
+  fun rejectsShortPreviewsOfFullLengthTracks() {
     assertFalse(isDurationAcceptable(30_000, 180_000))
+    assertFalse(isDurationAcceptable(44_000, 180_000))
+  }
+
+  @Test
+  fun rejectsSevereTruncationAndFailedProbes() {
+    // 40s of a 180s track: even though it is below the 45s floor, the ratio
+    // check is the stronger evidence.
+    assertFalse(isDurationAcceptable(40_000, 180_000))
+    assertFalse(isDurationAcceptable(80_000, 180_000))
     assertFalse(isDurationAcceptable(0, 180_000))
-    assertFalse(isDurationAcceptable(44_999, 44_999))
+    assertFalse(isDurationAcceptable(0, null))
+    // A short file with no catalog reference cannot be proven complete.
+    assertFalse(isDurationAcceptable(20_000, null))
   }
 
   @Test

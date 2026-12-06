@@ -86,6 +86,7 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
    */
   private fun publishToPublicStorage(
     jobId: String,
+    generation: Long,
     source: File,
     displayName: String,
     title: String?,
@@ -97,6 +98,7 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
       reactApplicationContext,
       reactApplicationContext.contentResolver,
       jobId,
+      generation,
       source,
       displayName,
       title,
@@ -545,15 +547,23 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
               promise.reject("DOWNLOAD_CANCELLED", "Download cancelled")
               return
             }
-            val publication = publishToPublicStorage(
-              jobId,
-              finalFile,
-              displayName,
-              metaTitle,
-              metaArtist,
-              metaAlbum,
-              mimeType,
-            )
+            val publication = SincDownloads.publishIfCurrent(jobId, generation) {
+              publishToPublicStorage(
+                jobId,
+                generation,
+                finalFile,
+                displayName,
+                metaTitle,
+                metaArtist,
+                metaAlbum,
+                mimeType,
+              )
+            }
+            if (publication == null) {
+              finalFile.delete()
+              promise.reject("DOWNLOAD_CANCELLED", "Download cancelled")
+              return
+            }
             if (!publication.success) {
               finalFile.delete()
               SincDownloads.end(
@@ -568,7 +578,28 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
               )
               return
             }
-            SincDownloads.end(jobId, SincDownloads.OUTCOME_COMPLETED, generation = generation)
+            // A retry/cancel can win after the publication transaction releases
+            // its per-job lock. Remove exactly this row rather than leaving an
+            // orphan or reporting a stale success.
+            if (attemptStopped()) {
+              SincDownloads.removePublished(
+                publication.displayName,
+                publication.uri?.toString(),
+              )
+              SincDownloads.ackJob(jobId, generation)
+              finalFile.delete()
+              promise.reject("DOWNLOAD_CANCELLED", "Download cancelled")
+              return
+            }
+            if (!SincDownloads.end(jobId, SincDownloads.OUTCOME_COMPLETED, generation = generation)) {
+              SincDownloads.removePublished(
+                publication.displayName,
+                publication.uri?.toString(),
+              )
+              finalFile.delete()
+              promise.reject("DOWNLOAD_CANCELLED", "Download cancelled")
+              return
+            }
             promise.resolve(
               Arguments.createMap().apply {
                 putString("localUri", "file://${finalFile.absolutePath}")

@@ -28,16 +28,210 @@ import com.sinc.app.MainActivity
 import com.sinc.app.R
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Collections
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONObject
+
+/** One crash-recovery journal entry. [generation] prevents an old attempt from acknowledging a newer one. */
+internal data class RecoveryEntry(
+  val jobId: String,
+  val generation: Long,
+  val localUri: String,
+  val publishedName: String?,
+  val publishedUri: String?,
+  val mimeType: String?,
+  val createdAt: Long,
+) {
+  /**
+   * The surviving artifact for recovery: the private file when it still
+   * exists, otherwise the public MediaStore URI. Null means there is nothing
+   * to recover (and the journal may be acknowledged).
+   */
+  fun artifactUri(publishedExists: Boolean): String? {
+    val source = File(localUri)
+    return when {
+      source.isFile && source.length() > 0 -> "file://${source.absolutePath}"
+      publishedExists -> publishedUri
+      else -> null
+    }
+  }
+
+  fun toJson(): JSONObject =
+    JSONObject().apply {
+      put("jobId", jobId)
+      put("generation", generation)
+      put("localUri", localUri)
+      put("publishedName", publishedName ?: "")
+      put("publishedUri", publishedUri ?: "")
+      put("mimeType", mimeType ?: "")
+      put("createdAt", createdAt)
+    }
+
+  companion object {
+    fun fromJson(json: JSONObject): RecoveryEntry? {
+      val jobId = json.optString("jobId").takeIf { it.isNotBlank() } ?: return null
+      val generation = json.optLong("generation", -1L)
+      if (generation <= 0L) return null
+      val localUri = json.optString("localUri")
+      if (localUri.isBlank()) return null
+      return RecoveryEntry(
+        jobId = jobId,
+        generation = generation,
+        localUri = localUri,
+        publishedName = json.optString("publishedName").takeIf { it.isNotBlank() },
+        publishedUri = json.optString("publishedUri").takeIf { it.isNotBlank() },
+        mimeType = json.optString("mimeType").takeIf { it.isNotBlank() },
+        createdAt = json.optLong("createdAt", 0L),
+      )
+    }
+  }
+}
+
+/**
+ * Crash-safe journal storage. Writes go to a uniquely named temporary file,
+ * are fsynced, and only then replace the target by rename. A crash therefore
+ * leaves either the complete old entry or the complete new entry, never a
+ * half-written target. Corrupt journals are treated as absent and are never
+ * allowed to delete the audio they might have described.
+ */
+internal class RecoveryJournal(private val root: File) {
+  fun fileFor(jobId: String): File {
+    val safe = jobId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(120)
+    return File(root, "$safe.json")
+  }
+
+  fun write(entry: RecoveryEntry): Boolean {
+    val target = fileFor(entry.jobId)
+    return try {
+      root.mkdirs()
+      val temp = File(root, "${target.name}.tmp-${UUID.randomUUID()}")
+      FileOutputStream(temp).use { out ->
+        out.write(entry.toJson().toString().toByteArray(Charsets.UTF_8))
+        out.fd.sync()
+      }
+      try {
+        Files.move(
+          temp.toPath(),
+          target.toPath(),
+          StandardCopyOption.ATOMIC_MOVE,
+          StandardCopyOption.REPLACE_EXISTING,
+        )
+      } catch (_: Exception) {
+        try {
+          Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: Exception) {
+          if (!temp.renameTo(target)) throw IOException("journal rename failed")
+        }
+      }
+      true
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  /** Returns null for a missing OR corrupt entry; the target file is untouched. */
+  fun read(jobId: String): RecoveryEntry? {
+    val file = fileFor(jobId)
+    if (!file.isFile) return null
+    return try {
+      RecoveryEntry.fromJson(JSONObject(file.readText()))
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  /**
+   * Deletes the journal. With [generation], only that attempt's entry is
+   * acknowledged; a newer attempt's journal survives a stale cleanup.
+   */
+  fun ack(jobId: String, generation: Long? = null): Boolean {
+    val file = fileFor(jobId)
+    if (!file.isFile) return false
+    if (generation != null) {
+      val entry = read(jobId) ?: return false
+      if (entry.generation != generation) return false
+    }
+    return file.delete()
+  }
+}
+
+/**
+ * Atomic ownership of the stable native job id.
+ *
+ * `begin` installs a new generation while holding the same lock that `end`,
+ * `claim` and `transfer` use. Consequently an old attempt can never pass a
+ * generation check and then remove a newer attempt: validation and mutation
+ * are one critical section. The callbacks run inside the lock and must only
+ * touch the in-memory ownership maps (never start/kill a transfer or post a
+ * notification).
+ *
+ * Pure Kotlin so the begin/end/cancel/retry races are unit-testable without an
+ * Android runtime.
+ */
+internal class AttemptOwnership {
+  private val lock = Any()
+  private val generations = HashMap<String, Long>()
+  private var nextGeneration = 0L
+
+  fun begin(jobId: String, install: (Long) -> Unit): Long =
+    synchronized(lock) {
+      val generation = ++nextGeneration
+      generations[jobId] = generation
+      try {
+        install(generation)
+      } catch (t: Throwable) {
+        generations.remove(jobId)
+        throw t
+      }
+      generation
+    }
+
+  fun isCurrent(jobId: String, generation: Long): Boolean =
+    synchronized(lock) { generations[jobId] == generation }
+
+  fun current(jobId: String): Long? = synchronized(lock) { generations[jobId] }
+
+  /**
+   * Removes [jobId] only when [generation] still owns it (or, for legacy
+   * callers, when it is the current generation). [remove] runs in the same
+   * critical section as the validation.
+   */
+  fun end(jobId: String, generation: Long?, remove: (Long) -> Unit): Boolean =
+    synchronized(lock) {
+      val current = generations[jobId] ?: return false
+      if (generation != null && current != generation) return false
+      generations.remove(jobId)
+      remove(current)
+      true
+    }
+
+  /** Claims the current attempt for cancel/discard; removes it atomically. */
+  fun claim(jobId: String, remove: (Long) -> Unit): Long? =
+    synchronized(lock) {
+      val generation = generations.remove(jobId) ?: return null
+      remove(generation)
+      generation
+    }
+
+  /** Moves state (active <-> paused) without changing the generation. */
+  fun transfer(jobId: String, move: (Long) -> Boolean): Long? =
+    synchronized(lock) {
+      val generation = generations[jobId] ?: return null
+      if (!move(generation)) return null
+      generation
+    }
+}
 
 /**
  * Shared registry + ongoing notification for active downloads (both the native
@@ -92,7 +286,16 @@ object SincDownloads {
   private val bytesTotal = ConcurrentHashMap<String, Long>()
   private val serviceStarted = AtomicBoolean(false)
   private val nextOrder = AtomicInteger(0)
-  private val nextGeneration = java.util.concurrent.atomic.AtomicLong(0)
+  private val ownership = AttemptOwnership()
+  /**
+   * One finalization critical section per stable job id. begin() takes the
+   * same lock briefly, so a publication cannot overlap the installation of a
+   * newer attempt. The lock is per job, never held while touching another job.
+   */
+  private val finalizationLocks = ConcurrentHashMap<String, Any>()
+
+  private fun finalizationLock(jobId: String): Any =
+    finalizationLocks.computeIfAbsent(jobId) { Any() }
 
   /** Notification ids, allocated per job attempt so retries never collide. */
   private val progressNotifIds = ConcurrentHashMap<String, Int>()
@@ -160,30 +363,35 @@ object SincDownloads {
     kill: () -> Unit,
     cleanup: () -> Unit = {},
   ): Long {
-    val generation = nextGeneration.incrementAndGet()
-    // A re-entrant start for the same job must stop the old transfer before it
-    // replaces the handle; otherwise the old process can keep writing/publish
-    // after the new attempt has taken over the job id.
-    active.put(
-      jobId,
-      Job(
-        title,
-        artist,
-        artworkUrl,
-        nextOrder.getAndIncrement().toLong(),
-        generation,
-        kill,
-        cleanup,
-      ),
-    )?.let { previous ->
+    // Generation installation and the active/paused map swap are one critical
+    // section. An old attempt's end() either wins before this and is harmless,
+    // or loses and can no longer remove this job.
+    var previous: Job? = null
+    val generation = synchronized(finalizationLock(jobId)) {
+      ownership.begin(jobId) { generation ->
+        previous = active.put(
+          jobId,
+          Job(
+            title,
+            artist,
+            artworkUrl,
+            nextOrder.getAndIncrement().toLong(),
+            generation,
+            kill,
+            cleanup,
+          ),
+        )
+        // A resume replaces the paused handle with the new attempt; leaving
+        // the old entry behind made a later cancel hit only one of the two maps.
+        paused.remove(jobId)
+      }
+    }
+    previous?.let {
       try {
-        previous.kill()
+        it.kill()
       } catch (_: Exception) {
       }
     }
-    // A resume replaces the paused handle with the new attempt; leaving the
-    // old entry behind made a later cancel hit only one of the two maps.
-    paused.remove(jobId)
     progress[jobId] = 0
     stages.remove(jobId)
     indeterminate.remove(jobId)
@@ -201,7 +409,7 @@ object SincDownloads {
 
   /** True while [generation] still owns the stable job id. */
   fun isCurrent(jobId: String, generation: Long): Boolean =
-    (active[jobId] ?: paused[jobId])?.generation == generation
+    ownership.isCurrent(jobId, generation)
 
   fun update(jobId: String, percent: Int) {
     if (!active.containsKey(jobId)) return
@@ -230,42 +438,67 @@ object SincDownloads {
   }
 
   fun attachKill(jobId: String, kill: () -> Unit) {
-    val job = active[jobId] ?: paused[jobId] ?: return
-    if (active.containsKey(jobId)) active[jobId] = job.copy(kill = kill)
-    if (paused.containsKey(jobId)) paused[jobId] = job.copy(kill = kill)
+    ownership.transfer(jobId) {
+      active[jobId]?.let { active[jobId] = it.copy(kill = kill) }
+      paused[jobId]?.let { paused[jobId] = it.copy(kill = kill) }
+      true
+    }
   }
 
   /** Attaches a best-effort cleanup for files created after the job began. */
   fun attachCleanup(jobId: String, cleanup: () -> Unit) {
-    val job = active[jobId] ?: paused[jobId] ?: return
-    if (active.containsKey(jobId)) active[jobId] = job.copy(cleanup = cleanup)
-    if (paused.containsKey(jobId)) paused[jobId] = job.copy(cleanup = cleanup)
+    ownership.transfer(jobId) {
+      active[jobId]?.let { active[jobId] = it.copy(cleanup = cleanup) }
+      paused[jobId]?.let { paused[jobId] = it.copy(cleanup = cleanup) }
+      true
+    }
   }
 
   fun pause(jobId: String) {
-    val job = active.remove(jobId) ?: return
-    paused[jobId] = job
-    job.kill()
-    postAction(jobId, "paused")
+    var pausedJob: Job? = null
+    val generation = ownership.transfer(jobId) {
+      val job = active.remove(jobId) ?: return@transfer false
+      paused[jobId] = job
+      pausedJob = job
+      true
+    } ?: return
+    pausedJob?.let {
+      try {
+        it.kill()
+      } catch (_: Exception) {
+      }
+    }
+    // A retry may have installed a newer generation while the old process was
+    // being killed; do not emit a stale pause action for it.
+    if (ownership.isCurrent(jobId, generation)) postAction(jobId, "paused")
     refresh()
   }
 
   fun cancel(jobId: String) {
-    val job = active.remove(jobId) ?: paused.remove(jobId) ?: return
-    progress.remove(jobId)
-    stages.remove(jobId)
-    indeterminate.remove(jobId)
-    bytesDone.remove(jobId)
-    bytesTotal.remove(jobId)
-    job.kill()
+    var job: Job? = null
+    val generation = ownership.claim(jobId) {
+      job = active.remove(jobId) ?: paused.remove(jobId)
+      paused.remove(jobId)
+      progress.remove(jobId)
+      stages.remove(jobId)
+      indeterminate.remove(jobId)
+      bytesDone.remove(jobId)
+      bytesTotal.remove(jobId)
+    } ?: return
+    val claimed = job ?: return
+    // A publication may have completed just before cancellation. Remove its
+    // exact MediaStore row instead of leaving an orphan. The generation check
+    // ensures this never touches a newer retry's journal.
+    cleanupJournalPublication(jobId, generation)
+    claimed.kill()
     // Cancel means "remove the partial too". Pause deliberately does not run
     // this: its `.part` is what the resume request continues from.
     try {
-      job.cleanup()
+      claimed.cleanup()
     } catch (_: Exception) {
     }
     cancelNotification(progressNotifIds.remove(jobId))
-    postResult(jobId, job, OUTCOME_CANCELLED)
+    postResult(jobId, claimed, OUTCOME_CANCELLED)
     postAction(jobId, "cancelled")
     refresh()
   }
@@ -277,19 +510,26 @@ object SincDownloads {
    * as user-cancelled.
    */
   fun discard(jobId: String) {
-    val job = active.remove(jobId) ?: paused.remove(jobId) ?: return
-    progress.remove(jobId)
-    stages.remove(jobId)
-    indeterminate.remove(jobId)
-    bytesDone.remove(jobId)
-    bytesTotal.remove(jobId)
-    try {
-      job.kill()
-    } catch (_: Exception) {
-    }
-    try {
-      job.cleanup()
-    } catch (_: Exception) {
+    var job: Job? = null
+    val generation = ownership.claim(jobId) {
+      job = active.remove(jobId) ?: paused.remove(jobId)
+      paused.remove(jobId)
+      progress.remove(jobId)
+      stages.remove(jobId)
+      indeterminate.remove(jobId)
+      bytesDone.remove(jobId)
+      bytesTotal.remove(jobId)
+    } ?: return
+    cleanupJournalPublication(jobId, generation)
+    job?.let {
+      try {
+        it.kill()
+      } catch (_: Exception) {
+      }
+      try {
+        it.cleanup()
+      } catch (_: Exception) {
+      }
     }
     // Deleting/abandoning a download cancels its live progress card. Finished
     // result cards are left alone: they are auto-dismissable and must survive
@@ -299,11 +539,14 @@ object SincDownloads {
   }
 
   fun resume(jobId: String) {
-    val job = paused.remove(jobId) ?: return
-    progress[jobId] = progress[jobId] ?: 0
-    stages.remove(jobId)
-    active[jobId] = job.copy(kill = {})
-    postAction(jobId, "resume")
+    val generation = ownership.transfer(jobId) {
+      val job = paused.remove(jobId) ?: return@transfer false
+      progress[jobId] = progress[jobId] ?: 0
+      stages.remove(jobId)
+      active[jobId] = job.copy(kill = {})
+      true
+    } ?: return
+    if (ownership.isCurrent(jobId, generation)) postAction(jobId, "resume")
     refresh()
   }
 
@@ -317,25 +560,33 @@ object SincDownloads {
     outcome: String = OUTCOME_COMPLETED,
     message: String? = null,
     generation: Long? = null,
-  ) {
+  ): Boolean {
     // A superseded native attempt settles asynchronously after its retry has
-    // already begun. It must not remove the new job or post a stale result.
-    if (generation != null && !isCurrent(jobId, generation)) return
-    val wasActive = active.containsKey(jobId)
-    val wasPaused = paused.containsKey(jobId)
-    val job = active.remove(jobId) ?: paused.remove(jobId)
-    paused.remove(jobId)
-    progress.remove(jobId)
-    stages.remove(jobId)
-    indeterminate.remove(jobId)
-    bytesDone.remove(jobId)
-    bytesTotal.remove(jobId)
+    // already begun. Validation and removal share AttemptOwnership's lock, so
+    // there is no check-then-remove window in which a new begin() can slip in.
+    var wasActive = false
+    var wasPaused = false
+    var job: Job? = null
+    val claimed = ownership.end(jobId, generation) {
+      wasActive = active.containsKey(jobId)
+      wasPaused = paused.containsKey(jobId)
+      job = active.remove(jobId) ?: paused.remove(jobId)
+      paused.remove(jobId)
+      progress.remove(jobId)
+      stages.remove(jobId)
+      indeterminate.remove(jobId)
+      bytesDone.remove(jobId)
+      bytesTotal.remove(jobId)
+    }
+    if (!claimed) return false
     cancelNotification(progressNotifIds.remove(jobId))
     // The transport aborts when the user pauses, so the module reports a
     // cancellation; that is not a user-visible result.
     val pauseAbort = outcome == OUTCOME_CANCELLED && wasPaused && !wasActive
-    if (job != null && !pauseAbort) postResult(jobId, job, outcome, message)
+    val ended = job
+    if (ended != null && !pauseAbort) postResult(jobId, ended, outcome, message)
     refresh()
+    return true
   }
 
   /**
@@ -352,95 +603,104 @@ object SincDownloads {
 
   private const val JOURNAL_DIR = "sinc_download_journal"
 
-  private fun journalFile(context: Context, jobId: String): File {
-    val safe = jobId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(120)
-    return File(File(context.filesDir, JOURNAL_DIR), "$safe.json")
-  }
+  private fun journal(context: Context): RecoveryJournal =
+    RecoveryJournal(File(context.filesDir, JOURNAL_DIR))
 
   /**
    * Records a successful publication before the native promise resolves. If
    * the process dies while JS is persisting the completed row, the next launch
    * can reconcile the artifact instead of downloading and publishing it again.
+   * The write is atomic and carries the attempt generation.
    */
   private fun writeJournal(
     context: Context,
     jobId: String,
+    generation: Long,
     source: File,
     publication: PublishResult,
     mimeType: String,
   ) {
     if (jobId.isBlank()) return
-    try {
-      val file = journalFile(context, jobId)
-      file.parentFile?.mkdirs()
-      val json = JSONObject().apply {
-        put("jobId", jobId)
-        put("localUri", source.absolutePath)
-        put("publishedName", publication.displayName)
-        put("publishedUri", publication.uri?.toString() ?: "")
-        put("mimeType", mimeType)
-        put("createdAt", System.currentTimeMillis())
-      }
-      file.writeText(json.toString())
-    } catch (e: Exception) {
-      Log.w(LOG_TAG, "could not write download journal for $jobId: ${e.message}")
+    val entry = RecoveryEntry(
+      jobId = jobId,
+      generation = generation,
+      localUri = source.absolutePath,
+      publishedName = publication.displayName,
+      publishedUri = publication.uri?.toString(),
+      mimeType = mimeType,
+      createdAt = System.currentTimeMillis(),
+    )
+    if (!journal(context).write(entry)) {
+      Log.w(LOG_TAG, "could not write download journal for $jobId")
     }
   }
 
   /**
    * Returns a reconciled completion for [jobId], or null when there is no
-   * journal entry / its artifacts are gone. The caller persists the row and
-   * then calls [ackJob].
+   * journal entry / its artifacts are gone. A corrupt journal is left alone:
+   * failing to read recovery metadata must never delete a valid published file.
+   * The caller persists the row and then calls [ackJob].
    */
   fun recoverJob(jobId: String): WritableMap? {
     val ctx = react ?: return null
-    val file = journalFile(ctx, jobId)
-    if (!file.isFile) return null
-    try {
-      val json = JSONObject(file.readText())
-      val sourcePath = json.optString("localUri")
-      val publishedUri = json.optString("publishedUri").takeIf { it.isNotBlank() }
-      val publishedName = json.optString("publishedName").takeIf { it.isNotBlank() }
-      val mimeType = json.optString("mimeType").takeIf { it.isNotBlank() }
-      val source = sourcePath.takeIf { it.isNotBlank() }?.let(::File)
-      val sourceExists = source?.isFile == true && source.length() > 0
-      val publishedExists =
-        publishedUri != null &&
-          try {
-            ctx.contentResolver.query(Uri.parse(publishedUri), arrayOf(MediaStore.MediaColumns._ID), null, null, null)
-              ?.use { it.count > 0 } ?: false
-          } catch (_: Exception) {
-            false
-          }
-      if (!sourceExists && !publishedExists) {
-        ackJob(jobId)
-        return null
-      }
-      return Arguments.createMap().apply {
-        putString(
-          "localUri",
-          if (sourceExists) "file://${source!!.absolutePath}" else publishedUri,
-        )
-        putString("publishedName", publishedName)
-        putString("publishedUri", publishedUri)
-        putString("mimeType", mimeType)
-        putDouble("sizeBytes", if (sourceExists) source!!.length().toDouble() else 0.0)
-        putString("verificationStatus", "unverified")
-        putString("verificationReason", "recovered from a completed native publication")
-      }
-    } catch (e: Exception) {
-      Log.w(LOG_TAG, "could not recover download journal for $jobId: ${e.message}")
-      ackJob(jobId)
+    val entry = journal(ctx).read(jobId) ?: return null
+    val source = File(entry.localUri)
+    val sourceExists = source.isFile && source.length() > 0
+    val publishedUri = entry.publishedUri
+    // null means "could not check": keep the journal and assume the public row
+    // may exist rather than discarding recovery metadata for a valid file.
+    val publishedExists: Boolean? =
+      publishedUri?.let {
+        try {
+          ctx.contentResolver
+            .query(Uri.parse(it), arrayOf(MediaStore.MediaColumns._ID), null, null, null)
+            ?.use { cursor -> cursor.count > 0 } ?: false
+        } catch (_: Exception) {
+          null
+        }
+      } ?: false
+    val artifactUri = entry.artifactUri(
+      publishedExists = publishedExists == true || (publishedExists == null && publishedUri != null)
+    )
+    if (artifactUri == null) {
+      journal(ctx).ack(jobId, entry.generation)
       return null
+    }
+    return Arguments.createMap().apply {
+      putString("localUri", artifactUri)
+      putString("publishedName", entry.publishedName)
+      putString("publishedUri", publishedUri)
+      putString("mimeType", entry.mimeType)
+      putDouble("sizeBytes", if (sourceExists) source.length().toDouble() else 0.0)
+      putString("verificationStatus", "unverified")
+      putString("verificationReason", "recovered from a completed native publication")
     }
   }
 
-  fun ackJob(jobId: String) {
+  fun ackJob(jobId: String, generation: Long? = null) {
     val ctx = react ?: return
     try {
-      journalFile(ctx, jobId).delete()
+      journal(ctx).ack(jobId, generation)
     } catch (_: Exception) {
       // Stale journal entries are harmless: recovery only runs for in-flight rows.
+    }
+  }
+
+  /** Removes the public copy recorded for a cancelled/abandoned attempt. */
+  private fun cleanupJournalPublication(jobId: String, generation: Long) {
+    val ctx = react ?: return
+    try {
+      val store = journal(ctx)
+      val entry = store.read(jobId) ?: return
+      // A newer retry may already have published under the same stable id.
+      if (entry.generation != generation) return
+      if (entry.publishedUri != null || entry.publishedName != null) {
+        removePublished(entry.publishedName, entry.publishedUri)
+      }
+      store.ack(jobId, generation)
+    } catch (_: Exception) {
+      // Never turn cleanup failure into a crash; the exact URI is retried on
+      // the next remove/ack path when it is still known.
     }
   }
 
@@ -458,6 +718,7 @@ object SincDownloads {
     context: Context,
     resolver: ContentResolver,
     jobId: String,
+    generation: Long,
     source: File,
     displayName: String,
     title: String?,
@@ -527,7 +788,7 @@ object SincDownloads {
           MediaScannerConnection.scanFile(context, arrayOf(storedPath), arrayOf(mime), null)
         }
         val publication = PublishResult(true, uri, uniqueName)
-        writeJournal(context, jobId, source, publication, mime)
+        writeJournal(context, jobId, generation, source, publication, mime)
         Log.d(LOG_TAG, "published '$uniqueName' ($mime, ${source.length()}B) -> $storedPath")
         return publication
       } catch (e: Exception) {
@@ -544,6 +805,33 @@ object SincDownloads {
       return PublishResult(false, displayName = safeName, error = e.message)
     }
   }
+
+  /**
+   * Runs a publication as a generation-aware transaction. Returns null when
+   * [generation] no longer owns the job (before or after the MediaStore work);
+   * a publication that became stale is removed by its exact URI/name.
+   *
+   * begin() takes the same per-job lock, so a newer attempt cannot be
+   * installed in the middle of this transaction. end()/cancel() do not take
+   * it, which is why the generation is checked again after publishing.
+   */
+  fun publishIfCurrent(
+    jobId: String,
+    generation: Long,
+    publish: () -> PublishResult,
+  ): PublishResult? =
+    synchronized(finalizationLock(jobId)) {
+      if (!ownership.isCurrent(jobId, generation)) return null
+      val result = publish()
+      if (!ownership.isCurrent(jobId, generation)) {
+        if (result.success) {
+          removePublished(result.displayName, result.uri?.toString())
+          ackJob(jobId, generation)
+        }
+        return null
+      }
+      result
+    }
 
   /** Never overwrite (or later delete) another track that happens to share a title. */
   private fun uniqueDisplayName(
