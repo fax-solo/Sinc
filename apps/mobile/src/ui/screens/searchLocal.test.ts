@@ -1,0 +1,112 @@
+import { describe, expect, it } from 'vitest';
+import type { CanonicalAlbum, CanonicalArtist, CanonicalTrack } from '@sinc/shared';
+import type { LocalPlaylist } from '../../services/library/libraryStore';
+import { searchLocalLibrary } from './searchLocal';
+
+function track(id: string, title: string, artist: string): CanonicalTrack {
+  return {
+    id,
+    title,
+    artists: [{ id: `a-${id}`, name: artist, providerIds: {}, genres: [] }],
+    durationMs: 180_000,
+    providerIds: { itunes: id },
+    explicit: false,
+  };
+}
+
+function artist(id: string, name: string): CanonicalArtist {
+  return { id, name, providerIds: {}, genres: [] };
+}
+
+function album(id: string, title: string, artistName: string): CanonicalAlbum {
+  return {
+    id,
+    title,
+    artist: { id: `a-${id}`, name: artistName, providerIds: {}, genres: [] },
+    trackCount: 1,
+    providerIds: {},
+    type: 'album',
+  };
+}
+
+function playlist(id: string, name: string, tracks: CanonicalTrack[]): LocalPlaylist {
+  return { id, name, tracks, createdAt: 0, updatedAt: 0 };
+}
+
+const base = {
+  recentlyPlayed: [] as CanonicalTrack[],
+  favorites: [] as CanonicalTrack[],
+  downloadedTracks: [] as CanonicalTrack[],
+  playlists: [] as LocalPlaylist[],
+  artists: [] as CanonicalArtist[],
+  albums: [] as CanonicalAlbum[],
+};
+
+describe('searchLocalLibrary fuzzy matching', () => {
+  it('finds a track title with a typo', () => {
+    const result = searchLocalLibrary({
+      ...base,
+      query: 'mamasota',
+      favorites: [track('1', 'Mamazota', 'Artist')],
+    });
+    expect(result.tracks.map((entry) => entry.title)).toEqual(['Mamazota']);
+  });
+
+  it('finds a track through its artist with a typo', () => {
+    const result = searchLocalLibrary({
+      ...base,
+      query: 'weeknd',
+      recentlyPlayed: [track('1', 'Starboy', 'The Weeknd')],
+    });
+    expect(result.tracks).toHaveLength(1);
+  });
+
+  it('finds artists, albums and playlists with typos', () => {
+    const result = searchLocalLibrary({
+      ...base,
+      query: 'mamazota',
+      artists: [artist('ar', 'Mamazota')],
+      albums: [album('al', 'Mamazota Live', 'Mamazota')],
+      playlists: [playlist('pl', 'Best of Mamazota', [])],
+    });
+    expect(result.artists.map((entry) => entry.name)).toEqual(['Mamazota']);
+    expect(result.albums.map((entry) => entry.title)).toEqual(['Mamazota Live']);
+    expect(result.playlists.map((entry) => entry.name)).toEqual(['Best of Mamazota']);
+  });
+
+  it('finds a playlist through one of its tracks', () => {
+    const result = searchLocalLibrary({
+      ...base,
+      query: 'mamazota',
+      playlists: [playlist('pl', 'Road trip', [track('1', 'Mamazota', 'Artist')])],
+    });
+    expect(result.playlists.map((entry) => entry.name)).toEqual(['Road trip']);
+  });
+
+  it('ranks exact matches ahead of fuzzy ones', () => {
+    const result = searchLocalLibrary({
+      ...base,
+      query: 'mamazota',
+      favorites: [track('2', 'Mamacita', 'Artist'), track('1', 'Mamazota', 'Artist')],
+    });
+    expect(result.tracks[0]?.title).toBe('Mamazota');
+  });
+
+  it('ignores unrelated entries', () => {
+    const result = searchLocalLibrary({
+      ...base,
+      query: 'mamazota',
+      favorites: [track('1', 'Completely Different', 'Nobody')],
+    });
+    expect(result.tracks).toEqual([]);
+  });
+
+  it('requires at least two characters', () => {
+    const result = searchLocalLibrary({
+      ...base,
+      query: 'm',
+      favorites: [track('1', 'Mamazota', 'Artist')],
+    });
+    expect(result.tracks).toEqual([]);
+  });
+});

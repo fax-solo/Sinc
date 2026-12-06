@@ -71,6 +71,12 @@ describe('Text Normalization and Script Utilities', () => {
     expect(original).toBe('  أم كلثوم ـ ١٠٠  ');
   });
 
+  it('treats apostrophes as elisions, not word breaks', () => {
+    expect(normalizeText("Hips Don't Lie")).toBe('hips dont lie');
+    expect(normalizeText('Hips Dont Lie')).toBe('hips dont lie');
+    expect(normalizeText('Rock ’n’ Roll')).toBe('rock n roll');
+  });
+
   it('compacts text by stripping non-alphanumerics and spaces', () => {
     expect(compactText('OT$HA')).toBe('otsha');
     expect(compactText('OT-SHA')).toBe('otsha');

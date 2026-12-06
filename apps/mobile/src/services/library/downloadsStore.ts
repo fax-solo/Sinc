@@ -55,6 +55,34 @@ export type DownloadRequestType = 'individual' | 'bulk';
 /** Content verification outcome recorded on a completed download. */
 export type DownloadVerificationStatus = 'verified' | 'unverified';
 
+/**
+ * Why a download attempt ended. Persisted so a restart (or the retry button)
+ * can tell a transient transfer failure from a file/metadata problem instead
+ * of blindly downloading the same song again.
+ */
+export type DownloadFailureCategory =
+  | 'DOWNLOAD_FAILED'
+  | 'FILE_MISSING'
+  | 'FILE_EMPTY'
+  | 'FILE_UNREADABLE'
+  | 'NO_AUDIO_STREAM'
+  | 'METADATA_UNAVAILABLE'
+  | 'DURATION_MISMATCH'
+  | 'PUBLICATION_FAILED'
+  | 'VERIFICATION_FAILED';
+
+export const DOWNLOAD_FAILURE_CATEGORIES: ReadonlySet<string> = new Set([
+  'DOWNLOAD_FAILED',
+  'FILE_MISSING',
+  'FILE_EMPTY',
+  'FILE_UNREADABLE',
+  'NO_AUDIO_STREAM',
+  'METADATA_UNAVAILABLE',
+  'DURATION_MISMATCH',
+  'PUBLICATION_FAILED',
+  'VERIFICATION_FAILED',
+]);
+
 /** True while a record still owns a queue slot or a native transfer. */
 export function isDownloadInProgress(phase: DownloadPhase): boolean {
   return (
@@ -112,6 +140,8 @@ export interface DownloadRecord {
   verificationStatus?: DownloadVerificationStatus;
   /** Why verification was skipped (e.g. no usable catalog preview). */
   verificationReason?: string;
+  /** Classified reason for the last failure; cleared on a new attempt. */
+  failureCategory?: DownloadFailureCategory;
   /** Actual Music/Sinc display name; may differ from publicFileName (m4a/webm). */
   publishedName?: string;
   /** Actual MediaStore URI; preferred over name-based cleanup. */
@@ -173,6 +203,13 @@ const PROGRESS_THROTTLE_MS = 250;
 
 /** Automatic transfer retries: two waits before the job is marked failed. */
 const RETRY_DELAYS_MS = [5_000, 15_000] as const;
+
+/**
+ * One short retry for a preview/decode failure. The downloaded file is kept,
+ * so this re-verifies the same bytes instead of transferring them again; a
+ * second failure is reported (as unverified/failed) instead of looping.
+ */
+const VERIFICATION_RETRY_DELAY_MS = 3_000;
 
 /**
  * Two transfers at a time matches the native yt-dlp pool. More than that
@@ -507,6 +544,11 @@ function normalizeDownloadRecord(value: unknown): DownloadRecord | null {
       : undefined;
   const verificationReason =
     typeof value.verificationReason === 'string' ? value.verificationReason : undefined;
+  const failureCategory =
+    typeof value.failureCategory === 'string' &&
+    DOWNLOAD_FAILURE_CATEGORIES.has(value.failureCategory)
+      ? (value.failureCategory as DownloadFailureCategory)
+      : undefined;
 
   return {
     ...(value as unknown as DownloadRecord),
@@ -517,6 +559,7 @@ function normalizeDownloadRecord(value: unknown): DownloadRecord | null {
     allowEngine,
     verificationStatus,
     verificationReason,
+    failureCategory,
   };
 }
 
@@ -728,13 +771,20 @@ export const DURATION_TOLERANCE_RATIO = 0.04;
 export const TRUNCATED_DURATION_RATIO = 0.5;
 
 export interface ValidationDiagnostic {
-  status: 'validation_passed' | 'validation_failed';
+  /**
+   * `validation_unverified` means the file is readable audio but a metadata
+   * signal (usually duration) could not be read. It is NOT a failed file and
+   * must not trigger a redownload; it is published with an honest
+   * "unverified" status instead.
+   */
+  status: 'validation_passed' | 'validation_unverified' | 'validation_failed';
   reason?:
     | 'duration_mismatch'
     | 'truncated_file'
     | 'incorrect_version'
     | 'invalid_audio'
     | 'missing_metadata'
+    | 'metadata_unavailable'
     | 'ffprobe_failure'
     | 'post_processing_failure';
   sourceDuration?: number;
@@ -798,28 +848,19 @@ export function validateDownloadDuration(
   }
 
   if (!durationMs || durationMs <= 0) {
-    if (expectedDurationMs && expectedDurationMs > 0) {
-      return {
-        status: 'validation_failed',
-        reason: 'ffprobe_failure',
-        sourceDuration: expectedSec,
-        downloadedDuration: 0,
-        difference: expectedSec,
-        differencePercentage: 100,
-        validationPolicy: 'duration_tolerance_v2',
-        fileReadable: true,
-        hasAudioStream: true,
-        message: 'Could not determine audio duration from probe',
-      };
-    }
+    // The file exists, is readable and has an audio stream; only the duration
+    // metadata is missing. That is not evidence of a bad download and must
+    // never delete the file or trigger another transfer. It is published as
+    // unverified with an explicit reason.
     return {
-      status: 'validation_failed',
-      reason: 'missing_metadata',
+      status: 'validation_unverified',
+      reason: 'metadata_unavailable',
+      sourceDuration: expectedSec,
       downloadedDuration: 0,
       validationPolicy: 'duration_tolerance_v2',
       fileReadable: true,
       hasAudioStream: true,
-      message: 'Duration unknown and no catalog reference available',
+      message: 'Audio duration metadata is unavailable; the file is readable audio',
     };
   }
 
@@ -1011,6 +1052,98 @@ export function isAudioMismatchError(err: unknown): boolean {
   return errorMatches(err, AUDIO_MISMATCH_CODES);
 }
 
+interface ParsedValidationDiagnostic {
+  reason?: string;
+  fileReadable?: boolean;
+  hasAudioStream?: boolean;
+}
+
+/** Native rejects `DOWNLOAD_UNVERIFIED` with the diagnostic JSON as message. */
+function parseValidationDiagnostic(err: unknown): ParsedValidationDiagnostic {
+  const message = err instanceof Error ? err.message : String(err ?? '');
+  const start = message.indexOf('{');
+  if (start >= 0) {
+    try {
+      const parsed = JSON.parse(message.slice(start)) as Record<string, unknown>;
+      return {
+        reason: typeof parsed.reason === 'string' ? parsed.reason : undefined,
+        fileReadable: typeof parsed.fileReadable === 'boolean' ? parsed.fileReadable : undefined,
+        hasAudioStream:
+          typeof parsed.hasAudioStream === 'boolean' ? parsed.hasAudioStream : undefined,
+      };
+    } catch {
+      // Fall through to the tolerant field scan below.
+    }
+  }
+  const reason = /"reason"\s*:\s*"([^"]+)"/.exec(message)?.[1];
+  const fileReadable = /"fileReadable"\s*:\s*(true|false)/.exec(message)?.[1];
+  const hasAudioStream = /"hasAudioStream"\s*:\s*(true|false)/.exec(message)?.[1];
+  return {
+    reason,
+    fileReadable: fileReadable === undefined ? undefined : fileReadable === 'true',
+    hasAudioStream: hasAudioStream === undefined ? undefined : hasAudioStream === 'true',
+  };
+}
+
+/**
+ * Turns a native/bridge rejection into a stable category. The same physical
+ * failure can arrive as a code, a message, or a diagnostic JSON blob, so all
+ * three shapes are understood here rather than at every call site.
+ */
+export function classifyDownloadFailure(err: unknown): DownloadFailureCategory {
+  const code = errorCode(err).toUpperCase();
+  const message = err instanceof Error ? err.message : String(err ?? '');
+  const lower = message.toLowerCase();
+
+  if (code === 'PUBLISH_FAILED' || lower.includes('publish')) return 'PUBLICATION_FAILED';
+  if (AUDIO_MISMATCH_CODES.has(code) || lower.includes('audio_mismatch')) {
+    return 'VERIFICATION_FAILED';
+  }
+  if (
+    VERIFICATION_INFRA_CODES.has(code) ||
+    /preview_(fetch|decode)_failed|decode_failed/.test(lower)
+  ) {
+    return 'VERIFICATION_FAILED';
+  }
+  if (
+    code === 'DOWNLOAD_UNVERIFIED' ||
+    lower.includes('download_unverified') ||
+    lower.startsWith('{')
+  ) {
+    const diagnostic = parseValidationDiagnostic(err);
+    switch (diagnostic.reason) {
+      case 'ffprobe_failure':
+      case 'missing_metadata':
+      case 'metadata_unavailable':
+        return 'METADATA_UNAVAILABLE';
+      case 'invalid_audio':
+        if (diagnostic.fileReadable === false) return 'FILE_UNREADABLE';
+        if (diagnostic.hasAudioStream === false) return 'NO_AUDIO_STREAM';
+        return 'VERIFICATION_FAILED';
+      case 'truncated_file':
+      case 'duration_mismatch':
+      case 'incorrect_version':
+        return 'DURATION_MISMATCH';
+      default:
+        return 'VERIFICATION_FAILED';
+    }
+  }
+  if (/no audio stream/.test(lower)) return 'NO_AUDIO_STREAM';
+  if (/empty file|zero bytes|file is empty/.test(lower)) return 'FILE_EMPTY';
+  if (/no such file|file not found|missing file|enoent/.test(lower)) return 'FILE_MISSING';
+  if (/not readable|unreadable|invalid audio/.test(lower)) return 'FILE_UNREADABLE';
+  return 'DOWNLOAD_FAILED';
+}
+
+/**
+ * Only these categories may re-run a transfer automatically. A metadata or
+ * duration verdict describes the finished file; downloading the same song
+ * again cannot fix it and used to create duplicate downloads.
+ */
+export function isRetryableFailureCategory(category: DownloadFailureCategory): boolean {
+  return category === 'DOWNLOAD_FAILED' || category === 'VERIFICATION_FAILED';
+}
+
 /** Preview fetch/decode or full-file decode failed; this is not a mismatch. */
 export function isVerificationInfraError(err: unknown): boolean {
   return errorMatches(err, VERIFICATION_INFRA_CODES);
@@ -1039,6 +1172,37 @@ function verificationFailureMessage(err: unknown): string {
   const message = err instanceof Error ? err.message.trim() : '';
   if (message) return message;
   return 'The downloaded audio did not match the selected song. Please try again.';
+}
+
+/** User-facing message for a classified failure (never raw diagnostic JSON). */
+function downloadFailureMessage(err: unknown, category: DownloadFailureCategory): string {
+  switch (category) {
+    case 'METADATA_UNAVAILABLE':
+      return 'The audio downloaded, but its duration metadata could not be read. It will not be downloaded again automatically.';
+    case 'DURATION_MISMATCH': {
+      const diagnostic = parseValidationDiagnostic(err);
+      const detail = diagnostic.reason?.replace(/_/g, ' ');
+      return detail
+        ? `The downloaded audio length does not match this song (${detail}).`
+        : 'The downloaded audio length does not match this song.';
+    }
+    case 'FILE_UNREADABLE':
+      return 'The downloaded file is not readable audio.';
+    case 'NO_AUDIO_STREAM':
+      return 'The downloaded file contains no audio stream.';
+    case 'FILE_EMPTY':
+      return 'The downloaded file is empty.';
+    case 'FILE_MISSING':
+      return 'The downloaded file is missing.';
+    case 'PUBLICATION_FAILED':
+      return err instanceof Error && err.message
+        ? err.message
+        : 'Could not publish the download to Music/Sinc.';
+    case 'VERIFICATION_FAILED':
+      return verificationFailureMessage(err);
+    default:
+      return err instanceof Error && err.message ? err.message : 'Download failed';
+  }
 }
 
 /** A pause/cancel can beat the native action event to JS; never mark it failed. */
@@ -1133,6 +1297,54 @@ export const useDownloadsStore = create<DownloadsState>()(
         set({ downloads, downloadedIds: deriveDownloadedIds(downloads) });
       };
 
+      /**
+       * Idempotent completion: a row that is already completed with a real
+       * file is never reopened or counted twice. Native recovery and the
+       * normal success path both funnel through here.
+       */
+      const completeRecord = (jobId: string, patch: Partial<DownloadRecord>): void => {
+        const current = get().downloads.find((d) => d.jobId === jobId);
+        if (current?.phase === 'completed' && current.localUri) return;
+        upsert(jobId, {
+          phase: 'completed',
+          progress: 100,
+          completedAt: current?.completedAt ?? Date.now(),
+          attempts: 0,
+          retryAt: undefined,
+          error: undefined,
+          failureCategory: undefined,
+          ...patch,
+        });
+        useDownloadProgressStore.getState().clearProgress(jobId);
+        ackNativeJob(jobId);
+      };
+
+      /**
+       * A finished publication may exist even though this attempt reported a
+       * verification/metadata failure. The native recovery journal is the
+       * authority on that: reconcile instead of downloading the same song
+       * again. Returns true when the row was completed from the journal.
+       */
+      const reconcileNativeCompletion = async (
+        jobId: string,
+        track: CanonicalTrack
+      ): Promise<boolean> => {
+        const recovered = await (
+          nativeBridge.downloader.recover?.(jobId) ?? Promise.resolve(null)
+        ).catch(() => null);
+        if (!recovered?.localUri) return false;
+        completeRecord(jobId, {
+          track,
+          localUri: recovered.localUri,
+          sizeBytes: recovered.sizeBytes,
+          verificationStatus: recovered.verificationStatus ?? 'unverified',
+          verificationReason: recovered.verificationReason,
+          publishedName: recovered.publishedName,
+          publishedUri: recovered.publishedUri,
+        });
+        return true;
+      };
+
       // Per-job throttle: with 2+ concurrent transfers a single timestamp
       // made every event within 250 ms of *any other* job's update drop,
       // which looked like frozen progress bars on all but one download.
@@ -1205,6 +1417,12 @@ export const useDownloadsStore = create<DownloadsState>()(
           // completed row with no localUri is a repair case, not a reason to
           // tell the user the song is already downloaded.
           if (existing?.phase === 'completed' && existing.localUri) return;
+          // A failed row may still have a valid published artifact (e.g. the
+          // verification step failed after publication). Reconcile before
+          // starting another transfer.
+          if (existing?.phase === 'failed' && (await reconcileNativeCompletion(jobId, track))) {
+            return;
+          }
           if (hasScheduledDownload(jobId)) return;
           // Retries and resumes continue from any surviving `.part` rather
           // than trashing bytes the first attempt already transferred.
@@ -1349,9 +1567,15 @@ export const useDownloadsStore = create<DownloadsState>()(
                 const audioMismatch = isAudioMismatchError(directErr);
                 const unverified =
                   code === 'DOWNLOAD_UNVERIFIED' || /^DOWNLOAD_UNVERIFIED/.test(message);
+                const metadataUnavailable =
+                  classifyDownloadFailure(directErr) === 'METADATA_UNAVAILABLE';
                 const definitiveHttp =
                   status != null && !isTransientHttpStatus(status) && status >= 400;
-                const rejectedSource = definitiveHttp || unverified || audioMismatch;
+                // Missing duration metadata is not evidence that this URL is
+                // the wrong file: falling through to the engine would
+                // download the song a second time for no reason.
+                const rejectedSource =
+                  !metadataUnavailable && (definitiveHttp || unverified || audioMismatch);
                 if (!rejectedSource) throw directErr; // network errors: retry/park loop keeps the resume
                 // A definitive `HTTP_<code>` means the file host rejected THIS
                 // url (401/403 auth, 404 taken-down, etc.). `DOWNLOAD_UNVERIFIED`
@@ -1390,21 +1614,19 @@ export const useDownloadsStore = create<DownloadsState>()(
                   directJobSources.delete(jobId);
                   waitingForConnection.delete(jobId);
                   useDownloadProgressStore.getState().clearProgress(jobId);
-                  upsert(jobId, {
-                    phase: 'completed',
-                    progress: 100,
+                  completeRecord(jobId, {
                     localUri: result.localUri,
                     sizeBytes: result.sizeBytes,
                     provider: direct.provider,
-                    completedAt: Date.now(),
-                    attempts: 0,
-                    retryAt: undefined,
                     verificationStatus: result.verificationStatus ?? 'unverified',
-                    verificationReason: result.verificationReason,
+                    verificationReason:
+                      result.verificationReason ??
+                      (durationValidation.status === 'validation_unverified'
+                        ? durationValidation.message
+                        : undefined),
                     publishedName: result.publishedName ?? publicName,
                     publishedUri: result.publishedUri,
                   });
-                  ackNativeJob(jobId);
                   return;
                 }
               }
@@ -1456,23 +1678,15 @@ export const useDownloadsStore = create<DownloadsState>()(
               throw new Error('No downloadable source was found for this track');
             }
             waitingForConnection.delete(jobId);
-            useDownloadProgressStore.getState().clearProgress(jobId);
-            upsert(jobId, {
-              phase: 'completed',
-              progress: 100,
+            completeRecord(jobId, {
               localUri: result.localUri,
               sizeBytes: 0,
               provider: recordByJobId(jobId)?.provider ?? 'youtube',
-              completedAt: Date.now(),
-              attempts: 0,
-              retryAt: undefined,
-              error: undefined,
               verificationStatus: result.verificationStatus ?? 'unverified',
               verificationReason: result.verificationReason,
               publishedName: result.publishedName ?? publicFileName(track),
               publishedUri: result.publishedUri,
             });
-            ackNativeJob(jobId);
           };
 
           const run = async (): Promise<void> => {
@@ -1500,6 +1714,12 @@ export const useDownloadsStore = create<DownloadsState>()(
                 // action event reaches this store. Leave the row resumable
                 // instead of surfacing a user-initiated stop as a failure.
                 if (isCancelledDownloadError(err)) return;
+                // The attempt failed, but publication may already have
+                // succeeded (process death between journal write and JS
+                // persistence, or a post-publication verification error).
+                // Reuse that artifact instead of downloading the song again.
+                if (await reconcileNativeCompletion(jobId, track)) return;
+                const failureCategory = classifyDownloadFailure(err);
                 // The source downloaded successfully but its bytes are not
                 // the selected recording. The direct tier already fell through
                 // to the engine; give the engine one fresh candidate, skipping
@@ -1533,14 +1753,18 @@ export const useDownloadsStore = create<DownloadsState>()(
                     previewUrl = null;
                   }
                 }
-                if (attemptIndex < RETRY_DELAYS_MS.length && isVerificationInfraError(err)) {
-                  const delayMs = RETRY_DELAYS_MS[attemptIndex] ?? RETRY_DELAYS_MS[0];
+                // Verification infrastructure gets ONE bounded retry. It is
+                // not a reason to redownload the song repeatedly: the file is
+                // already on disk and the retry reuses it.
+                if (attemptIndex < 1 && failureCategory === 'VERIFICATION_FAILED') {
+                  const delayMs = VERIFICATION_RETRY_DELAY_MS;
                   const nextAttempt = attemptIndex + 1;
                   upsert(jobId, {
                     phase: 'source',
                     error: 'Could not verify the audio; retrying…',
                     attempts: nextAttempt,
                     retryAt: Date.now() + delayMs,
+                    failureCategory: undefined,
                   });
                   await sleepUnlessStopped(delayMs, stopped);
                   if (launchToken.get(jobId) !== token) return;
@@ -1568,7 +1792,11 @@ export const useDownloadsStore = create<DownloadsState>()(
                 // backoff; each retry resumes from the surviving `.part`.
                 // The attempt count and retry deadline are persisted, so a
                 // process death during the wait does not reset or skip it.
-                if (attemptIndex < RETRY_DELAYS_MS.length && isTransientDownloadError(err)) {
+                if (
+                  attemptIndex < RETRY_DELAYS_MS.length &&
+                  failureCategory === 'DOWNLOAD_FAILED' &&
+                  isTransientDownloadError(err)
+                ) {
                   const delayMs = RETRY_DELAYS_MS[attemptIndex] ?? RETRY_DELAYS_MS[0];
                   const nextAttempt = attemptIndex + 1;
                   upsert(jobId, {
@@ -1576,6 +1804,7 @@ export const useDownloadsStore = create<DownloadsState>()(
                     error: `Retrying in ${Math.round(delayMs / 1000)}s…`,
                     attempts: nextAttempt,
                     retryAt: Date.now() + delayMs,
+                    failureCategory: undefined,
                   });
                   await sleepUnlessStopped(delayMs, stopped);
                   if (launchToken.get(jobId) !== token) return;
@@ -1587,17 +1816,14 @@ export const useDownloadsStore = create<DownloadsState>()(
                 waitingForConnection.delete(jobId);
                 directJobSources.delete(jobId);
                 useDownloadProgressStore.getState().clearProgress(jobId);
-                const message = isFingerprintError(err)
-                  ? verificationFailureMessage(err)
-                  : err instanceof Error
-                    ? err.message
-                    : 'Download failed';
+                const message = downloadFailureMessage(err, failureCategory);
                 upsert(jobId, {
                   phase: 'failed',
                   progress: 0,
                   error: message,
                   attempts: 0,
                   retryAt: undefined,
+                  failureCategory,
                 });
                 trackAnalytics('download:failed', track.id, {
                   provider: get().getDownload(track.id)?.provider ?? 'unknown',
@@ -1761,27 +1987,15 @@ export const useDownloadsStore = create<DownloadsState>()(
               nativeBridge.downloader.recover?.(record.jobId) ?? Promise.resolve(null)
             ).catch(() => null);
             if (recovered?.localUri) {
-              const downloads = get().downloads.map((candidate) =>
-                candidate.jobId === record.jobId
-                  ? {
-                      ...candidate,
-                      phase: 'completed' as const,
-                      progress: 100,
-                      localUri: recovered.localUri,
-                      sizeBytes: recovered.sizeBytes,
-                      completedAt: candidate.completedAt ?? Date.now(),
-                      attempts: 0,
-                      retryAt: undefined,
-                      error: undefined,
-                      verificationStatus: recovered.verificationStatus ?? 'unverified',
-                      verificationReason: recovered.verificationReason,
-                      publishedName: recovered.publishedName ?? candidate.publishedName,
-                      publishedUri: recovered.publishedUri ?? candidate.publishedUri,
-                    }
-                  : candidate
-              );
-              set({ downloads, downloadedIds: deriveDownloadedIds(downloads) });
-              ackNativeJob(record.jobId);
+              completeRecord(record.jobId, {
+                track: record.track,
+                localUri: recovered.localUri,
+                sizeBytes: recovered.sizeBytes,
+                verificationStatus: recovered.verificationStatus ?? 'unverified',
+                verificationReason: recovered.verificationReason,
+                publishedName: recovered.publishedName ?? record.publishedName,
+                publishedUri: recovered.publishedUri ?? record.publishedUri,
+              });
               continue;
             }
             pendingResumes.push(

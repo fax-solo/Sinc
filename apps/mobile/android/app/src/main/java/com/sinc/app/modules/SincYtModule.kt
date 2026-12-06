@@ -652,14 +652,17 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         // Final length guard on the measured file. Use FFprobe/FFmpeg to verify
         // that the file is readable, contains an audio stream, and matches the
         // expected track length within sensible tolerances.
-        val probe = SincAudioProbe.probeAudio(result.file)
+        val probe = SincAudioProbe.probeAudioWithRetry(result.file)
         val validation = SincDownloadRules.validateAudio(
           actualMs = probe.durationMs,
           expectedMs = expectedMs,
           fileReadable = probe.readable,
           hasAudioStream = probe.hasAudioStream,
         )
-        if (!validation.isValid) {
+        // Only a genuinely bad file is deleted. Missing duration metadata is
+        // published as unverified: deleting valid audio here caused the app
+        // to download the same song again after a successful transfer.
+        if (validation.isFailed) {
           result.file.delete()
           forgetStrictResolution(query, expectedMs)
           val diagnosticJson = validation.toJson()
@@ -673,8 +676,11 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         // catalog preview before tagging or publishing it. A missing preview is
         // the only case that falls back to the metadata/length gates.
         var verificationStatus = "unverified"
-        var verificationReason: String? =
-          if (previewUrl.isNullOrBlank()) "no preview URL" else null
+        var verificationReason: String? = when {
+          !validation.metadataAvailable -> validation.message ?: "duration metadata unavailable"
+          previewUrl.isNullOrBlank() -> "no preview URL"
+          else -> null
+        }
         if (!previewUrl.isNullOrBlank()) {
           val fingerprint = SincAudioFingerprint.verify(result.file, previewUrl)
           when (fingerprint.status) {
@@ -699,30 +705,22 @@ class SincYtModule(reactContext: ReactApplicationContext) :
               )
             }
             SincAudioFingerprint.Status.DOWNLOAD_AUDIO_DECODE_FAILED -> {
-              result.file.delete()
-              throw FingerprintRejectedException(
-                "DOWNLOAD_AUDIO_DECODE_FAILED",
-                "The downloaded audio could not be decoded on this device; " +
-                  "no content mismatch was claimed (${fingerprint.reason})"
-              )
+              // Not a content mismatch and not proof that the file is bad (the
+              // platform probe already read a valid audio stream). Keep the
+              // finished file and publish it as unverified instead of forcing
+              // another download.
+              verificationReason = "download audio could not be decoded for verification"
+              Log.w(LOG_TAG, "fingerprint decode failed jobId=$jobId reason=${fingerprint.reason}")
             }
             SincAudioFingerprint.Status.PREVIEW_FETCH_FAILED -> {
-              result.file.delete()
-              // Do not discard the strict resolve here: a preview CDN/network
-              // problem says nothing about the download source.
-              throw FingerprintRejectedException(
-                "PREVIEW_FETCH_FAILED",
-                "Could not fetch the catalog preview needed to verify this download " +
-                  "(${fingerprint.reason})"
-              )
+              // A preview CDN/network problem says nothing about the download
+              // source or the finished file. Publish unverified, do not delete.
+              verificationReason = "catalog preview could not be fetched"
+              Log.w(LOG_TAG, "fingerprint preview fetch failed jobId=$jobId reason=${fingerprint.reason}")
             }
             SincAudioFingerprint.Status.PREVIEW_DECODE_FAILED -> {
-              result.file.delete()
-              throw FingerprintRejectedException(
-                "PREVIEW_DECODE_FAILED",
-                "The catalog preview could not be decoded; no content mismatch " +
-                  "was claimed (${fingerprint.reason})"
-              )
+              verificationReason = "catalog preview could not be decoded"
+              Log.w(LOG_TAG, "fingerprint preview decode failed jobId=$jobId reason=${fingerprint.reason}")
             }
             SincAudioFingerprint.Status.PREVIEW_UNAVAILABLE -> {
               verificationReason = fingerprint.reason

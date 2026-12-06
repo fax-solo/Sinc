@@ -14,15 +14,13 @@ import type {
   CanonicalPlaylist,
   CanonicalTrack,
   TrackLyrics,
-  SearchConfidence,
 } from '@sinc/shared';
-import { normalizeText } from '@sinc/shared';
+import { normalizeText, suggestSpelling } from '@sinc/shared';
 import { config } from '../../app/config';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import { useDownloadsStore } from '../../services/library/downloadsStore';
 import { deezer, isDeezerId, stripDeezerPrefix } from '../../services/providers/deezer';
 import { itunes, stripItunesPrefix } from '../../services/providers/itunes';
-import { deduplicateArtists } from './artistIdentity';
 import { artistHubService } from './artistHubService';
 import { lrclib } from '../../services/providers/lrclib';
 import { providerFetchText } from '../../services/providers/http';
@@ -1011,6 +1009,32 @@ async function buildPersonalizedSections(
   return sections;
 }
 
+/**
+ * Vocabulary for local "did you mean" corrections: everything the listener
+ * already has on this device. No network, no bundled dictionary, and the
+ * correction is only used when the literal provider search came back empty.
+ */
+function localSearchVocabulary(): string[] {
+  const library = useLibraryStore.getState();
+  const downloads = useDownloadsStore.getState().downloads;
+  const vocabulary: string[] = [];
+  for (const track of [...library.favoriteTracks, ...library.recentlyPlayed]) {
+    vocabulary.push(track.title, ...track.artists.map((artist) => artist.name));
+    if (track.album?.title) vocabulary.push(track.album.title);
+  }
+  for (const record of downloads) {
+    if (!record.track) continue;
+    vocabulary.push(record.track.title, ...record.track.artists.map((artist) => artist.name));
+  }
+  for (const artist of library.followedArtists) vocabulary.push(artist.name);
+  for (const album of library.followedAlbums) {
+    vocabulary.push(album.title);
+    if (album.artist?.name) vocabulary.push(album.artist.name);
+  }
+  for (const playlist of library.playlists) vocabulary.push(playlist.name);
+  return vocabulary;
+}
+
 /** --- the local musicApi object -------------------------------------------- */
 
 export const musicApi = {
@@ -1070,7 +1094,10 @@ export const musicApi = {
     signal?: AbortSignal,
     options?: { page?: number; limit?: number }
   ): Promise<SearchResults> {
-    return searchCatalog(query, type, signal, options);
+    return searchCatalog(query, type, signal, {
+      ...options,
+      correctQuery: (input) => suggestSpelling(input, localSearchVocabulary()),
+    });
   },
 
   async getTrack(id: string): Promise<{ track: CanonicalTrack; sources: PlaybackSource[] }> {

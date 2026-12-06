@@ -1,4 +1,4 @@
-import { normalizeText } from '@sinc/shared';
+import { scoreEntityName } from '@sinc/shared';
 import type { CanonicalAlbum, CanonicalArtist, CanonicalTrack } from '@sinc/shared';
 import type { LocalPlaylist } from '../../services/library/libraryStore';
 
@@ -11,11 +11,39 @@ export interface LocalSearchResults {
 }
 
 /**
- * Local library matching uses the same normalization as remote search so
- * Arabic diacritics, letter variants and digits behave identically offline.
+ * Best relevance of a query against several searchable names. Uses the same
+ * normalization and typo-tolerant scoring as remote search, so Arabic
+ * diacritics, letter variants, digits and small misspellings behave
+ * identically offline.
  */
-function matches(haystack: Array<string | undefined>, query: string): boolean {
-  return haystack.some((value) => (value ? normalizeText(value).includes(query) : false));
+function bestNameScore(query: string, names: Array<string | undefined>): number {
+  let best = 0;
+  for (const name of names) {
+    if (!name) continue;
+    const score = scoreEntityName(query, name);
+    if (score > best) best = score;
+  }
+  return best;
+}
+
+/** Ranks by relevance, keeps the first occurrence of each id, then limits. */
+function rankUnique<T extends { id: string }>(
+  items: T[],
+  score: (item: T) => number,
+  limit: number
+): T[] {
+  const seen = new Set<string>();
+  const scored: Array<{ item: T; index: number; score: number }> = [];
+  items.forEach((item, index) => {
+    if (seen.has(item.id)) return;
+    seen.add(item.id);
+    const value = score(item);
+    if (value > 0) scored.push({ item, index, score: value });
+  });
+  return scored
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .slice(0, limit)
+    .map((entry) => entry.item);
 }
 
 export function searchLocalLibrary(input: {
@@ -29,13 +57,13 @@ export function searchLocalLibrary(input: {
   /** Maximum matching tracks; pass Infinity for a complete browse list. */
   trackLimit?: number;
 }): LocalSearchResults {
-  const query = normalizeText(input.query);
+  const query = input.query.trim();
   const empty: LocalSearchResults = {
     tracks: [],
     artists: [],
     albums: [],
     playlists: [],
-    downloadedIds: new Set<string>(),
+    downloadedIds: new Set(),
   };
   if (query.length < 2) return empty;
 
@@ -44,31 +72,45 @@ export function searchLocalLibrary(input: {
   for (const track of [...input.downloadedTracks, ...input.favorites, ...input.recentlyPlayed]) {
     if (!knownTracks.has(track.id)) knownTracks.set(track.id, track);
   }
+  const trackNames = (track: CanonicalTrack): Array<string | undefined> => [
+    track.title,
+    track.album?.title,
+    ...track.artists.map((artist) => artist.name),
+    `${track.title} ${track.artists[0]?.name ?? ''}`,
+  ];
 
   return {
-    tracks: [...knownTracks.values()]
-      .filter((track) =>
-        matches(
-          [track.title, track.album?.title, ...track.artists.map((artist) => artist.name)],
-          query
-        )
-      )
-      .slice(0, input.trackLimit ?? 30),
-    artists: input.artists
-      .filter((artist) => matches([artist.name, ...artist.genres], query))
-      .slice(0, 12),
-    albums: input.albums
-      .filter((album) => matches([album.title, album.artist?.name], query))
-      .slice(0, 12),
-    playlists: input.playlists
-      .filter(
-        (playlist) =>
-          matches([playlist.name, playlist.description], query) ||
-          playlist.tracks.some((track) =>
-            matches([track.title, ...track.artists.map((artist) => artist.name)], query)
-          )
-      )
-      .slice(0, 12),
+    tracks: rankUnique(
+      [...knownTracks.values()],
+      (track) => bestNameScore(query, trackNames(track)),
+      input.trackLimit ?? 30
+    ),
+    artists: rankUnique(
+      input.artists,
+      (artist) => bestNameScore(query, [artist.name, ...artist.genres]),
+      12
+    ),
+    albums: rankUnique(
+      input.albums,
+      (album) => bestNameScore(query, [album.title, album.artist?.name]),
+      12
+    ),
+    playlists: rankUnique(
+      input.playlists,
+      (playlist) => {
+        const own = bestNameScore(query, [playlist.name, playlist.description]);
+        if (own > 0) return own;
+        let trackScore = 0;
+        for (const track of playlist.tracks) {
+          trackScore = Math.max(trackScore, bestNameScore(query, trackNames(track)));
+          if (trackScore > 0) break;
+        }
+        // A playlist matching through its songs is relevant, but below a
+        // playlist whose own name matches.
+        return trackScore > 0 ? Math.max(1, Math.round(trackScore * 0.5)) : 0;
+      },
+      12
+    ),
     downloadedIds,
   };
 }

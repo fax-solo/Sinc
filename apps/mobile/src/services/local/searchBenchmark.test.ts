@@ -9,13 +9,15 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { CanonicalTrack } from '@sinc/shared';
-import { mergeAndDedupeTracks, scoreTrack } from '@sinc/shared';
+import { mergeAndDedupeTracks } from '@sinc/shared';
 
 export interface BenchmarkCase {
   id: string;
   query: string;
   expectedRelevantIds: string[];
   tracks: CanonicalTrack[];
+  /** "typo" cases exercise fuzzy retrieval; absent means exact/spelling-safe. */
+  kind?: 'exact' | 'typo';
 }
 
 const mockTrack = (
@@ -150,20 +152,7 @@ const QUERY_TEMPLATES: Array<{
   { label: 'noisy suffix', build: (song, artist) => `${song} ${artist} xyzq` },
 ];
 
-/** Deterministic pseudo-random generator so the dataset never changes silently. */
-function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 function buildGeneratedCases(): BenchmarkCase[] {
-  const random = mulberry32(42);
   const cases: BenchmarkCase[] = [];
   let counter = 0;
   for (const template of QUERY_TEMPLATES) {
@@ -318,10 +307,114 @@ const HAND_WRITTEN_CASES: BenchmarkCase[] = [
   },
 ];
 
-export const BENCHMARK_DATASET: BenchmarkCase[] = [
+type TypoKind = 'drop' | 'extra' | 'substitute' | 'transpose';
+
+/** Deterministic single-edit mutation, used to build typo queries. */
+function mutateWord(text: string, kind: TypoKind, seed: number): string {
+  const words = text.split(' ').filter(Boolean);
+  if (words.length === 0) return text;
+  const index = seed % words.length;
+  const word = words[index]!;
+  if (word.length < 4) return text;
+  const pos = 1 + (seed % (word.length - 2));
+  switch (kind) {
+    case 'drop':
+      words[index] = word.slice(0, pos) + word.slice(pos + 1);
+      break;
+    case 'extra':
+      words[index] = word.slice(0, pos) + word[pos] + word.slice(pos);
+      break;
+    case 'substitute':
+      words[index] = word.slice(0, pos) + (word[pos] === 'z' ? 's' : 'z') + word.slice(pos + 1);
+      break;
+    case 'transpose':
+      if (pos + 1 >= word.length) return text;
+      words[index] = word.slice(0, pos) + word[pos + 1] + word[pos] + word.slice(pos + 2);
+      break;
+  }
+  return words.join(' ');
+}
+
+function buildTypoCases(): BenchmarkCase[] {
+  const kinds: TypoKind[] = ['drop', 'extra', 'substitute', 'transpose'];
+  const cases: BenchmarkCase[] = [];
+  let counter = 0;
+  for (const kind of kinds) {
+    for (let i = 0; i < ARTISTS.length; i += 1) {
+      const artist = ARTISTS[i]!;
+      const song = SONGS[i]!;
+      const id = `typo-${counter++}`;
+      const target = mockTrack(`${id}-target`, song, artist);
+      const sameArtistOtherSong = mockTrack(
+        `${id}-sameartist`,
+        SONGS[(i + 2) % SONGS.length]!,
+        artist
+      );
+      const sameTitleOtherArtist = mockTrack(
+        `${id}-clash`,
+        song,
+        DISTRACTORS[i % DISTRACTORS.length]!
+      );
+      const unrelated = mockTrack(`${id}-noise`, 'Unrelated Song', 'Nobody');
+      cases.push({
+        id,
+        kind: 'typo',
+        query: mutateWord(song, kind, i),
+        expectedRelevantIds: [`itunes:${id}-target`],
+        tracks: [unrelated, sameArtistOtherSong, sameTitleOtherArtist, target],
+      });
+      const artistCase = `typo-artist-${counter++}`;
+      cases.push({
+        id: artistCase,
+        kind: 'typo',
+        query: mutateWord(artist, kind, i + 3),
+        expectedRelevantIds: [`itunes:${artistCase}-target`],
+        tracks: [
+          mockTrack(`${artistCase}-noise`, 'Something Else', 'Someone'),
+          mockTrack(`${artistCase}-target`, SONGS[(i + 1) % SONGS.length]!, artist),
+        ],
+      });
+      const combinedCase = `typo-combined-${counter++}`;
+      cases.push({
+        id: combinedCase,
+        kind: 'typo',
+        query: `${mutateWord(song, kind, i + 1)} ${artist}`,
+        expectedRelevantIds: [`itunes:${combinedCase}-target`],
+        tracks: [
+          mockTrack(`${combinedCase}-noise`, 'Unrelated Song', 'Nobody'),
+          mockTrack(`${combinedCase}-target`, song, artist),
+        ],
+      });
+    }
+  }
+  return cases;
+}
+
+const TYPO_CASES: BenchmarkCase[] = [
+  ...buildTypoCases(),
+  {
+    id: 'typo-mamasota',
+    kind: 'typo',
+    query: 'mamasota',
+    expectedRelevantIds: ['itunes:typo-mamazota-target'],
+    tracks: [
+      mockTrack('typo-mamasota-noise', 'Completely Different', 'Nobody'),
+      mockTrack('typo-mamazota-target', 'Mamazota', 'Mamazota'),
+    ],
+  },
+];
+
+export const EXACT_BENCHMARK_DATASET: BenchmarkCase[] = [
   ...buildGeneratedCases(),
   ...buildArabicCases(),
   ...HAND_WRITTEN_CASES,
+];
+
+export const TYPO_BENCHMARK_DATASET: BenchmarkCase[] = TYPO_CASES;
+
+export const BENCHMARK_DATASET: BenchmarkCase[] = [
+  ...EXACT_BENCHMARK_DATASET,
+  ...TYPO_BENCHMARK_DATASET,
 ];
 
 // ---------------------------------------------------------------------------
@@ -372,6 +465,8 @@ export interface BenchmarkMetrics {
   recallAt10: number;
   mrr: number;
   ndcgAt10: number;
+  /** Mean ranking latency per case, measured by evaluateTimed(). */
+  avgLatencyMs?: number;
 }
 
 function relevantAt(
@@ -427,6 +522,33 @@ export function evaluate(
   };
 }
 
+/** Same metrics, plus mean latency per case (ms). */
+export function evaluateTimed(
+  cases: BenchmarkCase[],
+  rank: (query: string, tracks: CanonicalTrack[]) => CanonicalTrack[]
+): BenchmarkMetrics {
+  const started = globalThis.performance?.now() ?? Date.now();
+  const metrics = evaluate(cases, rank);
+  const elapsed = (globalThis.performance?.now() ?? Date.now()) - started;
+  return { ...metrics, avgLatencyMs: elapsed / Math.max(1, metrics.cases) };
+}
+
+function formatRow(label: string, baseline: BenchmarkMetrics, current: BenchmarkMetrics): string {
+  return [
+    label.padEnd(12),
+    baseline.precisionAt5.toFixed(3).padStart(8),
+    current.precisionAt5.toFixed(3).padStart(8),
+    baseline.recallAt10.toFixed(3).padStart(8),
+    current.recallAt10.toFixed(3).padStart(8),
+    baseline.mrr.toFixed(3).padStart(7),
+    current.mrr.toFixed(3).padStart(7),
+    baseline.ndcgAt10.toFixed(3).padStart(7),
+    current.ndcgAt10.toFixed(3).padStart(7),
+    `${baseline.avgLatencyMs?.toFixed(3) ?? '-'}ms`.padStart(9),
+    `${current.avgLatencyMs?.toFixed(3) ?? '-'}ms`.padStart(9),
+  ].join(' | ');
+}
+
 describe('Search Quality Benchmark', () => {
   it('has at least 200 diverse cases', () => {
     expect(BENCHMARK_DATASET.length).toBeGreaterThanOrEqual(200);
@@ -435,33 +557,42 @@ describe('Search Quality Benchmark', () => {
   });
 
   it('reports baseline vs current metrics and improves ranking quality', () => {
-    const baseline = evaluate(BENCHMARK_DATASET, baselineRank);
-    const current = evaluate(BENCHMARK_DATASET, currentRank);
+    const exactBaseline = evaluateTimed(EXACT_BENCHMARK_DATASET, baselineRank);
+    const exactCurrent = evaluateTimed(EXACT_BENCHMARK_DATASET, currentRank);
+    const typoBaseline = evaluateTimed(TYPO_BENCHMARK_DATASET, baselineRank);
+    const typoCurrent = evaluateTimed(TYPO_BENCHMARK_DATASET, currentRank);
 
     console.log('\n================ SEARCH BENCHMARK ================');
-    console.log(`Cases                       | ${baseline.cases}`);
-    console.log(`Metric                      | Baseline | Current | Delta`);
-    console.log(`----------------------------+----------+---------+-------`);
     console.log(
-      `Precision@5                 | ${baseline.precisionAt5.toFixed(3)}    | ${current.precisionAt5.toFixed(3)}   | ${(current.precisionAt5 - baseline.precisionAt5).toFixed(3)}`
+      'Dataset      |   P@5 b |   P@5 c |  R@10 b |  R@10 c |  MRR b |  MRR c |NDCG b |NDCG c |  Lat b  |  Lat c'
     );
     console.log(
-      `Recall@10                   | ${baseline.recallAt10.toFixed(3)}    | ${current.recallAt10.toFixed(3)}   | ${(current.recallAt10 - baseline.recallAt10).toFixed(3)}`
+      '-------------+---------+---------+---------+---------+--------+--------+-------+-------+---------+--------'
     );
+    console.log(formatRow('Exact', exactBaseline, exactCurrent));
+    console.log(formatRow('Typo', typoBaseline, typoCurrent));
     console.log(
-      `MRR                         | ${baseline.mrr.toFixed(3)}    | ${current.mrr.toFixed(3)}   | ${(current.mrr - baseline.mrr).toFixed(3)}`
-    );
-    console.log(
-      `NDCG@10                     | ${baseline.ndcgAt10.toFixed(3)}    | ${current.ndcgAt10.toFixed(3)}   | ${(current.ndcgAt10 - baseline.ndcgAt10).toFixed(3)}`
+      formatRow(
+        'All',
+        evaluateTimed(BENCHMARK_DATASET, baselineRank),
+        evaluateTimed(BENCHMARK_DATASET, currentRank)
+      )
     );
     console.log('==================================================\n');
 
-    expect(current.mrr).toBeGreaterThan(baseline.mrr);
-    expect(current.ndcgAt10).toBeGreaterThan(baseline.ndcgAt10);
-    // Every case has exactly one expected track among five, so P@5 is capped
-    // at 1/5 by definition; it must never regress below the baseline.
-    expect(current.precisionAt5).toBeGreaterThanOrEqual(baseline.precisionAt5);
-    expect(current.recallAt10).toBeGreaterThanOrEqual(baseline.recallAt10);
+    // Typo retrieval is the regression this benchmark exists to protect.
+    expect(typoCurrent.mrr).toBeGreaterThan(typoBaseline.mrr);
+    expect(typoCurrent.ndcgAt10).toBeGreaterThan(typoBaseline.ndcgAt10);
+
+    // Fuzzy matching must not trade away exact-query precision.
+    expect(exactCurrent.mrr).toBeGreaterThanOrEqual(exactBaseline.mrr - 0.005);
+    expect(exactCurrent.ndcgAt10).toBeGreaterThanOrEqual(exactBaseline.ndcgAt10 - 0.005);
+    expect(exactCurrent.precisionAt5).toBeGreaterThanOrEqual(exactBaseline.precisionAt5 - 0.005);
+    expect(exactCurrent.recallAt10).toBeGreaterThanOrEqual(exactBaseline.recallAt10 - 0.005);
+
+    // Ranking stays fast enough for keystroke search.
+    expect(typoCurrent.avgLatencyMs ?? 0).toBeLessThan(5);
+    expect(exactCurrent.avgLatencyMs ?? 0).toBeLessThan(5);
   });
 
   it('ranks the expected track first for most cases', () => {

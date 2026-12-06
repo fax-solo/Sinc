@@ -398,12 +398,15 @@ describe('Test D: Duration tolerance & structured diagnostics', () => {
     expect(isBadDownloadDuration(1_500_000, null)).toBe(true);
   });
 
-  it('handles missing downloaded duration (ffprobe failure)', () => {
+  it('handles missing downloaded duration as unverified metadata, not a bad file', () => {
     const diag = validateDownloadDuration(0, 180_000);
-    expect(diag.status).toBe('validation_failed');
-    expect(diag.reason).toBe('ffprobe_failure');
+    expect(diag.status).toBe('validation_unverified');
+    expect(diag.reason).toBe('metadata_unavailable');
     expect(diag.downloadedDuration).toBe(0);
-    expect(isBadDownloadDuration(0, 180_000)).toBe(true);
+    expect(diag.fileReadable).toBe(true);
+    expect(diag.hasAudioStream).toBe(true);
+    // Not provably complete, but not evidence of a bad download either.
+    expect(isBadDownloadDuration(0, 180_000)).toBe(false);
   });
 
   it('handles unreadable audio files with invalid_audio reason', () => {

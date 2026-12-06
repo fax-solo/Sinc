@@ -35,22 +35,28 @@ function foldDigit(match: string, base: number): string {
  */
 export function normalizeText(input: string): string {
   if (!input) return '';
-  return input
-    .normalize('NFKD')
-    .replace(/\p{M}+/gu, '')
-    .replace(ARABIC_MARKS, '')
-    .replace(/[\u0622\u0623\u0625\u0671]/g, '\u0627')
-    .replace(/[\u0629\u06C0\u06C2\u06D5]/g, '\u0647')
-    .replace(/[\u0649\u06CC\u06C1\u06D2]/g, '\u064A')
-    .replace(/\u06A9/g, '\u0643')
-    .replace(/\u0640/g, '')
-    .replace(ARABIC_INDIC_DIGITS, (digit) => foldDigit(digit, 0x0660))
-    .replace(EXTENDED_ARABIC_INDIC_DIGITS, (digit) => foldDigit(digit, 0x06f0))
-    .replace(/\$/g, 's')
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim()
-    .replace(/\s+/g, ' ');
+  return (
+    input
+      .normalize('NFKD')
+      .replace(/\p{M}+/gu, '')
+      .replace(ARABIC_MARKS, '')
+      .replace(/[\u0622\u0623\u0625\u0671]/g, '\u0627')
+      .replace(/[\u0629\u06C0\u06C2\u06D5]/g, '\u0647')
+      .replace(/[\u0649\u06CC\u06C1\u06D2]/g, '\u064A')
+      .replace(/\u06A9/g, '\u0643')
+      .replace(/\u0640/g, '')
+      .replace(ARABIC_INDIC_DIGITS, (digit) => foldDigit(digit, 0x0660))
+      .replace(EXTENDED_ARABIC_INDIC_DIGITS, (digit) => foldDigit(digit, 0x06f0))
+      .replace(/\$/g, 's')
+      // Apostrophes are elisions, not word breaks: "Don't" must normalize to
+      // "dont" so it matches "Dont". Turning them into a space produced
+      // "don t" and made the two spellings unrelated.
+      .replace(/['\u2018\u2019\u201B\u02BC`]/g, '')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim()
+      .replace(/\s+/g, ' ')
+  );
 }
 
 /**
