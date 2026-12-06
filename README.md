@@ -10,11 +10,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/fax-solo/Sinc/releases/latest"><img src="https://img.shields.io/badge/Release-v0.4.4-1ED760?style=for-the-badge&logo=android&logoColor=white" alt="Latest Release" /></a>
+  <a href="https://github.com/fax-solo/Sinc/releases/latest"><img src="https://img.shields.io/badge/Release-v0.4.5-1ED760?style=for-the-badge&logo=android&logoColor=white" alt="Latest Release" /></a>
   <a href="#architecture"><img src="https://img.shields.io/badge/Platform-Android_8.0+-black?style=for-the-badge&logo=android" alt="Android 8.0+" /></a>
   <a href="#developer-guide"><img src="https://img.shields.io/badge/React_Native-0.75-61DAFB?style=for-the-badge&logo=react&logoColor=black" alt="React Native 0.75" /></a>
   <a href="#developer-guide"><img src="https://img.shields.io/badge/TypeScript-5.7-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript 5.7" /></a>
-  <a href="#developer-guide"><img src="https://img.shields.io/badge/Tests-935_Passing_(100%25)-43E58B?style=for-the-badge&logo=jest&logoColor=white" alt="935 Tests Passing" /></a>
+  <a href="#developer-guide"><img src="https://img.shields.io/badge/Tests-949_Passing_(100%25)-43E58B?style=for-the-badge&logo=jest&logoColor=white" alt="949 Tests Passing" /></a>
   <a href="#privacy--security"><img src="https://img.shields.io/badge/Privacy-100%25_Local_First-purple?style=for-the-badge" alt="100% Local-First" /></a>
 </p>
 
@@ -256,7 +256,7 @@ Sinc separates **catalog metadata** from **audio stream resolution**:
 ### For Android Users (Recommended)
 
 1. Navigate to the [**Latest Sinc Release**](https://github.com/fax-solo/Sinc/releases/latest).
-2. Download the `sinc-0.4.4-*.apk` file.
+2. Download the `sinc-0.4.5-*.apk` file.
 3. Open the downloaded APK on your Android device. If prompted, grant permission to install apps from your browser or file manager.
 4. Launch **Sinc** and enjoy your music!
 
@@ -349,7 +349,7 @@ Sinc is designed to work completely out-of-the-box without required environment 
 
 | Setting / Variable    | Location                                         | Default       | Purpose                                                                  |
 | --------------------- | ------------------------------------------------ | ------------- | ------------------------------------------------------------------------ |
-| `APP_VERSION`         | `apps/mobile/src/services/updates/appUpdates.ts` | `0.4.4`       | Application release version used by update checker and CI release tagger |
+| `APP_VERSION`         | `apps/mobile/src/services/updates/appUpdates.ts` | `0.4.5`       | Application release version used by update checker and CI release tagger |
 | `DEFAULT_TEMPERATURE` | `apps/mobile/src/services/local/tasteProfile.ts` | `0.7`         | Discovery temperature balancing familiar and new music                   |
 | `DOWNLOAD_DIR`        | Android Storage                                  | `Music/Sinc/` | Destination folder for exported `.m4a` and `.mp3` files                  |
 | `LASTFM_API_KEY`      | Optional / Local Settings                        | `""`          | Optional API key to fetch extended Last.fm global playcounts             |
@@ -431,6 +431,13 @@ Sinc/
   - Typo correction derived from the result pool (Damerau-Levenshtein + provider position + popularity evidence) even when the literal query returns many results.
   - Provider-attributed popularity (Deezer rank, Audius plays/favorites, Deezer fans, Audius followers) normalized per provider and applied as a bounded ranking lift; missing popularity stays neutral.
   - Popularity-aware ranking for tracks, artists, albums and playlists, plus a confidence-gated Top result card.
+- [x] **v0.4.5 — Publication Engine & Search Ranking Rework**:
+  - One audio-format model (container, codec, extension, MIME, platform compatibility) replaces scattered extension/MIME guessing; unknown files are never labelled MP3.
+  - Platform-driven MediaStore compatibility via Android's own MimeTypeMap, with bounded automatic fallback: validated lossless Ogg remux first, then AAC/MP4, then a second publication attempt.
+  - Race-safe conversion artifacts (unique per job/generation, reserved target names, atomic replacement, validated before the original is removed).
+  - Pending recovery journal plus native republish: a failed MediaStore insert no longer forces another audio download.
+  - Explicit ranking features and a corrected-title tier with artist confirmation; shared entity ranking for artists, albums and playlists.
+  - Development-only ranking diagnostics, and a Top Result card that is never duplicated in the song list.
 - [ ] **v0.5.0 (In Progress)**:
   - Last.fm and ListenBrainz background scrobbling.
   - Offline lyrics caching.
