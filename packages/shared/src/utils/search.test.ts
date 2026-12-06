@@ -48,6 +48,29 @@ describe('Text Normalization and Script Utilities', () => {
     expect(normalizeText('منى')).toBe('مني');
   });
 
+  it('folds alef variants and Persian kaf without destroying distinct letters', () => {
+    expect(normalizeText('أحمد')).toBe('احمد');
+    expect(normalizeText('إبراهيم')).toBe('ابراهيم');
+    expect(normalizeText('آخر')).toBe('اخر');
+    expect(normalizeText('کتاب')).toBe('كتاب');
+    // Distinct Persian letters must stay distinct (no false matches).
+    expect(normalizeText('پدر')).not.toBe(normalizeText('بدر'));
+    expect(normalizeText('گل')).not.toBe(normalizeText('کل'));
+  });
+
+  it('folds Arabic-Indic and Extended Arabic-Indic digits to Latin digits', () => {
+    expect(normalizeText('شارع ٥')).toBe('شارع 5');
+    expect(normalizeText('۲۰۲۶')).toBe('2026');
+    expect(normalizeText('Track ٠١')).toBe('track 01');
+  });
+
+  it('is idempotent and never mutates the displayed input', () => {
+    const original = '  أم كلثوم ـ ١٠٠  ';
+    const once = normalizeText(original);
+    expect(normalizeText(once)).toBe(once);
+    expect(original).toBe('  أم كلثوم ـ ١٠٠  ');
+  });
+
   it('compacts text by stripping non-alphanumerics and spaces', () => {
     expect(compactText('OT$HA')).toBe('otsha');
     expect(compactText('OT-SHA')).toBe('otsha');
@@ -199,4 +222,3 @@ describe('Personalized Search Ranking', () => {
     expect(ranked[0]?.matchReasons.some((r) => r.startsWith('personal_affinity'))).toBe(false);
   });
 });
-

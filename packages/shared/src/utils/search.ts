@@ -53,28 +53,41 @@ export const KNOWN_VERSION_TAGS = [
 ] as const;
 
 /**
- * Detects version tags in a title or query string.
+ * Detects version tags only where they actually signal a version: inside
+ * parentheses/brackets, after a dash, or as a trailing word. A song literally
+ * titled "Live Forever" is not a live version.
  */
 export function detectVersion(text: string): string | null {
-  const norm = ` ${normalizeText(text)} `;
+  if (!text) return null;
+  const norm = normalizeText(text);
+  const groups = [...text.matchAll(/[([{]([^)\]}]*)[)\]}]/g)].map((match) =>
+    normalizeText(match[1] ?? '')
+  );
+  const dashIndex = norm.lastIndexOf(' - ');
+  const tail = dashIndex >= 0 ? norm.slice(dashIndex + 3) : '';
   for (const tag of KNOWN_VERSION_TAGS) {
-    const pattern = ` ${normalizeText(tag)} `;
-    if (norm.includes(pattern)) {
-      return tag;
-    }
+    const normalizedTag = normalizeText(tag);
+    if (!normalizedTag) continue;
+    if (groups.some((group) => group.includes(normalizedTag))) return tag;
+    if (tail.includes(normalizedTag)) return tag;
+    if (norm.endsWith(` ${normalizedTag}`)) return tag;
   }
   return null;
 }
 
 /**
- * Strips known version tags and parentheticals to extract the core stem.
+ * Strips parentheticals and a trailing version tag to extract the core stem.
+ * Unlike a blind keyword strip, "Live Forever" keeps its title.
  */
 export function extractBaseStem(title: string): string {
-  // Strip content in parentheses / brackets
   const withoutParens = title.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ');
   let norm = normalizeText(withoutParens);
   for (const tag of KNOWN_VERSION_TAGS) {
-    norm = norm.replace(new RegExp(`\\b${normalizeText(tag)}\\b`, 'g'), ' ');
+    const normalizedTag = normalizeText(tag);
+    if (normalizedTag && norm.endsWith(` ${normalizedTag}`)) {
+      norm = norm.slice(0, -(normalizedTag.length + 1));
+      break;
+    }
   }
   return norm.trim().replace(/\s+/g, ' ');
 }
@@ -162,153 +175,274 @@ export function stringSimilarity(a: string, b: string): number {
   return Math.max(0, 1.0 - dist / maxLen);
 }
 
+const SEARCH_STOPWORDS = new Set([
+  'the',
+  'a',
+  'an',
+  'and',
+  '&',
+  'of',
+  'feat',
+  'ft',
+  'featuring',
+  'with',
+  'by',
+  'vs',
+]);
+
+function isMeaningfulToken(token: string): boolean {
+  return token.length > 1 && !SEARCH_STOPWORDS.has(token);
+}
+
+/** Best similarity between one query token and a list of candidate tokens. */
+function tokenMatchScore(token: string, candidates: string[]): number {
+  let best = 0;
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (candidate === token) return 1;
+    if (token.length > 3 && candidate.startsWith(token)) {
+      best = Math.max(best, 0.92);
+      continue;
+    }
+    if (candidate.length > 3 && token.startsWith(candidate)) {
+      best = Math.max(best, 0.9);
+      continue;
+    }
+    const maxLen = Math.max(token.length, candidate.length);
+    if (maxLen > 0) {
+      best = Math.max(best, Math.max(0, 1 - levenshteinDistance(token, candidate) / maxLen));
+    }
+  }
+  return best;
+}
+
+/** Exact identifier matches (ISRC or MusicBrainz recording MBID) outrank text. */
+function identifierBoost(query: string, track: CanonicalTrack): { score: number; reason?: string } {
+  const compactQuery = query.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  const compactIsrc = track.isrc?.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  if (compactIsrc && compactQuery === compactIsrc) {
+    return { score: 200, reason: 'isrc_identifier_match' };
+  }
+  const mbid = track.providerIds['musicbrainz']?.toLowerCase();
+  if (mbid && query.trim().toLowerCase() === mbid) {
+    return { score: 200, reason: 'musicbrainz_identifier_match' };
+  }
+  return { score: 0 };
+}
+
 /**
- * Scores a track against the parsed search query.
+ * Scores a track against the parsed search query using transparent,
+ * deterministic signals: title tiers, artist identity, token coverage, album
+ * relevance, version awareness, identifier matches and provider confidence.
  */
 export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTrack): ScoredTrack {
   const parsed = typeof query === 'string' ? parseQuery(query) : query;
   const qNorm = parsed.normalized;
-  const trackTitleNorm = normalizeText(track.title);
+  const qTokens = parsed.tokens.filter((token) => !SEARCH_STOPWORDS.has(token));
+  const titleNorm = normalizeText(track.title);
   const baseTitleNorm = extractBaseStem(track.title);
-  const primaryArtist = track.artists[0]?.name ? normalizeText(track.artists[0].name) : '';
-  const allArtists = track.artists.map((a) => normalizeText(a.name));
-  const trackVersion = detectVersion(track.title);
+  const artistNorms = track.artists.map((artist) => normalizeText(artist.name));
+  const primaryArtist = artistNorms[0] ?? '';
+  const albumTitle = normalizeText(track.album?.title ?? '');
+  const albumArtist = normalizeText(track.album?.artist?.name ?? '');
+  const trackVersion =
+    detectVersion(track.title) ?? (track.album?.title ? detectVersion(track.album.title) : null);
+  const titleTokens = tokenize(track.title);
+  const artistTokens = artistNorms.flatMap((name) => name.split(' ').filter(Boolean));
 
   let score = 0;
   const matchReasons: string[] = [];
+  let titleMatched = false;
+  let artistMatched = false;
 
-  // 1. Exact Full Query Matches
-  if (trackTitleNorm === qNorm) {
-    score += 120;
-    matchReasons.push('exact_title');
-  } else if (baseTitleNorm === qNorm) {
-    score += 110;
-    matchReasons.push('exact_base_title');
-  } else if (trackTitleNorm.startsWith(qNorm)) {
-    score += 85;
-    matchReasons.push('title_starts_with');
-  } else if (trackTitleNorm.includes(qNorm)) {
-    score += 65;
-    matchReasons.push('title_contains');
+  const identifier = identifierBoost(parsed.raw, track);
+  if (identifier.reason) {
+    score += identifier.score;
+    matchReasons.push(identifier.reason);
   }
 
-  // 2. Artist Matching
-  const isPrimaryArtistExact = primaryArtist === qNorm;
-  const isAnyArtistExact = allArtists.includes(qNorm);
-  if (isPrimaryArtistExact) {
+  // 1. Title tiers.
+  if (qNorm && titleNorm === qNorm) {
+    score += 130;
+    matchReasons.push('exact_title');
+    titleMatched = true;
+  } else if (qNorm && baseTitleNorm === qNorm) {
+    score += 115;
+    matchReasons.push('exact_base_title');
+    titleMatched = true;
+  } else if (qNorm && titleNorm.startsWith(qNorm)) {
     score += 90;
+    matchReasons.push('title_starts_with');
+    titleMatched = true;
+  } else if (qNorm && titleNorm.includes(qNorm)) {
+    score += 70;
+    matchReasons.push('title_contains');
+    titleMatched = true;
+  } else if (qNorm && qTokens.length > 0) {
+    const tokenScores = qTokens.map((token) => tokenMatchScore(token, titleTokens));
+    const matched = tokenScores.filter((value) => value >= 0.8).length;
+    if (matched === qTokens.length) {
+      score += 55;
+      matchReasons.push('title_all_tokens');
+      titleMatched = true;
+    } else if (matched > 0) {
+      score += Math.round(40 * (matched / qTokens.length));
+      matchReasons.push('title_token_match');
+      titleMatched = true;
+    } else {
+      const best = Math.max(0, ...tokenScores);
+      if (best >= 0.75) {
+        score += Math.round(best * 35);
+        matchReasons.push('title_fuzzy');
+        titleMatched = true;
+      }
+    }
+  }
+
+  // 2. Artist identity.
+  if (qNorm && primaryArtist === qNorm) {
+    score += 95;
     matchReasons.push('exact_artist');
-  } else if (isAnyArtistExact) {
-    score += 75;
+    artistMatched = true;
+  } else if (qNorm && artistNorms.includes(qNorm)) {
+    score += 80;
     matchReasons.push('exact_featured_artist');
+    artistMatched = true;
   } else if (
+    qNorm &&
     primaryArtist &&
     (primaryArtist.startsWith(qNorm) || qNorm.startsWith(primaryArtist))
   ) {
     score += 55;
     matchReasons.push('artist_prefix_match');
-  } else if (allArtists.some((a) => a.includes(qNorm))) {
-    score += 40;
+    artistMatched = true;
+  } else if (qNorm && artistNorms.some((name) => name.includes(qNorm))) {
+    score += 45;
     matchReasons.push('artist_contains');
-  }
-
-  // 3. Multi-token decomposition & Compound Matches (e.g. "After Dark - Mr.Kitty" or "The Weeknd Blinding Lights")
-  if (parsed.tokens.length > 1) {
-    const titleTokens = tokenize(track.title);
-    const artistTokens = allArtists.flatMap((a) => tokenize(a));
-
-    let matchingTitleTokens = 0;
-    let matchingArtistTokens = 0;
-
-    for (const t of parsed.tokens) {
-      if (titleTokens.some((tok) => tok === t || (t.length > 3 && tok.startsWith(t)))) {
-        matchingTitleTokens += 1;
-      }
-      if (artistTokens.some((tok) => tok === t || (t.length > 3 && tok.startsWith(t)))) {
-        matchingArtistTokens += 1;
-      }
-    }
-
-    // If query matches both artist AND title tokens
-    if (matchingTitleTokens > 0 && matchingArtistTokens > 0) {
-      const comboBonus = 120 + Math.min(60, (matchingTitleTokens + matchingArtistTokens) * 15);
-      score += comboBonus;
-      matchReasons.push(`artist_and_title_combo(+${comboBonus})`);
-    } else if (matchingTitleTokens > 0) {
-      const titleBonus = Math.min(50, matchingTitleTokens * 20);
-      score += titleBonus;
-      matchReasons.push(`title_tokens(+${titleBonus})`);
-    }
-
-    // Check specific artistHint / titleHint if separator was present
-    if (parsed.hasArtistSeparator && parsed.titleHint && parsed.artistHint) {
-      const hintTitleSim = Math.max(
-        stringSimilarity(parsed.titleHint, trackTitleNorm),
-        stringSimilarity(parsed.titleHint, primaryArtist)
-      );
-      const hintArtistSim = Math.max(
-        stringSimilarity(parsed.artistHint, primaryArtist),
-        stringSimilarity(parsed.artistHint, trackTitleNorm)
-      );
-      if (hintTitleSim > 0.8 && hintArtistSim > 0.7) {
-        score += 80;
-        matchReasons.push('structured_hint_match');
-      }
+    artistMatched = true;
+  } else if (qNorm && qTokens.length > 0) {
+    const tokenScores = qTokens.map((token) => tokenMatchScore(token, artistTokens));
+    const matched = tokenScores.filter((value) => value >= 0.8).length;
+    if (matched === qTokens.length) {
+      score += 35;
+      matchReasons.push('artist_all_tokens');
+      artistMatched = true;
+    } else if (matched > 0) {
+      score += Math.round(30 * (matched / qTokens.length));
+      matchReasons.push('artist_token_match');
+      artistMatched = true;
     }
   }
 
-  // 4. Compact string match (handles punctuation like "OT$HA" -> "otsha")
-  const compactQ = compactText(parsed.raw);
+  // 3. Structured "Artist - Title" hints.
+  if (parsed.hasArtistSeparator && parsed.titleHint && parsed.artistHint) {
+    const hintTitleSim = Math.max(
+      stringSimilarity(parsed.titleHint, titleNorm),
+      stringSimilarity(parsed.titleHint, primaryArtist)
+    );
+    const hintArtistSim = Math.max(
+      stringSimilarity(parsed.artistHint, primaryArtist),
+      stringSimilarity(parsed.artistHint, titleNorm)
+    );
+    if (hintTitleSim > 0.8 && hintArtistSim > 0.7) {
+      score += 80;
+      matchReasons.push('structured_hint_match');
+      titleMatched = true;
+      artistMatched = true;
+    }
+  }
+
+  // 4. Artist + title combination.
+  if (titleMatched && artistMatched && qTokens.length > 1) {
+    const comboBonus = 90 + Math.min(60, qTokens.length * 15);
+    score += comboBonus;
+    matchReasons.push(`artist_and_title_combo(+${comboBonus})`);
+  }
+
+  // 5. Compact match handles punctuation ("OT$HA" -> "otsha").
+  const compactQuery = compactText(parsed.raw);
   const compactTitle = compactText(track.title);
-  if (compactTitle === compactQ && !matchReasons.includes('exact_title')) {
-    score += 90;
+  if (compactTitle === compactQuery && !matchReasons.includes('exact_title')) {
+    score += 95;
     matchReasons.push('compact_title_match');
   }
 
-  // 5. Version Awareness
+  // 6. Album / release relevance.
+  if (qNorm && albumTitle) {
+    if (albumTitle === qNorm) {
+      score += 25;
+      matchReasons.push('album_exact');
+    } else if (albumTitle.includes(qNorm) || qNorm.includes(albumTitle)) {
+      score += 15;
+      matchReasons.push('album_match');
+    }
+  }
+  if (qNorm && albumArtist && albumArtist === qNorm) {
+    score += 10;
+    matchReasons.push('album_artist_match');
+  }
+
+  // 7. Version awareness: distinct versions stay distinct.
   if (parsed.requestedVersion) {
     if (trackVersion && trackVersion === parsed.requestedVersion) {
-      score += 70;
+      score += 80;
       matchReasons.push(`requested_version_match(${trackVersion})`);
-    } else if (!trackVersion) {
-      score -= 25;
+    } else if (trackVersion) {
+      score -= 90;
+      matchReasons.push(`version_mismatch(${trackVersion})`);
+    } else {
+      score -= 30;
       matchReasons.push('missing_requested_version');
     }
-  } else {
-    // If the user did NOT request a version (e.g. searching for clean "Hotel California"):
-    // Heavily prioritize the original studio cut over live, remixes, covers, karaoke
-    if (trackVersion) {
-      if (['remix', 'mashup', 'sped up', 'slowed'].includes(trackVersion)) {
-        score -= 40;
-        matchReasons.push(`penalize_unrequested_${trackVersion}`);
-      } else if (['live', 'cover', 'karaoke', 'instrumental', 'acoustic'].includes(trackVersion)) {
-        score -= 30;
-        matchReasons.push(`penalize_unrequested_${trackVersion}`);
-      }
+  } else if (trackVersion) {
+    if (['remix', 'mashup', 'sped up', 'slowed'].includes(trackVersion)) {
+      score -= 45;
+      matchReasons.push(`penalize_unrequested_${trackVersion}`);
+    } else if (['live', 'cover', 'karaoke', 'instrumental', 'acoustic'].includes(trackVersion)) {
+      score -= 35;
+      matchReasons.push(`penalize_unrequested_${trackVersion}`);
+    } else {
+      score -= 10;
+      matchReasons.push(`minor_version_penalty(${trackVersion})`);
     }
   }
 
-  // 6. Metadata Completeness & Quality signals
-  if (track.album && track.album.title && track.album.title !== 'Unknown Album') {
-    score += 5;
+  // 8. Penalize unrelated extra query tokens.
+  let unmatchedTokens = 0;
+  for (const token of parsed.tokens.filter(isMeaningfulToken)) {
+    const best = Math.max(
+      tokenMatchScore(token, titleTokens),
+      tokenMatchScore(token, artistTokens)
+    );
+    if (best < 0.8) unmatchedTokens += 1;
   }
-  if (track.artworkUrl) {
-    score += 5;
-  }
-  if (track.durationMs && track.durationMs > 30000 && track.durationMs < 1200000) {
-    score += 5;
+  if (unmatchedTokens > 0) {
+    score -= unmatchedTokens * 60;
+    matchReasons.push(`unmatched_tokens(-${unmatchedTokens * 60})`);
   }
 
-  // 7. Confidence Classification
+  // 9. Metadata completeness and provider confidence (tiny tie-breakers).
+  if (track.album?.title && track.album.title !== 'Unknown Album') score += 5;
+  if (track.artworkUrl) score += 5;
+  if (track.durationMs > 30000 && track.durationMs < 1200000) score += 5;
+  const providerCount = Object.keys(track.providerIds).length;
+  if (providerCount > 1) {
+    const boost = Math.min(6, (providerCount - 1) * 2);
+    score += boost;
+    matchReasons.push(`provider_confidence(+${boost})`);
+  }
+  if (track.isrc) score += 2;
+
+  // 10. Confidence classification.
   let confidence: SearchConfidence = 'low';
   if (
-    score >= 120 ||
+    score >= 160 ||
     matchReasons.includes('exact_title') ||
-    matchReasons.some((r) => r.startsWith('artist_and_title_combo'))
+    matchReasons.some((reason) => reason.startsWith('artist_and_title_combo'))
   ) {
     confidence = 'high';
   } else if (
-    score >= 60 ||
+    score >= 80 ||
     matchReasons.includes('exact_artist') ||
     matchReasons.includes('title_starts_with')
   ) {
@@ -344,74 +478,115 @@ export function scorePlaylist(query: string, playlist: CanonicalPlaylist): numbe
 }
 
 /**
+ * Splits a title into (base stem, version key). Every known version tag in a
+ * title is kept, so a remix of a live version never collapses into the studio
+ * original.
+ */
+function versionKey(title: string): string {
+  const norm = normalizeText(title);
+  const tags = KNOWN_VERSION_TAGS.filter((tag) => {
+    const normalizedTag = normalizeText(tag);
+    return normalizedTag.length > 0 && norm.includes(normalizedTag);
+  });
+  return tags.length > 0 ? tags.join('+') : 'original';
+}
+
+function isValidIsrc(isrc: string | undefined): isrc is string {
+  if (!isrc) return false;
+  return /^[A-Z]{2}[A-Z0-9]{3}\d{7}$/.test(isrc.trim().toUpperCase());
+}
+
+/**
  * Merges and deduplicates track results from multiple providers.
- * Merges provider IDs so downstream playback and download source selection
- * have full access to both providers (e.g., both iTunes and Deezer IDs).
- * Distinguishes between distinct versions (original vs remix vs live).
+ *
+ * Identity priority:
+ * 1. valid ISRC;
+ * 2. MusicBrainz recording MBID;
+ * 3. exact provider-specific identity;
+ * 4. normalized base title + artist + full version key.
+ *
+ * Duration is never a merge criterion by itself: two different recordings of
+ * the same song can share a duration to the second. Provider IDs are merged
+ * onto the winner so playback/download source selection keeps every mapping.
  */
 export function mergeAndDedupeTracks(tracks: CanonicalTrack[], query?: string): CanonicalTrack[] {
   const merged: CanonicalTrack[] = [];
-  // Map of canonical key -> list of indices in merged sharing the same base title + artist + version
-  const candidatesByKey = new Map<string, number[]>();
+  const byIsrc = new Map<string, number>();
+  const byMbid = new Map<string, number>();
+  const byProviderId = new Map<string, number>();
+  const byTextKey = new Map<string, number>();
+
+  const enrich = (existing: CanonicalTrack, incoming: CanonicalTrack): void => {
+    existing.providerIds = { ...existing.providerIds, ...incoming.providerIds };
+    if (!existing.artworkUrl && incoming.artworkUrl) existing.artworkUrl = incoming.artworkUrl;
+    if (!existing.previewUrl && incoming.previewUrl) existing.previewUrl = incoming.previewUrl;
+    if (!existing.isrc && incoming.isrc) existing.isrc = incoming.isrc;
+    if (!existing.album && incoming.album) existing.album = incoming.album;
+    if (!existing.releaseDate && incoming.releaseDate) existing.releaseDate = incoming.releaseDate;
+    if (!existing.providerMetadata && incoming.providerMetadata) {
+      existing.providerMetadata = incoming.providerMetadata;
+    } else if (incoming.providerMetadata) {
+      existing.providerMetadata = { ...existing.providerMetadata, ...incoming.providerMetadata };
+    }
+    if (!existing.artists.length && incoming.artists.length) existing.artists = incoming.artists;
+  };
 
   for (const track of tracks) {
-    const baseTitle = extractBaseStem(track.title);
-    const artist = normalizeText(track.artists[0]?.name ?? '');
-    const version = detectVersion(track.title) ?? 'original';
-
-    const baseKey = `${baseTitle}|${artist}|${version}`;
-    const candidateIndices = candidatesByKey.get(baseKey);
-    let matchedIndex: number | undefined;
-
-    if (candidateIndices) {
-      for (const idx of candidateIndices) {
-        const candidate = merged[idx];
-        if (
-          candidate &&
-          (candidate.durationMs <= 0 ||
-            track.durationMs <= 0 ||
-            Math.abs(candidate.durationMs - track.durationMs) <= 7000)
-        ) {
-          matchedIndex = idx;
-          break;
-        }
-      }
+    const candidates: number[] = [];
+    const isrc = isValidIsrc(track.isrc) ? track.isrc.trim().toUpperCase() : undefined;
+    const mbid = track.providerIds['musicbrainz'];
+    if (isrc) {
+      const hit = byIsrc.get(isrc);
+      if (hit !== undefined) candidates.push(hit);
+    }
+    if (mbid) {
+      const hit = byMbid.get(mbid);
+      if (hit !== undefined) candidates.push(hit);
+    }
+    for (const providerId of Object.values(track.providerIds)) {
+      const hit = byProviderId.get(providerId);
+      if (hit !== undefined) candidates.push(hit);
     }
 
+    const textKey = `${extractBaseStem(track.title)}|${normalizeText(
+      track.artists[0]?.name ?? ''
+    )}|${versionKey(track.title)}`;
+    const textHit = byTextKey.get(textKey);
+    // Text-only identity is never used to merge tracks that carry conflicting
+    // strong identifiers (e.g. different ISRCs).
+    if (textHit !== undefined) {
+      const existing = merged[textHit];
+      const conflict =
+        existing !== undefined &&
+        ((isrc && isValidIsrc(existing.isrc) && existing.isrc.toUpperCase() !== isrc) ||
+          (mbid &&
+            existing.providerIds['musicbrainz'] &&
+            existing.providerIds['musicbrainz'] !== mbid));
+      if (!conflict) candidates.push(textHit);
+    }
+
+    const matchedIndex = candidates.length > 0 ? candidates[0] : undefined;
     if (matchedIndex !== undefined) {
       const existing = merged[matchedIndex];
-      if (existing) {
-        // Merge provider IDs onto the existing winner
-        existing.providerIds = {
-          ...existing.providerIds,
-          ...track.providerIds,
-        };
-        // Enrich artwork or previewUrl if existing lacks it
-        if (!existing.artworkUrl && track.artworkUrl) {
-          existing.artworkUrl = track.artworkUrl;
-        }
-        if (!existing.previewUrl && track.previewUrl) {
-          existing.previewUrl = track.previewUrl;
-        }
-      }
+      if (existing) enrich(existing, track);
       continue;
     }
 
     const newIndex = merged.length;
     merged.push({ ...track, providerIds: { ...track.providerIds } });
-    if (candidateIndices) {
-      candidateIndices.push(newIndex);
-    } else {
-      candidatesByKey.set(baseKey, [newIndex]);
+    if (isrc) byIsrc.set(isrc, newIndex);
+    if (mbid) byMbid.set(mbid, newIndex);
+    for (const providerId of Object.values(track.providerIds)) {
+      if (!byProviderId.has(providerId)) byProviderId.set(providerId, newIndex);
     }
+    if (!byTextKey.has(textKey)) byTextKey.set(textKey, newIndex);
   }
 
-  // If query is provided, sort by multi-factor score
   if (query) {
     const parsed = parseQuery(query);
     return merged
-      .map((t) => scoreTrack(parsed, t))
-      .sort((a, b) => b.score - a.score)
+      .map((track) => scoreTrack(parsed, track))
+      .sort((a, b) => b.score - a.score || a.track.id.localeCompare(b.track.id))
       .map((entry) => entry.track);
   }
 
@@ -495,12 +670,9 @@ export function rankPersonalizedTracks(
       score: scored.score + boost,
       confidence: scored.confidence,
       matchReasons:
-        boost > 0
-          ? [...scored.matchReasons, `personal_affinity(+${boost})`]
-          : scored.matchReasons,
+        boost > 0 ? [...scored.matchReasons, `personal_affinity(+${boost})`] : scored.matchReasons,
     };
   });
 
   return scoredList.sort((a, b) => b.score - a.score);
 }
-

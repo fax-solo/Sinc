@@ -13,14 +13,54 @@ import { nativeBridge } from '../native';
 
 const TIMEOUT_MS = 10_000;
 
+/**
+ * Machine-readable failure classes. The search engine maps these onto the
+ * `ProviderOutcomeStatus` values shown to the UI; a provider failure is never
+ * turned into an empty result list.
+ */
+export type ProviderErrorKind =
+  | 'timeout'
+  | 'network'
+  | 'rate_limited'
+  | 'unavailable'
+  | 'auth_required'
+  | 'invalid_response'
+  | 'aborted';
+
 export class ProviderError extends Error {
   constructor(
     message: string,
-    public readonly status?: number
+    public readonly status?: number,
+    public readonly kind: ProviderErrorKind = 'network',
+    public readonly retryAfterMs?: number
   ) {
     super(message);
     this.name = 'ProviderError';
   }
+
+  get retryable(): boolean {
+    return this.kind === 'timeout' || this.kind === 'network' || this.kind === 'rate_limited';
+  }
+}
+
+function kindForStatus(status: number): ProviderErrorKind {
+  if (status === 401 || status === 403) return 'auth_required';
+  if (status === 429) return 'rate_limited';
+  if (status === 408 || status === 504) return 'timeout';
+  if (status >= 500) return 'unavailable';
+  // Other 4xx responses are permanent for this request (bad id, gone, etc.).
+  return 'unavailable';
+}
+
+function parseRetryAfter(value: string | null | undefined): number | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, 60_000);
+  const date = Date.parse(trimmed);
+  if (Number.isFinite(date)) return Math.max(0, Math.min(date - Date.now(), 60_000));
+  return undefined;
 }
 
 export async function providerFetchJson<T>(
@@ -29,7 +69,25 @@ export async function providerFetchJson<T>(
   timeoutMs: number = TIMEOUT_MS
 ): Promise<T> {
   const response = await providerFetch(url, init, timeoutMs);
-  return (await response.json()) as T;
+  let text: string;
+  try {
+    text = await response.text();
+  } catch {
+    throw new ProviderError(
+      'Provider response could not be read',
+      response.status,
+      'invalid_response'
+    );
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new ProviderError(
+      'Provider returned malformed JSON',
+      response.status,
+      'invalid_response'
+    );
+  }
 }
 
 export async function providerFetchText(
@@ -80,7 +138,12 @@ async function nativeFetch(
       text: async () => result.body,
     } as Response;
   } catch {
-    throw new ProviderError('Provider request failed', 0);
+    if (init?.signal?.aborted) {
+      throw new ProviderError('Provider request aborted', 0, 'aborted');
+    }
+    // The native bridge reports timeouts as a rejected promise, but does not
+    // expose a machine-readable reason. Treat it as a retryable network error.
+    throw new ProviderError('Provider request failed', 0, 'network');
   }
 }
 
@@ -90,19 +153,27 @@ async function providerFetch(
   timeoutMs: number = TIMEOUT_MS
 ): Promise<Response> {
   if (init?.signal?.aborted) {
-    throw new ProviderError('Provider request aborted', 0);
+    throw new ProviderError('Provider request aborted', 0, 'aborted');
   }
 
   const native = await nativeFetch(url, init, timeoutMs);
   if (native) {
     if (!native.ok) {
-      throw new ProviderError(`Provider request failed (${native.status})`, native.status);
+      throw new ProviderError(
+        `Provider request failed (${native.status})`,
+        native.status,
+        kindForStatus(native.status)
+      );
     }
     return native;
   }
 
   const timeoutController = new AbortController();
-  const timeout = setTimeout(() => timeoutController.abort(), timeoutMs);
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    timeoutController.abort();
+  }, timeoutMs);
 
   let combinedSignal: AbortSignal;
   let abortCleanup: (() => void) | undefined;
@@ -130,15 +201,26 @@ async function providerFetch(
   try {
     const response = await fetch(url, { ...init, signal: combinedSignal });
     if (!response.ok) {
-      throw new ProviderError(`Provider request failed (${response.status})`, response.status);
+      const retryAfter = parseRetryAfter(
+        (response as Response & { headers?: Headers }).headers?.get?.('retry-after')
+      );
+      throw new ProviderError(
+        `Provider request failed (${response.status})`,
+        response.status,
+        kindForStatus(response.status),
+        retryAfter
+      );
     }
     return response;
   } catch (err) {
     if (err instanceof ProviderError) throw err;
     if (init?.signal?.aborted) {
-      throw new ProviderError('Provider request aborted', 0);
+      throw new ProviderError('Provider request aborted', 0, 'aborted');
     }
-    throw new ProviderError('Provider request failed', 0);
+    if (timedOut) {
+      throw new ProviderError('Provider request timed out', 0, 'timeout');
+    }
+    throw new ProviderError('Provider request failed', 0, 'network');
   } finally {
     clearTimeout(timeout);
     abortCleanup?.();

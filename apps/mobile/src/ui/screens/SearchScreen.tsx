@@ -285,12 +285,18 @@ export function SearchScreen() {
   const noResults =
     ready &&
     !search.isLoading &&
+    !search.isError &&
+    !data?.allProvidersFailed &&
     allTracks.length === 0 &&
     remoteArtists.length + localArtists.length === 0 &&
     remoteAlbums.length + localAlbums.length === 0 &&
     remotePlaylists.length + localPlaylists.length === 0;
 
-  // Warm the likely first tap while the user reads the result list. Debounced
+  const providerIssues = Object.entries(data?.providers ?? {})
+    .filter(([, summary]) => !summary.status.startsWith('SUCCESS'))
+    .map(
+      ([provider, summary]) => `${provider}: ${summary.status.toLowerCase().split('_').join(' ')}`
+    );
   // so typing/chip changes cannot storm source resolution; PlayerService also
   // rate-limits per track and the native layer joins in-flight resolves.
   useEffect(() => {
@@ -307,23 +313,21 @@ export function SearchScreen() {
   };
 
   const sourceFor = (track: CanonicalTrack): string => {
-    const hasDeezer = Boolean(track.providerIds?.deezer);
-    const hasItunes = Boolean(track.providerIds?.itunes);
-    const source =
-      hasDeezer && hasItunes
-        ? 'iTunes & Deezer'
-        : hasDeezer
-          ? 'Deezer'
-          : hasItunes
-            ? 'iTunes'
-            : 'Sinc';
-    return `${track.artists.map((artist) => artist.name).join(', ')} · ${source}`;
+    const sources = [
+      track.providerIds?.audius ? 'Audius' : null,
+      track.providerIds?.deezer ? 'Deezer' : null,
+      track.providerIds?.itunes ? 'iTunes' : null,
+    ].filter((source): source is string => Boolean(source));
+    return `${track.artists.map((artist) => artist.name).join(', ')} · ${
+      sources.length > 0 ? sources.join(' & ') : 'Sinc'
+    }`;
   };
 
   const sourceForPlaylist = (playlist: CanonicalPlaylist): string => {
     if (playlist.providerIds.spotify) return 'Spotify';
+    if (playlist.providerIds.audius) return 'Audius';
     if (playlist.providerIds.deezer) return 'Deezer';
-    return 'iTunes';
+    return 'Sinc';
   };
 
   const openArtist = (artist: CanonicalArtist) => {
@@ -344,7 +348,7 @@ export function SearchScreen() {
           <View style={{ paddingTop: spacing.sm, marginBottom: spacing.lg }}>
             <Text variant="display">Search</Text>
             <Text variant="small" style={{ marginTop: 3 }}>
-              Songs and playlists from iTunes and Deezer, plus your own library.
+              Songs, artists and playlists from iTunes, Deezer and Audius, plus your library.
             </Text>
           </View>
 
@@ -650,6 +654,35 @@ export function SearchScreen() {
                 />
               ) : null}
 
+              {data?.allProvidersFailed ? (
+                <ErrorState
+                  title="Search providers unavailable"
+                  message={
+                    providerIssues.length > 0
+                      ? providerIssues.join(' · ')
+                      : 'No search provider could be reached. Check your connection and try again.'
+                  }
+                  onRetry={() => void search.refetch()}
+                />
+              ) : null}
+
+              {data?.partial && providerIssues.length > 0 && !data.allProvidersFailed ? (
+                <View
+                  style={{
+                    backgroundColor: colors.card,
+                    borderRadius: radii.md,
+                    borderWidth: 1,
+                    borderColor: colors.borderSoft,
+                    padding: spacing.sm,
+                    marginBottom: spacing.md,
+                  }}
+                >
+                  <Text variant="small">
+                    Showing partial results · {providerIssues.join(' · ')}
+                  </Text>
+                </View>
+              ) : null}
+
               {noResults && !search.isError ? (
                 <EmptyState
                   icon="search-outline"
@@ -718,7 +751,7 @@ export function SearchScreen() {
                 <View style={{ marginBottom: spacing.lg }}>
                   <SectionHeader
                     title="Songs"
-                    subtitle={type === 'all' ? 'Results from iTunes and Deezer' : undefined}
+                    subtitle={type === 'all' ? 'Results from iTunes, Deezer and Audius' : undefined}
                     actionLabel={
                       allTracks.length > 0 ? (selection.active ? 'Done' : 'Select') : undefined
                     }
@@ -756,6 +789,29 @@ export function SearchScreen() {
                       </Text>
                     </Pressable>
                   ) : null}
+                  {!search.isFetchingNextPage &&
+                  search.hasNextPage &&
+                  remoteTracks.length <= visibleTracks ? (
+                    <Pressable
+                      onPress={() => {
+                        void search.fetchNextPage().then(() => {
+                          // The user opted into more results; reveal them all.
+                          setVisibleTracks(Number.MAX_SAFE_INTEGER);
+                        });
+                      }}
+                      accessibilityRole="button"
+                      style={{ paddingVertical: spacing.md, alignItems: 'center' }}
+                    >
+                      <Text variant="small" style={{ color: colors.accent, fontWeight: '700' }}>
+                        Search more results
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                  {search.isFetchingNextPage ? (
+                    <View style={{ paddingVertical: spacing.md, alignItems: 'center' }}>
+                      <SkeletonBlock height={12} width="35%" />
+                    </View>
+                  ) : null}
                 </View>
               ) : null}
 
@@ -763,10 +819,21 @@ export function SearchScreen() {
                 <View style={{ marginBottom: spacing.lg }}>
                   <SectionHeader
                     title="Artists"
-                    subtitle={type === 'artists' ? `${localArtists.length + remoteArtists.length} artists found` : undefined}
+                    subtitle={
+                      type === 'artists'
+                        ? `${localArtists.length + remoteArtists.length} artists found`
+                        : undefined
+                    }
                   />
                   {type === 'artists' ? (
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md, paddingTop: spacing.xs }}>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        flexWrap: 'wrap',
+                        gap: spacing.md,
+                        paddingTop: spacing.xs,
+                      }}
+                    >
                       {[...localArtists, ...remoteArtists].map((artist) => (
                         <View key={artist.id} style={{ width: '47%' }}>
                           <ArtistCard
@@ -805,10 +872,21 @@ export function SearchScreen() {
                 <View style={{ marginBottom: spacing.lg }}>
                   <SectionHeader
                     title="Albums"
-                    subtitle={type === 'albums' ? `${localAlbums.length + remoteAlbums.length} albums found` : undefined}
+                    subtitle={
+                      type === 'albums'
+                        ? `${localAlbums.length + remoteAlbums.length} albums found`
+                        : undefined
+                    }
                   />
                   {type === 'albums' ? (
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md, paddingTop: spacing.xs }}>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        flexWrap: 'wrap',
+                        gap: spacing.md,
+                        paddingTop: spacing.xs,
+                      }}
+                    >
                       {[...localAlbums, ...remoteAlbums].map((album) => (
                         <View key={album.id} style={{ width: '47%' }}>
                           <MediaCard
@@ -849,7 +927,7 @@ export function SearchScreen() {
                 <View style={{ marginBottom: spacing.lg }}>
                   <SectionHeader
                     title="Playlists"
-                    subtitle="From iTunes, Deezer and your library"
+                    subtitle="From Deezer, Audius and your library"
                   />
                   {localPlaylists.map((playlist) => (
                     <Pressable

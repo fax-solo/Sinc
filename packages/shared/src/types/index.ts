@@ -38,6 +38,12 @@ export interface CanonicalTrack {
   popularityScore?: number;
   explicit: boolean;
   isrc?: string;
+  /**
+   * Provider-specific metadata (availability flags, licence, permalink,
+   * stream capability). Never used for identity or deduplication; provider
+   * identifiers stay in `providerIds`.
+   */
+  providerMetadata?: Record<string, unknown>;
 }
 
 export interface CanonicalPlaylist {
@@ -51,6 +57,22 @@ export interface CanonicalPlaylist {
   providerIds: Record<string, string>;
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * A provider-hosted music video. Deliberately a separate entity from
+ * `CanonicalTrack`: video results are never merged into audio recordings or
+ * treated as playable audio.
+ */
+export interface CanonicalVideo {
+  id: string;
+  provider: 'youtube';
+  videoId: string;
+  title: string;
+  channelId: string;
+  channelTitle: string;
+  thumbnailUrl?: string;
+  publishedAt?: string;
 }
 
 export type UserRole = 'user' | 'admin';
@@ -208,9 +230,24 @@ export interface MusicTasteProfile {
   topAlbums: TasteScore[];
   favoriteGenres: string[];
   favoriteArtists: string[];
-  frequentlyPlayedTracks?: Array<{ trackId: string; title: string; artistName: string; count: number }>;
-  recentlyPlayedTracks?: Array<{ trackId: string; title: string; artistName: string; lastPlayedAt: number }>;
-  repeatedlyPlayedTracks?: Array<{ trackId: string; title: string; artistName: string; count: number }>;
+  frequentlyPlayedTracks?: Array<{
+    trackId: string;
+    title: string;
+    artistName: string;
+    count: number;
+  }>;
+  recentlyPlayedTracks?: Array<{
+    trackId: string;
+    title: string;
+    artistName: string;
+    lastPlayedAt: number;
+  }>;
+  repeatedlyPlayedTracks?: Array<{
+    trackId: string;
+    title: string;
+    artistName: string;
+    count: number;
+  }>;
   skippedTracks?: Array<{ trackId: string; title: string; artistName: string; count: number }>;
   discoveryMode: DiscoveryMode;
   discoveryPreference: number;
@@ -288,4 +325,3 @@ export interface SpotifyUrlInfo {
   id: string;
   url: string;
 }
-

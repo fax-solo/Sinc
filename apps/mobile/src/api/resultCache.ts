@@ -10,6 +10,8 @@ import { storage, STORAGE_KEYS } from '../utils/storage';
 import type { HomeFeed, PersonalizedHomeFeed, SearchResults, SearchType } from './music';
 
 const MAX_SEARCH_ENTRIES = 24;
+/** Cached search pages older than this are treated as misses. */
+const SEARCH_CACHE_TTL_MS = 15 * 60_000;
 
 interface CacheEntry<T> {
   at: number;
@@ -50,10 +52,15 @@ function read<T>(key: string): CacheEntry<T> | null {
 }
 
 export function getCachedSearch(query: string, type: SearchType): CacheEntry<SearchResults> | null {
-  return read<SearchResults>(searchKey(query, type));
+  const entry = read<SearchResults>(searchKey(query, type));
+  if (!entry) return null;
+  if (Date.now() - entry.at > SEARCH_CACHE_TTL_MS) return null;
+  return entry;
 }
 
 export function setCachedSearch(query: string, type: SearchType, results: SearchResults): void {
+  // A total provider outage must never be persisted as if it were "no results".
+  if (results.allProvidersFailed) return;
   const key = searchKey(query, type);
   const entry: CacheEntry<SearchResults> = { at: Date.now(), data: results };
   storage.setString(key, JSON.stringify(entry));

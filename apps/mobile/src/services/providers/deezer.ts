@@ -9,9 +9,20 @@ import type {
   CanonicalPlaylist,
   CanonicalTrack,
 } from '@sinc/shared';
-import { providerFetchJson } from './http';
+import { ProviderError, providerFetchJson } from './http';
+import { createRateLimiter } from './rateLimit';
 
 const BASE_URL = 'https://api.deezer.com';
+
+const limiter = createRateLimiter({
+  maxPerWindow: { count: 50, windowMs: 5000 },
+  maxWaitMs: 5000,
+});
+
+/** Every Deezer request goes through the shared 50 req / 5 s window. */
+function deezerFetchJson<T>(url: string, init?: RequestInit, timeoutMs?: number): Promise<T> {
+  return limiter.schedule(() => providerFetchJson<T>(url, init, timeoutMs));
+}
 
 interface DeezerArtist {
   id?: number;
@@ -45,6 +56,7 @@ interface DeezerTrack {
   release_date?: string;
   explicit_lyrics?: boolean;
   preview?: string;
+  isrc?: string;
   artist?: DeezerArtist;
   album?: DeezerAlbum & { release_date?: string };
 }
@@ -142,6 +154,7 @@ function toTrack(t: DeezerTrack): CanonicalTrack {
     providerIds: { deezer: String(t.id) },
     releaseDate: t.release_date,
     explicit: t.explicit_lyrics === true,
+    isrc: typeof t.isrc === 'string' && t.isrc.trim() ? t.isrc.trim() : undefined,
   };
 }
 
@@ -153,18 +166,20 @@ function clamp(min: number, value: number, max: number): number {
  *  ({error:{type,message,code}}) instead of a failing status. Without this
  *  check every throttled call silently degrades to "empty results", which the
  *  home feed then writes into the on-device cache as an empty shelf. */
-class DeezerError extends Error {
-  readonly code?: number;
-
-  constructor(message: string, code?: number) {
-    super(message);
-    this.name = 'DeezerError';
-    this.code = code;
-  }
-}
-
 interface ErrorPayload {
   error?: { type?: string; message?: string; code?: number };
+}
+
+/** Deezer quota error code (HTTP 200 with error.code 4). */
+const DEEZER_QUOTA_CODE = 4;
+
+function deezerError(payload: NonNullable<ErrorPayload['error']>): ProviderError {
+  const rateLimited = payload.code === DEEZER_QUOTA_CODE || /quota/i.test(payload.message ?? '');
+  return new ProviderError(
+    payload.message ?? `Deezer ${payload.type ?? 'error'}`,
+    rateLimited ? 429 : undefined,
+    rateLimited ? 'rate_limited' : 'unavailable'
+  );
 }
 
 export interface ProviderSearchOptions {
@@ -178,16 +193,13 @@ async function fetchPaged<T>(
   path: string,
   options?: { signal?: AbortSignal; timeoutMs?: number }
 ): Promise<T[]> {
-  const json = await providerFetchJson<Paged<T> & ErrorPayload>(
+  const json = await deezerFetchJson<Paged<T> & ErrorPayload>(
     `${BASE_URL}${path}`,
     options?.signal ? { signal: options.signal } : undefined,
     options?.timeoutMs
   );
   if (json.error) {
-    throw new DeezerError(
-      json.error.message ?? `Deezer ${json.error.type ?? 'error'}`,
-      json.error.code
-    );
+    throw deezerError(json.error);
   }
   return json.data ?? [];
 }
@@ -219,7 +231,7 @@ export const deezer = {
     id: string,
     options?: { signal?: AbortSignal; timeoutMs?: number }
   ): Promise<CanonicalTrack | null> {
-    const track = await providerFetchJson<DeezerTrack>(
+    const track = await deezerFetchJson<DeezerTrack>(
       `${BASE_URL}/track/${encodeURIComponent(id)}`,
       options?.signal ? { signal: options.signal } : undefined,
       options?.timeoutMs
@@ -294,10 +306,10 @@ export const deezer = {
   /** Best-effort genre id for an artist via their most popular track. */
   async genreForArtist(name: string): Promise<number | null> {
     try {
-      const json = await providerFetchJson<
-        Paged<DeezerTrack & { genre_id?: number }> & ErrorPayload
-      >(`${BASE_URL}/search/track?q=${encodeURIComponent(`artist:"${name}"`)}&limit=1`);
-      if (json.error) throw new DeezerError(json.error.message ?? 'Deezer error', json.error.code);
+      const json = await deezerFetchJson<Paged<DeezerTrack & { genre_id?: number }> & ErrorPayload>(
+        `${BASE_URL}/search/track?q=${encodeURIComponent(`artist:"${name}"`)}&limit=1`
+      );
+      if (json.error) throw deezerError(json.error);
       const track = json.data?.[0];
       return track?.genre_id ?? null;
     } catch {
@@ -319,10 +331,7 @@ export const deezer = {
     return albums.map(toAlbum);
   },
 
-  async fetchRelatedArtists(
-    artistId: string,
-    limit = 25
-  ): Promise<CanonicalArtist[]> {
+  async fetchRelatedArtists(artistId: string, limit = 25): Promise<CanonicalArtist[]> {
     const n = clamp(1, limit, 50);
     const artists = await fetchPaged<DeezerArtist>(
       `/artist/${encodeURIComponent(artistId)}/related?limit=${n}`
@@ -330,10 +339,7 @@ export const deezer = {
     return artists.map(toArtist);
   },
 
-  async fetchArtistPlaylists(
-    artistId: string,
-    limit = 25
-  ): Promise<CanonicalPlaylist[]> {
+  async fetchArtistPlaylists(artistId: string, limit = 25): Promise<CanonicalPlaylist[]> {
     const n = clamp(1, limit, 50);
     const playlists = await fetchPaged<DeezerPlaylist>(
       `/artist/${encodeURIComponent(artistId)}/playlists?limit=${n}`
@@ -356,13 +362,17 @@ export const deezer = {
     playlists: CanonicalPlaylist[];
   } | null> {
     const [artist, top, albums, related, playlists] = await Promise.all([
-      providerFetchJson<DeezerArtist & ErrorPayload>(
+      deezerFetchJson<DeezerArtist & ErrorPayload>(
         `${BASE_URL}/artist/${encodeURIComponent(artistId)}`
       ).catch(() => null),
       fetchDeezerTop(artistId).catch(() => []),
       fetchDeezerAlbums(artistId).catch(() => []),
-      fetchPaged<DeezerArtist>(`/artist/${encodeURIComponent(artistId)}/related?limit=20`).catch(() => []),
-      fetchPaged<DeezerPlaylist>(`/artist/${encodeURIComponent(artistId)}/playlists?limit=20`).catch(() => []),
+      fetchPaged<DeezerArtist>(`/artist/${encodeURIComponent(artistId)}/related?limit=20`).catch(
+        () => []
+      ),
+      fetchPaged<DeezerPlaylist>(
+        `/artist/${encodeURIComponent(artistId)}/playlists?limit=20`
+      ).catch(() => []),
     ]);
 
     if (!artist || (!artist.id && !artist.name)) return null;
@@ -401,7 +411,7 @@ export const deezer = {
   async lookupAlbum(
     albumId: string
   ): Promise<{ album: CanonicalAlbum; tracks: CanonicalTrack[] } | null> {
-    const json = await providerFetchJson<DeezerAlbum & { tracks?: Paged<DeezerTrack> }>(
+    const json = await deezerFetchJson<DeezerAlbum & { tracks?: Paged<DeezerTrack> }>(
       `${BASE_URL}/album/${encodeURIComponent(albumId)}`
     );
     if (!json.id && !json.title) return null;
@@ -415,7 +425,7 @@ export const deezer = {
     topTracks: CanonicalTrack[];
   } | null> {
     const [artist, top, albums] = await Promise.all([
-      providerFetchJson<DeezerArtist & ErrorPayload>(
+      deezerFetchJson<DeezerArtist & ErrorPayload>(
         `${BASE_URL}/artist/${encodeURIComponent(artistId)}`
       ),
       fetchDeezerTop(artistId),
@@ -432,7 +442,7 @@ export const deezer = {
   async lookupPlaylist(
     playlistId: string
   ): Promise<{ playlist: CanonicalPlaylist; tracks: CanonicalTrack[] } | null> {
-    const json = await providerFetchJson<DeezerPlaylist & { tracks?: Paged<DeezerTrack> }>(
+    const json = await deezerFetchJson<DeezerPlaylist & { tracks?: Paged<DeezerTrack> }>(
       `${BASE_URL}/playlist/${encodeURIComponent(playlistId)}`
     );
     if (!json.id && !json.title) return null;

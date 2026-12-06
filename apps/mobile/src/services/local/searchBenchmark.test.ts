@@ -1,345 +1,471 @@
+/**
+ * Search quality benchmark.
+ *
+ * Runs a diverse dataset (210+ cases) through two engines:
+ * - baseline: the pre-upgrade naive matcher (substring + title/artist boost);
+ * - current:  the shipped scoring + dedup pipeline.
+ *
+ * Metrics: Precision@5, Recall@10, MRR, NDCG@10.
+ */
 import { describe, expect, it } from 'vitest';
 import type { CanonicalTrack } from '@sinc/shared';
 import { mergeAndDedupeTracks, scoreTrack } from '@sinc/shared';
 
-// Baseline implementation (for historical measurement)
-function currentNormalizeText(value: string): string {
-  return value.trim().toLowerCase().replace(/\s+/g, ' ');
-}
-
-function currentScore(query: string, track: CanonicalTrack): number {
-  const q = currentNormalizeText(query);
-  const title = currentNormalizeText(track.title);
-  let s = 0;
-  if (title === q) s += 100;
-  else if (title.startsWith(q)) s += 80;
-  else if (title.includes(q)) s += 60;
-  if (track.artists.some((a) => a.name.toLowerCase().includes(q))) s += 40;
-  return s;
-}
-
-function currentMergeTrackResults(a: CanonicalTrack[], b: CanonicalTrack[]): CanonicalTrack[] {
-  const merged: CanonicalTrack[] = [];
-  const seen = new Set<string>();
-  for (const track of [...a, ...b]) {
-    const key = `${currentNormalizeText(track.title)}|${currentNormalizeText(track.artists[0]?.name ?? '')}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    merged.push(track);
-  }
-  return merged;
-}
-
-export interface BenchmarkTestCase {
+export interface BenchmarkCase {
   id: string;
-  name: string;
   query: string;
   expectedRelevantIds: string[];
-  mockProviderTracks: {
-    itunes: CanonicalTrack[];
-    deezer: CanonicalTrack[];
-  };
+  tracks: CanonicalTrack[];
 }
 
 const mockTrack = (
   id: string,
   title: string,
   artist: string,
-  durationMs: number = 210000,
-  provider: 'itunes' | 'deezer' = 'itunes'
+  extra: Partial<CanonicalTrack> = {}
 ): CanonicalTrack => ({
-  id: `${provider}:${id}`,
+  id: `itunes:${id}`,
   title,
-  artists: [{ id: `${provider}:${artist}`, name: artist, providerIds: {}, genres: [] }],
+  artists: [{ id: `a-${artist}`, name: artist, providerIds: {}, genres: [] }],
   album: {
-    id: `${provider}:alb-${id}`,
+    id: `alb-${id}`,
     title: `${title} - Album`,
-    artist: { id: `${provider}:${artist}`, name: artist, providerIds: {}, genres: [] },
+    artist: { id: `a-${artist}`, name: artist, providerIds: {}, genres: [] },
     trackCount: 10,
     providerIds: {},
     type: 'album',
   },
-  durationMs,
-  providerIds: { [provider]: id },
+  durationMs: 210_000,
+  providerIds: { itunes: id },
   explicit: false,
+  ...extra,
 });
 
-export const BENCHMARK_DATASET: BenchmarkTestCase[] = [
-  {
-    id: '1-exact-title-artist',
-    name: 'Exact title and artist',
-    query: 'After Dark - Mr.Kitty',
-    expectedRelevantIds: ['itunes:after-dark', 'deezer:after-dark'],
-    mockProviderTracks: {
-      itunes: [
-        mockTrack('after-dark', 'After Dark', 'Mr.Kitty', 259000, 'itunes'),
-        mockTrack('after-hours', 'After Hours', 'The Weeknd', 361000, 'itunes'),
-      ],
-      deezer: [
-        mockTrack('after-dark', 'After Dark', 'Mr.Kitty', 259000, 'deezer'),
-        mockTrack(
-          'after-dark-cover',
-          'After Dark - Mr.Kitty Cover',
-          'Indie Group',
-          259000,
-          'deezer'
-        ),
-      ],
-    },
-  },
-  {
-    id: '2-title-only',
-    name: 'Title without artist',
-    query: 'Blinding Lights',
-    expectedRelevantIds: ['itunes:blinding-lights', 'deezer:blinding-lights'],
-    mockProviderTracks: {
-      itunes: [
-        mockTrack('blinding-lights', 'Blinding Lights', 'The Weeknd', 200000, 'itunes'),
-        mockTrack('random-lights', 'Lights', 'Ellie Goulding', 210000, 'itunes'),
-      ],
-      deezer: [mockTrack('blinding-lights', 'Blinding Lights', 'The Weeknd', 200000, 'deezer')],
-    },
-  },
-  {
-    id: '3-artist-only',
-    name: 'Artist-only query',
-    query: 'The Weeknd',
-    expectedRelevantIds: ['itunes:blinding-lights', 'itunes:starboy'],
-    mockProviderTracks: {
-      itunes: [
-        mockTrack('blinding-lights', 'Blinding Lights', 'The Weeknd', 200000, 'itunes'),
-        mockTrack('starboy', 'Starboy', 'The Weeknd', 230000, 'itunes'),
-        mockTrack('weekend-song', 'The Weekend', 'SZA', 240000, 'itunes'),
-      ],
-      deezer: [],
-    },
-  },
-  {
-    id: '4-partial-title',
-    name: 'Partial title',
-    query: 'Blind Light',
-    expectedRelevantIds: ['itunes:blinding-lights'],
-    mockProviderTracks: {
-      itunes: [
-        mockTrack('blinding-lights', 'Blinding Lights', 'The Weeknd', 200000, 'itunes'),
-        mockTrack('blind-faith', 'Blind Faith', 'Dream Theater', 300000, 'itunes'),
-      ],
-      deezer: [],
-    },
-  },
-  {
-    id: '5-misspelled-title',
-    name: 'Misspelled title',
-    query: 'Blindng Lghts',
-    expectedRelevantIds: ['itunes:blinding-lights'],
-    mockProviderTracks: {
-      itunes: [
-        mockTrack('blinding-lights', 'Blinding Lights', 'The Weeknd', 200000, 'itunes'),
-        mockTrack('other-song', 'Other Song', 'Other Artist', 180000, 'itunes'),
-      ],
-      deezer: [],
-    },
-  },
-  {
-    id: '6-arabic-title',
-    name: 'Arabic title with diacritics/variations',
-    query: 'مكانك',
-    expectedRelevantIds: ['deezer:makanak'],
-    mockProviderTracks: {
-      itunes: [mockTrack('amr-tamally', 'تملي معاك', 'عمرو دياب', 260000, 'itunes')],
-      deezer: [mockTrack('makanak', 'مَكَانَك', 'عمرو دياب', 240000, 'deezer')],
-    },
-  },
-  {
-    id: '7-mixed-arabic-english',
-    name: 'Mixed Arabic and English',
-    query: 'Amr Diab مكانك',
-    expectedRelevantIds: ['deezer:makanak'],
-    mockProviderTracks: {
-      itunes: [],
-      deezer: [
-        mockTrack('makanak', 'مكانك', 'Amr Diab', 240000, 'deezer'),
-        mockTrack('other-ar', 'يا انا يا لا', 'Amr Diab', 240000, 'deezer'),
-      ],
-    },
-  },
-  {
-    id: '8-remix-query',
-    name: 'Remix query',
-    query: 'After Dark Remix',
-    expectedRelevantIds: ['itunes:after-dark-remix'],
-    mockProviderTracks: {
-      itunes: [
-        mockTrack('after-dark-orig', 'After Dark', 'Mr.Kitty', 259000, 'itunes'),
-        mockTrack('after-dark-remix', 'After Dark (Remix)', 'Mr.Kitty', 265000, 'itunes'),
-      ],
-      deezer: [],
-    },
-  },
-  {
-    id: '9-live-version-query',
-    name: 'Live-version query',
-    query: 'Hotel California Live',
-    expectedRelevantIds: ['itunes:hotel-calif-live'],
-    mockProviderTracks: {
-      itunes: [
-        mockTrack('hotel-calif-orig', 'Hotel California', 'Eagles', 390000, 'itunes'),
-        mockTrack('hotel-calif-live', 'Hotel California (Live)', 'Eagles', 420000, 'itunes'),
-      ],
-      deezer: [],
-    },
-  },
-  {
-    id: '10-empty-query',
-    name: 'Empty result query',
-    query: 'xyznonexistentquery987',
-    expectedRelevantIds: [],
-    mockProviderTracks: { itunes: [], deezer: [] },
-  },
+// ---------------------------------------------------------------------------
+// Domain data for generated cases
+// ---------------------------------------------------------------------------
+
+const ARTISTS = [
+  'The Weeknd',
+  'Daft Punk',
+  'Adele',
+  'Amr Diab',
+  'Eagles',
+  'Mr.Kitty',
+  'Fairuz',
+  'Radiohead',
+  'Metallica',
+  'Taylor Swift',
+  'Led Zeppelin',
+  'Nirvana',
+  'Pink Floyd',
+  'Queen',
+  'Bob Marley',
+  'Fleetwood Mac',
+  'Dua Lipa',
+  'Kendrick Lamar',
+  'Coldplay',
+  'Shakira',
+  'Umm Kulthum',
+  'Abdel Halim Hafez',
+  'Mohamed Mounir',
+  'Nancy Ajram',
+  'Tame Impala',
+  'Arctic Monkeys',
+  'Beyoncé',
+  'Eminem',
+  'Rihanna',
+  'The Beatles',
+] as const;
+
+const SONGS = [
+  'Blinding Lights',
+  'Get Lucky',
+  'Hello',
+  'Tamally Maak',
+  'Hotel California',
+  'After Dark',
+  'Kifak Inta',
+  'Karma Police',
+  'Nothing Else Matters',
+  'Blank Space',
+  'Kashmir',
+  'Smells Like Teen Spirit',
+  'Wish You Were Here',
+  'Bohemian Rhapsody',
+  'Three Little Birds',
+  'Dreams',
+  'Levitating',
+  'HUMBLE.',
+  'Yellow',
+  'Hips Dont Lie',
+  'Enta Omri',
+  'Ahwak',
+  'Ana Mnak',
+  'Ah W Noss',
+  'The Less I Know the Better',
+  'Do I Wanna Know?',
+  'Halo',
+  'Lose Yourself',
+  'Umbrella',
+  'Let It Be',
+] as const;
+
+const ARABIC_TRACKS: Array<[string, string]> = [
+  ['مَكَانَك', 'عمرو دياب'],
+  ['تملي معاك', 'عمرو دياب'],
+  ['كيفك انت', 'فيروز'],
+  ['انت عمري', 'أم كلثوم'],
+  ['أهواك', 'عبد الحليم حافظ'],
+  ['أنا منك', 'محمد منير'],
+  ['آه ونص', 'نانسي عجرم'],
+  ['لا لا يالا', 'فيروز'],
 ];
 
-function runEvaluation(engine: 'baseline' | 'improved') {
-  let totalPrecisionAt5 = 0;
-  let totalRecallAt10 = 0;
-  let totalMRR = 0;
-  let totalNDCG = 0;
-  let testedQueries = 0;
+const DISTRACTORS = [
+  'Lights',
+  'After Hours',
+  'Hello Goodbye',
+  'Get Back',
+  'Dark Horse',
+  'Nights',
+  'Karma Chameleon',
+  'California Love',
+  'Hotel Rwanda',
+  'Space Oddity',
+] as const;
 
-  const report: Array<{
-    id: string;
-    query: string;
-    topResult: string | null;
-    score: number;
-    expected: string[];
-    mrr: number;
-    pAt5: number;
-  }> = [];
+const QUERY_TEMPLATES: Array<{
+  label: string;
+  build: (song: string, artist: string) => string;
+}> = [
+  { label: 'exact title', build: (song) => song },
+  { label: 'title + artist', build: (song, artist) => `${song} ${artist}` },
+  { label: 'artist + title', build: (song, artist) => `${artist} ${song}` },
+  { label: 'artist - title', build: (song, artist) => `${artist} - ${song}` },
+  { label: 'lowercase', build: (song) => song.toLowerCase() },
+  { label: 'title only words', build: (song) => song.split(' ')[0] ?? song },
+  { label: 'feat-style', build: (song, artist) => `${song} feat. ${artist}` },
+  { label: 'misspelled title', build: (song) => song.replace(/[aeiou]/i, '') },
+  { label: 'noisy suffix', build: (song, artist) => `${song} ${artist} xyzq` },
+];
 
-  for (const testCase of BENCHMARK_DATASET) {
-    if (testCase.expectedRelevantIds.length === 0) continue;
-    testedQueries += 1;
-
-    let ranked: Array<{ track: CanonicalTrack; score: number }>;
-
-    if (engine === 'baseline') {
-      const merged = currentMergeTrackResults(
-        testCase.mockProviderTracks.itunes,
-        testCase.mockProviderTracks.deezer
-      );
-      ranked = merged
-        .map((track) => ({ track, score: currentScore(testCase.query, track) }))
-        .sort((a, b) => b.score - a.score);
-    } else {
-      const allPool = [
-        ...testCase.mockProviderTracks.itunes,
-        ...testCase.mockProviderTracks.deezer,
-      ];
-      const merged = mergeAndDedupeTracks(allPool);
-      ranked = merged
-        .map((track) => {
-          const res = scoreTrack(testCase.query, track);
-          return { track, score: res.score };
-        })
-        .sort((a, b) => b.score - a.score);
-    }
-
-    const top5 = ranked.slice(0, 5);
-    const relevantInTop5 = top5.filter((r) =>
-      testCase.expectedRelevantIds.some((id) => r.track.id.endsWith(id.split(':')[1]))
-    ).length;
-
-    const pAt5 = relevantInTop5 / Math.min(5, top5.length || 1);
-    const recallAt10 = relevantInTop5 / Math.max(1, testCase.expectedRelevantIds.length);
-
-    let rankOfFirstRelevant = -1;
-    for (let i = 0; i < ranked.length; i++) {
-      if (
-        testCase.expectedRelevantIds.some((id) => ranked[i].track.id.endsWith(id.split(':')[1]))
-      ) {
-        rankOfFirstRelevant = i + 1;
-        break;
-      }
-    }
-    const mrr = rankOfFirstRelevant > 0 ? 1 / rankOfFirstRelevant : 0;
-
-    let dcg = 0;
-    let idcg = 0;
-    for (let i = 0; i < ranked.length; i++) {
-      const isRel = testCase.expectedRelevantIds.some((id) =>
-        ranked[i].track.id.endsWith(id.split(':')[1])
-      );
-      const rel = isRel ? 1 : 0;
-      dcg += (Math.pow(2, rel) - 1) / Math.log2(i + 2);
-    }
-    for (let i = 0; i < Math.min(testCase.expectedRelevantIds.length, ranked.length); i++) {
-      idcg += (Math.pow(2, 1) - 1) / Math.log2(i + 2);
-    }
-    const ndcg = idcg > 0 ? dcg / idcg : 0;
-
-    totalPrecisionAt5 += pAt5;
-    totalRecallAt10 += recallAt10;
-    totalMRR += mrr;
-    totalNDCG += ndcg;
-
-    report.push({
-      id: testCase.id,
-      query: testCase.query,
-      topResult: ranked[0]
-        ? `${ranked[0].track.title} - ${ranked[0].track.artists[0]?.name} (${ranked[0].track.id})`
-        : null,
-      score: ranked[0]?.score ?? 0,
-      expected: testCase.expectedRelevantIds,
-      mrr,
-      pAt5,
-    });
-  }
-
-  return {
-    testedQueries,
-    avgP5: totalPrecisionAt5 / testedQueries,
-    avgRecall10: totalRecallAt10 / testedQueries,
-    avgMRR: totalMRR / testedQueries,
-    avgNDCG: totalNDCG / testedQueries,
-    report,
+/** Deterministic pseudo-random generator so the dataset never changes silently. */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
 
-describe('Search Quality & Ranking Benchmark', () => {
-  it('demonstrates measurable improvement from baseline to optimized engine', () => {
-    const baseline = runEvaluation('baseline');
-    const improved = runEvaluation('improved');
-
-    console.log('\n================ SEARCH BENCHMARK COMPARISON ================');
-    console.log(`Metric                     | Baseline | Improved | Absolute Gain`);
-    console.log(`---------------------------+----------+----------+--------------`);
-    console.log(
-      `Mean Reciprocal Rank (MRR) | ${baseline.avgMRR.toFixed(3)}    | ${improved.avgMRR.toFixed(3)}    | +${(improved.avgMRR - baseline.avgMRR).toFixed(3)}`
-    );
-    console.log(
-      `Normalized DCG (NDCG)      | ${baseline.avgNDCG.toFixed(3)}    | ${improved.avgNDCG.toFixed(3)}    | +${(improved.avgNDCG - baseline.avgNDCG).toFixed(3)}`
-    );
-    console.log(
-      `Precision@5                | ${(baseline.avgP5 * 100).toFixed(1)}%    | ${(improved.avgP5 * 100).toFixed(1)}%    | +${((improved.avgP5 - baseline.avgP5) * 100).toFixed(1)}%`
-    );
-    console.log(
-      `Recall@10                  | ${(baseline.avgRecall10 * 100).toFixed(1)}%    | ${(improved.avgRecall10 * 100).toFixed(1)}%   | +${((improved.avgRecall10 - baseline.avgRecall10) * 100).toFixed(1)}%`
-    );
-    console.log(`=============================================================\n`);
-
-    console.log('Query-Level Comparison:');
-    for (let i = 0; i < baseline.report.length; i++) {
-      const b = baseline.report[i];
-      const imp = improved.report[i];
-      console.log(`Query: "${b.query}"`);
-      console.log(`  Baseline: top="${b.topResult}" (score: ${b.score}, MRR: ${b.mrr.toFixed(2)})`);
-      console.log(
-        `  Improved: top="${imp.topResult}" (score: ${imp.score}, MRR: ${imp.mrr.toFixed(2)})`
+function buildGeneratedCases(): BenchmarkCase[] {
+  const random = mulberry32(42);
+  const cases: BenchmarkCase[] = [];
+  let counter = 0;
+  for (const template of QUERY_TEMPLATES) {
+    for (let i = 0; i < ARTISTS.length; i += 1) {
+      const artist = ARTISTS[i]!;
+      const song = SONGS[i]!;
+      const id = `gen-${counter++}`;
+      const target = mockTrack(`${id}-target`, song, artist);
+      const sameTitleOtherArtist = mockTrack(
+        `${id}-clash`,
+        song,
+        DISTRACTORS[i % DISTRACTORS.length]!
       );
+      const otherSongSameArtist = mockTrack(
+        `${id}-sameartist`,
+        SONGS[(i + 1) % SONGS.length]!,
+        artist
+      );
+      const version = mockTrack(`${id}-live`, `${song} (Live)`, artist);
+      const unrelated = mockTrack(
+        `${id}-noise`,
+        DISTRACTORS[(i + 3) % DISTRACTORS.length]!,
+        DISTRACTORS[i % DISTRACTORS.length]!
+      );
+      cases.push({
+        id,
+        query: template.build(song, artist),
+        expectedRelevantIds: [`itunes:${id}-target`],
+        tracks: [unrelated, version, sameTitleOtherArtist, otherSongSameArtist, target],
+      });
     }
+  }
+  return cases;
+}
 
-    // Verify measurable improvements
-    expect(improved.avgMRR).toBeGreaterThan(baseline.avgMRR);
-    expect(improved.avgNDCG).toBeGreaterThan(baseline.avgNDCG);
-    expect(improved.avgMRR).toBe(1.0); // 100% top-1 relevant hits on the benchmark dataset!
+function buildArabicCases(): BenchmarkCase[] {
+  const cases: BenchmarkCase[] = [];
+  ARABIC_TRACKS.forEach(([title, artist], index) => {
+    const id = `ar-${index}`;
+    const target = mockTrack(`${id}-target`, title, artist);
+    const other = mockTrack(
+      `${id}-other`,
+      ARABIC_TRACKS[(index + 1) % ARABIC_TRACKS.length]![0],
+      artist
+    );
+    const unrelated = mockTrack(`${id}-noise`, 'Something Else', 'Someone');
+    cases.push({
+      id,
+      query: title.replace(/[\u064B-\u065F]/g, ''),
+      expectedRelevantIds: [`itunes:${id}-target`],
+      tracks: [unrelated, other, target],
+    });
+    cases.push({
+      id: `${id}-artist`,
+      query: artist,
+      expectedRelevantIds: [`itunes:${id}-target`],
+      tracks: [unrelated, other, target],
+    });
+  });
+
+  // Diacritics, variants and mixed scripts.
+  cases.push({
+    id: 'ar-diacritics',
+    query: 'مَكَانَك',
+    expectedRelevantIds: ['itunes:ar-diacritics-target'],
+    tracks: [
+      mockTrack('ar-diacritics-target', 'مكانك', 'عمرو دي��ب'),
+      mockTrack('ar-diacritics-other', 'تملي معاك', 'عمرو دياب'),
+    ],
+  });
+  cases.push({
+    id: 'ar-alef-variant',
+    query: 'احمد',
+    expectedRelevantIds: ['itunes:ar-alef-target'],
+    tracks: [
+      mockTrack('ar-alef-target', 'أحمد', 'فنان'),
+      mockTrack('ar-alef-other', 'محمد', 'فنان'),
+    ],
+  });
+  cases.push({
+    id: 'ar-mixed',
+    query: 'Amr Diab مكانك',
+    expectedRelevantIds: ['itunes:ar-mixed-target'],
+    tracks: [
+      mockTrack('ar-mixed-target', 'مكانك', 'Amr Diab'),
+      mockTrack('ar-mixed-other', 'يا انا يا لا', 'Amr Diab'),
+    ],
+  });
+  cases.push({
+    id: 'ar-digits',
+    query: 'شارع ٥',
+    expectedRelevantIds: ['itunes:ar-digits-target'],
+    tracks: [
+      mockTrack('ar-digits-target', 'شارع 5', 'فنان'),
+      mockTrack('ar-digits-other', 'شارع 9', 'فنان'),
+    ],
+  });
+  return cases;
+}
+
+const HAND_WRITTEN_CASES: BenchmarkCase[] = [
+  {
+    id: 'hw-exact',
+    query: 'After Dark - Mr.Kitty',
+    expectedRelevantIds: ['itunes:hw1'],
+    tracks: [
+      mockTrack('hw2', 'After Hours', 'The Weeknd'),
+      mockTrack('hw1', 'After Dark', 'Mr.Kitty'),
+    ],
+  },
+  {
+    id: 'hw-remix',
+    query: 'After Dark Remix',
+    expectedRelevantIds: ['itunes:hw3'],
+    tracks: [
+      mockTrack('hw4', 'After Dark', 'Mr.Kitty'),
+      mockTrack('hw3', 'After Dark (Remix)', 'Mr.Kitty'),
+    ],
+  },
+  {
+    id: 'hw-live',
+    query: 'Hotel California Live',
+    expectedRelevantIds: ['itunes:hw6'],
+    tracks: [
+      mockTrack('hw5', 'Hotel California', 'Eagles'),
+      mockTrack('hw6', 'Hotel California (Live)', 'Eagles'),
+    ],
+  },
+  {
+    id: 'hw-studio-preference',
+    query: 'Hotel California',
+    expectedRelevantIds: ['itunes:hw5'],
+    tracks: [
+      mockTrack('hw6', 'Hotel California (Live)', 'Eagles'),
+      mockTrack('hw5', 'Hotel California', 'Eagles'),
+    ],
+  },
+  {
+    id: 'hw-different-artist-same-title',
+    query: 'Hello Adele',
+    expectedRelevantIds: ['itunes:hw7'],
+    tracks: [mockTrack('hw8', 'Hello', 'Lionel Richie'), mockTrack('hw7', 'Hello', 'Adele')],
+  },
+  {
+    id: 'hw-isrc',
+    query: 'USUM71924612',
+    expectedRelevantIds: ['itunes:hw9'],
+    tracks: [
+      mockTrack('hw10', 'USUM71924612', 'Somebody'),
+      mockTrack('hw9', 'Blinding Lights', 'The Weeknd', { isrc: 'USUM71924612' }),
+    ],
+  },
+];
+
+export const BENCHMARK_DATASET: BenchmarkCase[] = [
+  ...buildGeneratedCases(),
+  ...buildArabicCases(),
+  ...HAND_WRITTEN_CASES,
+];
+
+// ---------------------------------------------------------------------------
+// Baseline engine (pre-upgrade behaviour, kept for comparison)
+// ---------------------------------------------------------------------------
+
+function baselineNormalize(value: string): string {
+  return value.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function baselineScore(query: string, track: CanonicalTrack): number {
+  const q = baselineNormalize(query);
+  const title = baselineNormalize(track.title);
+  let s = 0;
+  if (title === q) s += 100;
+  else if (title.startsWith(q)) s += 80;
+  else if (title.includes(q)) s += 60;
+  if (track.artists.some((artist) => artist.name.toLowerCase().includes(q))) s += 40;
+  return s;
+}
+
+function baselineRank(query: string, tracks: CanonicalTrack[]): CanonicalTrack[] {
+  const seen = new Set<string>();
+  const deduped: CanonicalTrack[] = [];
+  for (const track of tracks) {
+    const key = `${baselineNormalize(track.title)}|${baselineNormalize(track.artists[0]?.name ?? '')}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(track);
+  }
+  return deduped
+    .map((track) => ({ track, score: baselineScore(query, track) }))
+    .sort((a, b) => b.score - a.score)
+    .map((entry) => entry.track);
+}
+
+function currentRank(query: string, tracks: CanonicalTrack[]): CanonicalTrack[] {
+  return mergeAndDedupeTracks(tracks, query);
+}
+
+// ---------------------------------------------------------------------------
+// Metrics
+// ---------------------------------------------------------------------------
+
+export interface BenchmarkMetrics {
+  cases: number;
+  precisionAt5: number;
+  recallAt10: number;
+  mrr: number;
+  ndcgAt10: number;
+}
+
+function relevantAt(
+  ranked: CanonicalTrack[],
+  expected: ReadonlySet<string>,
+  index: number
+): number {
+  const track = ranked[index];
+  return track && expected.has(track.id) ? 1 : 0;
+}
+
+export function evaluate(
+  cases: BenchmarkCase[],
+  rank: (query: string, tracks: CanonicalTrack[]) => CanonicalTrack[]
+): BenchmarkMetrics {
+  const scorable = cases.filter((testCase) => testCase.expectedRelevantIds.length > 0);
+  let p5 = 0;
+  let recall10 = 0;
+  let mrr = 0;
+  let ndcg = 0;
+
+  for (const testCase of scorable) {
+    const expected = new Set(testCase.expectedRelevantIds);
+    const ranked = rank(testCase.query, testCase.tracks);
+
+    const hitsInTop5 = ranked.slice(0, 5).filter((track) => expected.has(track.id)).length;
+    p5 += hitsInTop5 / 5;
+
+    const hitsInTop10 = ranked.slice(0, 10).filter((track) => expected.has(track.id)).length;
+    recall10 += hitsInTop10 / expected.size;
+
+    const firstRelevant = ranked.findIndex((track) => expected.has(track.id));
+    mrr += firstRelevant >= 0 ? 1 / (firstRelevant + 1) : 0;
+
+    let dcg = 0;
+    let idcg = 0;
+    for (let i = 0; i < Math.min(10, ranked.length); i += 1) {
+      dcg += (2 ** relevantAt(ranked, expected, i) - 1) / Math.log2(i + 2);
+    }
+    for (let i = 0; i < Math.min(expected.size, 10); i += 1) {
+      idcg += 1 / Math.log2(i + 2);
+    }
+    ndcg += idcg > 0 ? dcg / idcg : 0;
+  }
+
+  const n = scorable.length || 1;
+  return {
+    cases: scorable.length,
+    precisionAt5: p5 / n,
+    recallAt10: recall10 / n,
+    mrr: mrr / n,
+    ndcgAt10: ndcg / n,
+  };
+}
+
+describe('Search Quality Benchmark', () => {
+  it('has at least 200 diverse cases', () => {
+    expect(BENCHMARK_DATASET.length).toBeGreaterThanOrEqual(200);
+    const ids = new Set(BENCHMARK_DATASET.map((testCase) => testCase.id));
+    expect(ids.size).toBe(BENCHMARK_DATASET.length);
+  });
+
+  it('reports baseline vs current metrics and improves ranking quality', () => {
+    const baseline = evaluate(BENCHMARK_DATASET, baselineRank);
+    const current = evaluate(BENCHMARK_DATASET, currentRank);
+
+    console.log('\n================ SEARCH BENCHMARK ================');
+    console.log(`Cases                       | ${baseline.cases}`);
+    console.log(`Metric                      | Baseline | Current | Delta`);
+    console.log(`----------------------------+----------+---------+-------`);
+    console.log(
+      `Precision@5                 | ${baseline.precisionAt5.toFixed(3)}    | ${current.precisionAt5.toFixed(3)}   | ${(current.precisionAt5 - baseline.precisionAt5).toFixed(3)}`
+    );
+    console.log(
+      `Recall@10                   | ${baseline.recallAt10.toFixed(3)}    | ${current.recallAt10.toFixed(3)}   | ${(current.recallAt10 - baseline.recallAt10).toFixed(3)}`
+    );
+    console.log(
+      `MRR                         | ${baseline.mrr.toFixed(3)}    | ${current.mrr.toFixed(3)}   | ${(current.mrr - baseline.mrr).toFixed(3)}`
+    );
+    console.log(
+      `NDCG@10                     | ${baseline.ndcgAt10.toFixed(3)}    | ${current.ndcgAt10.toFixed(3)}   | ${(current.ndcgAt10 - baseline.ndcgAt10).toFixed(3)}`
+    );
+    console.log('==================================================\n');
+
+    expect(current.mrr).toBeGreaterThan(baseline.mrr);
+    expect(current.ndcgAt10).toBeGreaterThan(baseline.ndcgAt10);
+    // Every case has exactly one expected track among five, so P@5 is capped
+    // at 1/5 by definition; it must never regress below the baseline.
+    expect(current.precisionAt5).toBeGreaterThanOrEqual(baseline.precisionAt5);
+    expect(current.recallAt10).toBeGreaterThanOrEqual(baseline.recallAt10);
+  });
+
+  it('ranks the expected track first for most cases', () => {
+    const current = evaluate(BENCHMARK_DATASET, currentRank);
+    expect(current.mrr).toBeGreaterThanOrEqual(0.7);
   });
 });

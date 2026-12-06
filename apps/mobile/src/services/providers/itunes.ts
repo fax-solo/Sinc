@@ -4,13 +4,9 @@
  * (id scheme `itunes:` + `providerIds`, artwork resized to 300, playlists
  * synthesized from album rows, etc).
  */
-import type {
-  CanonicalAlbum,
-  CanonicalArtist,
-  CanonicalPlaylist,
-  CanonicalTrack,
-} from '@sinc/shared';
+import type { CanonicalAlbum, CanonicalArtist, CanonicalTrack } from '@sinc/shared';
 import { providerFetchJson } from './http';
+import { createRateLimiter } from './rateLimit';
 
 const BASE_URL = 'https://itunes.apple.com';
 const COUNTRY = 'US';
@@ -126,14 +122,18 @@ export interface ProviderSearchOptions {
   offset?: number;
 }
 
+const limiter = createRateLimiter({ minIntervalMs: 3000, maxWaitMs: 7000 });
+
 async function request<T>(
   path: string,
   options?: { signal?: AbortSignal; timeoutMs?: number }
 ): Promise<T> {
-  return providerFetchJson<T>(
-    `${BASE_URL}${path}`,
-    options?.signal ? { signal: options.signal } : undefined,
-    options?.timeoutMs
+  return limiter.schedule(() =>
+    providerFetchJson<T>(
+      `${BASE_URL}${path}`,
+      options?.signal ? { signal: options.signal } : undefined,
+      options?.timeoutMs
+    )
   );
 }
 
@@ -214,28 +214,7 @@ export const itunes = {
     }
   },
 
-  /** No real iTunes playlist entity exists; synths albums as playlists (server-compatible). */
-  async searchPlaylists(
-    query: string,
-    limit = 25,
-    options?: ProviderSearchOptions
-  ): Promise<CanonicalPlaylist[]> {
-    const json = await request<{ results?: iTunesAlbumRow[] }>(
-      searchPath(query, 'album', limit, options?.offset ?? 0),
-      options
-    );
-    return (json.results ?? []).map((a) => ({
-      id: `itunes:${a.collectionId}`,
-      name: a.collectionName ?? 'Unknown Playlist',
-      artworkUrl: artworkUrl(a.artworkUrl100, 300),
-      owner: { id: 'itunes', name: 'iTunes' },
-      isCollaborative: false,
-      trackCount: a.trackCount ?? 0,
-      providerIds: { itunes: String(a.collectionId) },
-      createdAt: '',
-      updatedAt: '',
-    }));
-  },
+  /** No real iTunes playlist entity exists, so this capability is not offered. */
 
   async lookupAlbum(
     albumId: string

@@ -2,11 +2,21 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { musicApi } from './musicApi';
 import { deezer } from '../providers/deezer';
 import { itunes } from '../providers/itunes';
-import type { CanonicalAlbum, CanonicalArtist, CanonicalTrack, CanonicalPlaylist } from '@sinc/shared';
+import { audius } from '../providers/audius';
+import { clearAllProviderCaches } from '../providers/cache';
+import { resetSearchEngineState } from './searchEngine';
+import type {
+  CanonicalAlbum,
+  CanonicalArtist,
+  CanonicalTrack,
+  CanonicalPlaylist,
+} from '@sinc/shared';
 
 describe('unifiedSearch', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    clearAllProviderCaches();
+    resetSearchEngineState();
   });
 
   it('combines and deduplicates artist results across Deezer and iTunes', async () => {
@@ -26,6 +36,7 @@ describe('unifiedSearch', () => {
 
     vi.spyOn(itunes, 'searchArtists').mockResolvedValue([itunesArtist]);
     vi.spyOn(deezer, 'searchArtists').mockResolvedValue([deezerArtist]);
+    vi.spyOn(audius, 'searchArtists').mockResolvedValue([]);
 
     const res = await musicApi.search('Daft Punk', 'artists');
     expect(res.artists?.data).toHaveLength(1);
@@ -78,9 +89,10 @@ describe('unifiedSearch', () => {
       explicit: false,
     };
 
-    // Deezer throws network failure, iTunes succeeds
+    // Deezer throws network failure, iTunes succeeds, Audius returns nothing
     vi.spyOn(deezer, 'searchTracks').mockRejectedValue(new Error('Deezer offline'));
     vi.spyOn(itunes, 'searchTracks').mockResolvedValue([itunesTrack]);
+    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
 
     const res = await musicApi.search('Get Lucky', 'tracks');
     expect(res.tracks?.data).toHaveLength(1);
@@ -101,7 +113,7 @@ describe('unifiedSearch', () => {
     };
 
     vi.spyOn(deezer, 'searchPlaylists').mockResolvedValue([deezerPl]);
-    vi.spyOn(itunes, 'searchPlaylists').mockResolvedValue([]);
+    vi.spyOn(audius, 'searchPlaylists').mockResolvedValue([]);
 
     const res = await musicApi.search('Electro', 'playlists');
     expect(res.playlists?.data).toHaveLength(1);

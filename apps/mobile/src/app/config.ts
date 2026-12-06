@@ -13,4 +13,7 @@ export const config = {
   // Optional: unset keys disable those direct download sources.
   jamendoClientId: '',
   fmaApiKey: '',
+  // Optional catalog/video keys. Read-only Audius works without a key.
+  audiusApiKey: '',
+  youtubeApiKey: '',
 } as const;

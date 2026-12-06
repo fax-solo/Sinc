@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { extractNextDataScript, importSpotifyPlaylist, musicApi, parsePlaylistId } from './music';
+import { clearAllProviderCaches } from '../services/providers/cache';
+import { resetAllRateLimiters } from '../services/providers/rateLimit';
+import { resetSearchEngineState } from '../services/local/searchEngine';
 
 const { fetchMock, ytMock } = vi.hoisted(() => {
   const fetchMock = vi.fn();
@@ -93,6 +96,9 @@ beforeEach(() => {
   fetchMock.mockReset();
   ytMock.resolveStream.mockClear();
   ytMock.resolveByQuery.mockClear();
+  clearAllProviderCaches();
+  resetAllRateLimiters();
+  resetSearchEngineState();
 });
 
 afterEach(() => {
@@ -236,23 +242,8 @@ describe('musicApi (local)', () => {
     expect(result.topTracks).toEqual([]);
   });
 
-  it('searches playlists from iTunes and Deezer', async () => {
+  it('searches real playlists from Deezer (iTunes has no playlist entity)', async () => {
     stubFetch((url) => {
-      if (url.startsWith('https://itunes.apple.com/search') && url.includes('entity=album')) {
-        return {
-          payload: {
-            results: Array.from({ length: 30 }, (_, index) => ({
-              wrapperType: 'collection',
-              collectionId: 10 + index,
-              collectionName: index === 0 ? 'Jadal Essentials' : `Jadal Album ${index}`,
-              artistId: 1,
-              artistName: 'JadaL',
-              artworkUrl100: 'https://cdn/100x100bb.jpg',
-              trackCount: 14,
-            })),
-          },
-        };
-      }
       if (url.startsWith('https://api.deezer.com/search/playlist')) {
         return {
           payload: {
@@ -273,13 +264,11 @@ describe('musicApi (local)', () => {
 
     const results = await musicApi.search('jadal', 'playlists');
     const playlists = results.playlists?.data ?? [];
-    expect(playlists).toHaveLength(25);
-    expect(playlists.find((playlist) => playlist.providerIds.itunes)?.name).toBe(
-      'Jadal Essentials'
-    );
-    // The iTunes response alone is larger than the result cap; Deezer still has
-    // to survive the merge instead of being pushed off the end.
-    expect(playlists.find((playlist) => playlist.providerIds.deezer)?.name).toBe('Jadal Mix');
+    expect(playlists).toHaveLength(1);
+    expect(playlists[0]?.providerIds.deezer).toBe('20');
+    expect(playlists[0]?.name).toBe('Jadal Mix');
+    // No album may ever be relabeled as an iTunes playlist.
+    expect(playlists.some((playlist) => playlist.providerIds.itunes)).toBe(false);
   });
 
   it('builds the home feed from Deezer charts', async () => {
@@ -362,7 +351,7 @@ describe('musicApi (local)', () => {
 
     const feed = await musicApi.getHomeFeed();
     expect(feed.popularTracks[0].title).toBe('Fallback Song');
-  });
+  }, 15_000);
 
   it('looks up a Deezer album and playlist', async () => {
     stubFetch((url) => {

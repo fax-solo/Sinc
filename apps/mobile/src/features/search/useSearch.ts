@@ -1,9 +1,68 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMemo } from 'react';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import { normalizeText } from '@sinc/shared';
 import { musicApi, type SearchResults, type SearchType } from '../../api/music';
 import { getCachedSearch, setCachedSearch } from '../../api/resultCache';
 import { track } from '../../services/analytics/analytics';
 import { MIN_QUERY_CHARS } from './searchStore';
+
+function uniqueById<T extends { id: string }>(items: T[]): T[] {
+  const seen = new Set<string>();
+  const result: T[] = [];
+  for (const item of items) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    result.push(item);
+  }
+  return result;
+}
+
+/** Flattens pages into one result set while keeping ids unique. */
+function mergePages(pages: SearchResults[]): SearchResults | undefined {
+  const first = pages[0];
+  if (!first) return undefined;
+  const last = pages[pages.length - 1] ?? first;
+
+  const tracks = pages.flatMap((page) => page.tracks?.data ?? []);
+  const artists = pages.flatMap((page) => page.artists?.data ?? []);
+  const albums = pages.flatMap((page) => page.albums?.data ?? []);
+  const playlists = pages.flatMap((page) => page.playlists?.data ?? []);
+
+  const seenTracks = new Set<string>();
+  const mergedTracks = tracks.filter((row) => {
+    if (seenTracks.has(row.track.id)) return false;
+    seenTracks.add(row.track.id);
+    return true;
+  });
+
+  const providers = { ...(first.providers ?? {}) };
+  for (const page of pages.slice(1)) {
+    Object.assign(providers, page.providers ?? {});
+  }
+
+  return {
+    ...(first.tracks
+      ? { tracks: { data: mergedTracks, meta: last.tracks?.meta ?? first.tracks.meta } }
+      : {}),
+    ...(first.artists
+      ? { artists: { data: uniqueById(artists), meta: last.artists?.meta ?? first.artists.meta } }
+      : {}),
+    ...(first.albums
+      ? { albums: { data: uniqueById(albums), meta: last.albums?.meta ?? first.albums.meta } }
+      : {}),
+    ...(first.playlists
+      ? {
+          playlists: {
+            data: uniqueById(playlists),
+            meta: last.playlists?.meta ?? first.playlists.meta,
+          },
+        }
+      : {}),
+    providers,
+    partial: pages.some((page) => page.partial),
+    allProvidersFailed: pages.every((page) => page.allProvidersFailed),
+  };
+}
 
 export function useSearch(query: string, type: SearchType, enabled = true) {
   const trimmed = query.trim();
@@ -11,11 +70,12 @@ export function useSearch(query: string, type: SearchType, enabled = true) {
   const cached = ready ? getCachedSearch(trimmed, type) : null;
   const normalizedKey = normalizeText(trimmed);
 
-  return useQuery<SearchResults>({
+  const result = useInfiniteQuery<SearchResults>({
     queryKey: ['search', normalizedKey, type],
-    queryFn: async ({ signal }) => {
-      const results = await musicApi.search(trimmed, type, signal);
-      if (!signal.aborted) {
+    queryFn: async ({ signal, pageParam }) => {
+      const page = typeof pageParam === 'number' ? pageParam : 1;
+      const results = await musicApi.search(trimmed, type, signal, { page });
+      if (!signal.aborted && page === 1) {
         setCachedSearch(trimmed, type, results);
       }
       const total =
@@ -23,14 +83,28 @@ export function useSearch(query: string, type: SearchType, enabled = true) {
         (results.artists?.data.length ?? 0) +
         (results.albums?.data.length ?? 0) +
         (results.playlists?.data.length ?? 0);
-      track('search:success', undefined, { type, results: total });
+      track('search:success', undefined, { type, results: total, page });
       return results;
     },
-    initialData: cached?.data,
+    initialPageParam: 1,
+    getNextPageParam: (lastPage) => {
+      const metas = [
+        lastPage.tracks?.meta,
+        lastPage.artists?.meta,
+        lastPage.albums?.meta,
+        lastPage.playlists?.meta,
+      ];
+      const nextPage = metas.find((meta) => meta?.hasMore)?.page;
+      return nextPage !== undefined ? nextPage + 1 : undefined;
+    },
+    initialData: cached ? { pages: [cached.data], pageParams: [1] } : undefined,
     initialDataUpdatedAt: cached?.at,
-    placeholderData: (prev) => prev,
     enabled: ready,
     staleTime: 5 * 60 * 1000,
     retry: 1,
   });
+
+  const data = useMemo(() => mergePages(result.data?.pages ?? []), [result.data]);
+
+  return { ...result, data };
 }

@@ -36,6 +36,7 @@ export const TrackSchema = z.object({
   popularityScore: z.number().optional(),
   explicit: z.boolean(),
   isrc: z.string().optional(),
+  providerMetadata: z.record(z.unknown()).optional(),
 });
 
 export const PlaylistSchema = z.object({
@@ -49,6 +50,17 @@ export const PlaylistSchema = z.object({
   providerIds: z.record(z.string()),
   createdAt: z.string(),
   updatedAt: z.string(),
+});
+
+export const VideoSchema = z.object({
+  id: z.string(),
+  provider: z.literal('youtube'),
+  videoId: z.string(),
+  title: z.string(),
+  channelId: z.string(),
+  channelTitle: z.string(),
+  thumbnailUrl: z.string().url().optional(),
+  publishedAt: z.string().optional(),
 });
 
 export const UserSettingsSchema = z.object({
@@ -191,6 +203,7 @@ export type Artist = z.infer<typeof ArtistSchema>;
 export type Album = z.infer<typeof AlbumSchema>;
 export type Track = z.infer<typeof TrackSchema>;
 export type Playlist = z.infer<typeof PlaylistSchema>;
+export type Video = z.infer<typeof VideoSchema>;
 export type User = z.infer<typeof UserSchema>;
 export type PlaybackState = z.infer<typeof PlaybackStateSchema>;
 export type RepeatMode = z.infer<typeof RepeatModeSchema>;

@@ -6,13 +6,33 @@ Sinc decouples music discovery and metadata resolution from commercial streaming
 
 ## 1. Provider Roster & Responsibilities
 
-| Provider                       | Purpose                                                                                 | Authentication                     | Rate Limit Strategy                              | Fallback / Redundancy                                        |
-| ------------------------------ | --------------------------------------------------------------------------------------- | ---------------------------------- | ------------------------------------------------ | ------------------------------------------------------------ |
-| **Deezer Public API**          | Primary catalog search, artist profiles, top tracks, releases, fan counts               | None (Keyless Public API)          | Token-bucket client throttle                     | Falls back to cached MMKV or MusicBrainz                     |
-| **MusicBrainz WS/2**           | Canonical discography, MusicBrainz ID (MBID), artist relations, country/origin, aliases | None (Anonymous User-Agent)        | Strict 1 req/sec client-side limiter (`p-limit`) | Graceful degradation if throttled                            |
-| **LRCLIB**                     | Synchronized (.lrc) and unsynchronized lyrics with millisecond timestamps               | None (Public Open-Source API)      | Asynchronous non-blocking fetch                  | Unsynchronized text or graceful absence                      |
-| **Spotify (oEmbed & Scraper)** | Public playlist URL ingestion, playlist metadata, track extraction                      | None (Public oEmbed + HTML parser) | Best-effort HTTP with caching                    | Clear error reporting if playlist is private                 |
-| **Last.fm** _(Optional)_       | Extended listener counts, global playcounts, community tags                             | Optional user-supplied API key     | Passive background query                         | Skipped if key is omitted; zero impact on core functionality |
+| Provider                     | Purpose                                                                           | Authentication                        | Rate Limit Strategy                             | Fallback / Redundancy                                        |
+| ---------------------------- | --------------------------------------------------------------------------------- | ------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------ |
+| **Deezer Public API**        | Catalog search (tracks, artists, albums, real playlists), artist profiles, charts | None (Keyless Public API)             | Token-bucket client throttle (50 req / 5 s)     | Falls back to cached results or other catalog providers      |
+| **iTunes Search API**        | Catalog search for songs, artists and albums; 30 s previews                       | None (Keyless Public API)             | Client-side spacing (~20 req/min documented)    | Other catalog providers keep working if it fails             |
+| **Audius Public API**        | Independent catalog: track/artist/playlist search and trending                    | None for read-only (optional API key) | Conservative client throttle                    | Optional source; failures never break other providers        |
+| **MusicBrainz WS/2**         | Recording/artist/release identity, MBID, ISRC, aliases, origin                    | None (meaningful User-Agent)          | Strict 1 req/sec shared queue + cache + backoff | Enrichment only; search never depends on it                  |
+| **ListenBrainz**             | Discovery via the public similar-recordings dataset                               | None (public dataset)                 | 1 req/sec + User-Agent + 6 h cache              | Optional discovery; never mandatory for search               |
+| **YouTube Data API**         | Optional music-video search (kept separate from audio tracks)                     | API key required                      | 24 h cache + local daily quota guard            | Disabled unless a key is configured                          |
+| **LRCLIB**                   | Synchronized (.lrc) and unsynchronized lyrics with millisecond timestamps         | None (Public Open-Source API)         | Asynchronous non-blocking fetch                 | Unsynchronized text or graceful absence                      |
+| **Spotify (oEmbed & links)** | Public playlist URL ingestion, metadata and deep links                            | None (Public oEmbed + importer)       | Best-effort HTTP with caching                   | Clear error reporting if playlist is private                 |
+| **Last.fm** _(Optional)_     | Extended listener counts, global playcounts, community tags                       | Optional user-supplied API key        | Passive background query                        | Skipped if key is omitted; zero impact on core functionality |
+
+Every provider adapter reports an explicit outcome (`SUCCESS_WITH_RESULTS`, `SUCCESS_EMPTY`, `RATE_LIMITED`, `TIMEOUT`, `NETWORK_ERROR`, `UNAVAILABLE`, `AUTH_REQUIRED`, `INVALID_RESPONSE`). Provider failures are never silently converted into empty result lists.
+
+---
+
+## 2. Search Pipeline
+
+`apps/mobile/src/services/local/searchEngine.ts` orchestrates catalog search:
+
+1. **Local library** matches immediately using the shared text normalization.
+2. **Catalog providers** (iTunes, Deezer, Audius) run in parallel with per-provider timeouts, caching, request deduplication and caller-scoped cancellation.
+3. **Ranking** uses the shared deterministic scorer (title tiers, artist identity, token coverage, album relevance, version awareness, identifier matches, provider confidence as a small tie-breaker).
+4. **Deduplication** prefers valid ISRC, then MusicBrainz recording MBID, then provider IDs, then normalized title + artist + full version key. Duration is never proof of identity.
+5. **Partial failures** are surfaced in the UI; if every provider fails the app shows an error state instead of "no results".
+
+MusicBrainz enrichment, ListenBrainz discovery and YouTube video search run separately and are never required for basic search.
 
 ---
 

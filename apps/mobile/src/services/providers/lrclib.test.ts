@@ -16,6 +16,7 @@ function makeJson(body: unknown, status = 200) {
       if (status >= 400) throw new Error(`HTTP ${status}`);
       return body;
     },
+    text: async () => (typeof body === 'string' ? body : JSON.stringify(body)),
   };
 }
 

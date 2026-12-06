@@ -46,6 +46,42 @@ describe('provider http bridge', () => {
     await expect(providerFetchJson('https://example.test/search')).rejects.toMatchObject({
       name: 'ProviderError',
       status: 503,
+      kind: 'unavailable',
     });
+  });
+
+  it('classifies rate limits and auth failures separately', async () => {
+    nativeGet.mockResolvedValueOnce({ status: 429, body: 'slow down', contentType: 'text/plain' });
+    await expect(providerFetchJson('https://example.test/search')).rejects.toMatchObject({
+      kind: 'rate_limited',
+    });
+
+    nativeGet.mockResolvedValueOnce({ status: 401, body: 'nope', contentType: 'text/plain' });
+    await expect(providerFetchJson('https://example.test/search')).rejects.toMatchObject({
+      kind: 'auth_required',
+    });
+  });
+
+  it('reports malformed JSON as an invalid response instead of a network error', async () => {
+    nativeGet.mockResolvedValueOnce({
+      status: 200,
+      body: '<html>not json</html>',
+      contentType: 'text/html',
+    });
+
+    await expect(providerFetchJson('https://example.test/search')).rejects.toMatchObject({
+      name: 'ProviderError',
+      kind: 'invalid_response',
+    });
+  });
+
+  it('reports an already-aborted caller signal as aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      providerFetchJson('https://example.test/search', { signal: controller.signal })
+    ).rejects.toMatchObject({ name: 'ProviderError', kind: 'aborted' });
+    expect(nativeGet).not.toHaveBeenCalled();
   });
 });

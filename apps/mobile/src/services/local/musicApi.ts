@@ -16,14 +16,7 @@ import type {
   TrackLyrics,
   SearchConfidence,
 } from '@sinc/shared';
-import {
-  normalizeText,
-  isNonLatin,
-  scoreTrack,
-  scorePlaylist,
-  mergeAndDedupeTracks,
-  deduplicateAlbums,
-} from '@sinc/shared';
+import { normalizeText } from '@sinc/shared';
 import { config } from '../../app/config';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import { useDownloadsStore } from '../../services/library/downloadsStore';
@@ -61,32 +54,15 @@ import {
   selectFreshAwareMixTracks,
   selectMixTracks,
 } from './mixSelection';
+import { searchCatalog } from './searchEngine';
+import type { SearchResults, SearchType } from './searchTypes';
 
-export interface SearchResults {
-  tracks?: {
-    data: Array<{
-      track: CanonicalTrack;
-      score: number;
-      confidence?: SearchConfidence;
-      matchReasons?: string[];
-    }>;
-    meta: unknown;
-  };
-  artists?: {
-    data: CanonicalArtist[];
-    meta: unknown;
-  };
-  albums?: {
-    data: CanonicalAlbum[];
-    meta: unknown;
-  };
-  playlists?: {
-    data: CanonicalPlaylist[];
-    meta: unknown;
-  };
-}
-
-export type SearchType = 'all' | 'tracks' | 'artists' | 'albums' | 'playlists';
+export type {
+  SearchResults,
+  SearchPageMeta,
+  SearchType,
+  ProviderStatusSummary,
+} from './searchTypes';
 
 export interface PlaybackSource {
   uri: string;
@@ -176,51 +152,6 @@ export interface SpotifyImportResult {
     unresolved: number;
     duplicates: number;
   };
-}
-
-/** --- text matching helpers (delegated to @sinc/shared) ---------------------- */
-
-function playlistScore(query: string, playlist: CanonicalPlaylist): number {
-  return scorePlaylist(query, playlist);
-}
-
-function rankPlaylists(list: CanonicalPlaylist[], query: string): CanonicalPlaylist[] {
-  return list
-    .map((playlist, index) => ({
-      playlist,
-      index,
-      score: playlistScore(query, playlist),
-    }))
-    .sort((x, y) => y.score - x.score || x.index - y.index)
-    .map((entry) => entry.playlist);
-}
-
-/**
- * Merge playlist search results from both providers. Alternating the ranked
- * lists guarantees the second provider is visible even when the first returns
- * a full page of similarly relevant names (and it keeps each provider's own
- * relevance order). IDs are provider-prefixed, so they cannot collide.
- */
-function mergePlaylistResults(
-  a: CanonicalPlaylist[],
-  b: CanonicalPlaylist[],
-  query: string,
-  limit: number
-): CanonicalPlaylist[] {
-  const first = rankPlaylists(a, query);
-  const second = rankPlaylists(b, query);
-  const merged: CanonicalPlaylist[] = [];
-  const seen = new Set<string>();
-  const rounds = Math.max(first.length, second.length);
-  for (let index = 0; index < rounds && merged.length < limit; index += 1) {
-    for (const playlist of [first[index], second[index]]) {
-      if (!playlist || seen.has(playlist.id)) continue;
-      seen.add(playlist.id);
-      merged.push(playlist);
-      if (merged.length >= limit) break;
-    }
-  }
-  return merged;
 }
 
 /** --- daily mix building (deterministic; see mixSelection.ts) --------------- */
@@ -374,8 +305,7 @@ export async function getHomeFeedLocal(): Promise<HomeFeed> {
     chartTracks.length > 0 ? chartTracks : await itunes.searchTracks('trending music', 10);
   const newAlbums =
     chartAlbums.length > 0 ? chartAlbums : await itunes.searchAlbums('new releases', 12);
-  const topPlaylists =
-    chartPlaylists.length > 0 ? chartPlaylists : await itunes.searchPlaylists('top playlists', 10);
+  const topPlaylists = chartPlaylists.length > 0 ? chartPlaylists : [];
   const topArtists =
     chartArtists.length > 0 ? chartArtists : await itunes.searchArtists('popular artists', 10);
 
@@ -385,8 +315,6 @@ export async function getHomeFeedLocal(): Promise<HomeFeed> {
 /** --- personalized home feed (on-device approximation of the engine) -------- */
 
 const MAX_SECTIONS = 12;
-/** Provider page size for search: one 25-item page per source per request. */
-const SEARCH_FETCH_LIMIT = 25;
 
 /** Apple `primaryGenreName` → Deezer chart genre ids for mix pools. */
 const GENRE_IDS: Record<string, number> = {
@@ -1019,7 +947,7 @@ async function buildPersonalizedSections(
   }
 
   // 8) Fresh finds / Outside your comfort zone — taste slider
-  if (discovery >= 0.40) {
+  if (discovery >= 0.4) {
     try {
       const fresh = (await deezer.chartTracks(40).catch(() => [] as CanonicalTrack[]))
         .filter((t) => {
@@ -1083,38 +1011,6 @@ async function buildPersonalizedSections(
   return sections;
 }
 
-/** --- provider in-flight coalescing & memory caching ---------------------- */
-
-const inFlightMobileSearches = new Map<string, Promise<unknown>>();
-function singleFlight<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const existing = inFlightMobileSearches.get(key) as Promise<T> | undefined;
-  if (existing) return existing;
-  const promise = fn().finally(() => {
-    if (inFlightMobileSearches.get(key) === promise) inFlightMobileSearches.delete(key);
-  });
-  inFlightMobileSearches.set(key, promise);
-  return promise;
-}
-
-const providerMemoryCache = new Map<string, { at: number; data: unknown }>();
-const PROVIDER_CACHE_TTL_MS = 60_000;
-function getCachedProviderResult<T>(key: string): T | null {
-  const entry = providerMemoryCache.get(key);
-  if (!entry) return null;
-  if (Date.now() - entry.at > PROVIDER_CACHE_TTL_MS) {
-    providerMemoryCache.delete(key);
-    return null;
-  }
-  return entry.data as T;
-}
-function setCachedProviderResult<T>(key: string, data: T): void {
-  if (providerMemoryCache.size > 120) {
-    const oldest = providerMemoryCache.keys().next().value;
-    if (oldest) providerMemoryCache.delete(oldest);
-  }
-  providerMemoryCache.set(key, { at: Date.now(), data });
-}
-
 /** --- the local musicApi object -------------------------------------------- */
 
 export const musicApi = {
@@ -1174,149 +1070,7 @@ export const musicApi = {
     signal?: AbortSignal,
     options?: { page?: number; limit?: number }
   ): Promise<SearchResults> {
-    const trimmed = query.trim();
-    if (!trimmed) return {};
-    if (signal?.aborted) return {};
-
-    const page = Math.max(1, options?.page ?? 1);
-    const limit = Math.max(1, options?.limit ?? 25);
-    const fetchLimit = Math.max(limit, SEARCH_FETCH_LIMIT);
-    const offset = (page - 1) * limit;
-
-    const providerOptions = { signal, timeoutMs: 4500, offset };
-    const cacheKey = `${type}:${trimmed}:${page}:${limit}`;
-
-    return singleFlight(`search:${cacheKey}`, async () => {
-      const cached = getCachedProviderResult<SearchResults>(cacheKey);
-      if (cached) return cached;
-
-      const needTracks = type === 'all' || type === 'tracks';
-      const needPlaylists = type === 'all' || type === 'playlists';
-      const [
-        itunesTracks,
-        deezerTracks,
-        itunesArtists,
-        deezerArtists,
-        itunesAlbums,
-        deezerAlbums,
-        itunesPlaylists,
-        deezerPlaylists,
-      ] = await Promise.all([
-        needTracks
-          ? itunes
-              .searchTracks(trimmed, fetchLimit, providerOptions)
-              .catch(() => [] as CanonicalTrack[])
-          : Promise.resolve([]),
-        needTracks
-          ? deezer
-              .searchTracks(trimmed, fetchLimit, providerOptions)
-              .catch(() => [] as CanonicalTrack[])
-          : Promise.resolve([]),
-        type === 'all' || type === 'artists'
-          ? itunes
-              .searchArtists(trimmed, fetchLimit, providerOptions)
-              .catch(() => [] as CanonicalArtist[])
-          : Promise.resolve([]),
-        type === 'all' || type === 'artists'
-          ? deezer
-              .searchArtists(trimmed, fetchLimit, providerOptions)
-              .catch(() => [] as CanonicalArtist[])
-          : Promise.resolve([]),
-        type === 'all' || type === 'albums'
-          ? itunes
-              .searchAlbums(trimmed, fetchLimit, providerOptions)
-              .catch(() => [] as CanonicalAlbum[])
-          : Promise.resolve([]),
-        type === 'all' || type === 'albums'
-          ? deezer
-              .searchAlbums(trimmed, fetchLimit, providerOptions)
-              .catch(() => [] as CanonicalAlbum[])
-          : Promise.resolve([]),
-        needPlaylists
-          ? itunes
-              .searchPlaylists(trimmed, fetchLimit, providerOptions)
-              .catch(() => [] as CanonicalPlaylist[])
-          : Promise.resolve([]),
-        needPlaylists
-          ? deezer
-              .searchPlaylists(trimmed, fetchLimit, providerOptions)
-              .catch(() => [] as CanonicalPlaylist[])
-          : Promise.resolve([]),
-      ]);
-
-      if (signal?.aborted) return {};
-
-      const poolTracks = isNonLatin(trimmed)
-        ? [...deezerTracks, ...itunesTracks]
-        : [...itunesTracks, ...deezerTracks];
-      const merged = mergeAndDedupeTracks(poolTracks, trimmed);
-
-      const poolArtists = isNonLatin(trimmed)
-        ? [...deezerArtists, ...itunesArtists]
-        : [...itunesArtists, ...deezerArtists];
-      const mergedArtists = deduplicateArtists(poolArtists);
-
-      const poolAlbums = isNonLatin(trimmed)
-        ? [...deezerAlbums, ...itunesAlbums]
-        : [...itunesAlbums, ...deezerAlbums];
-      const mergedAlbums = deduplicateAlbums(poolAlbums);
-
-      const scoredTracks = merged.map((track) => {
-        const scored = scoreTrack(trimmed, track);
-        return {
-          track,
-          score: scored.score,
-          confidence: scored.confidence,
-          matchReasons: scored.matchReasons,
-        };
-      });
-
-      const mergedPlaylists = isNonLatin(trimmed)
-        ? mergePlaylistResults(deezerPlaylists, itunesPlaylists, trimmed, fetchLimit)
-        : mergePlaylistResults(itunesPlaylists, deezerPlaylists, trimmed, fetchLimit);
-
-      const results: SearchResults = {
-        tracks: {
-          data: scoredTracks.slice(0, limit),
-          meta: {
-            page,
-            limit,
-            total: scoredTracks.length,
-            totalPages: Math.max(1, Math.ceil(scoredTracks.length / limit)),
-          },
-        },
-        artists: {
-          data: mergedArtists.slice(0, limit),
-          meta: {
-            page,
-            limit,
-            total: mergedArtists.length,
-            totalPages: Math.max(1, Math.ceil(mergedArtists.length / limit)),
-          },
-        },
-        albums: {
-          data: mergedAlbums.slice(0, limit),
-          meta: {
-            page,
-            limit,
-            total: mergedAlbums.length,
-            totalPages: Math.max(1, Math.ceil(mergedAlbums.length / limit)),
-          },
-        },
-        playlists: {
-          data: mergedPlaylists.slice(0, limit),
-          meta: {
-            page,
-            limit,
-            total: mergedPlaylists.length,
-            totalPages: Math.max(1, Math.ceil(mergedPlaylists.length / limit)),
-          },
-        },
-      };
-
-      setCachedProviderResult(cacheKey, results);
-      return results;
-    });
+    return searchCatalog(query, type, signal, options);
   },
 
   async getTrack(id: string): Promise<{ track: CanonicalTrack; sources: PlaybackSource[] }> {
@@ -1365,23 +1119,11 @@ export const musicApi = {
       if (!result) throw new Error(`Playlist not found: ${id}`);
       return result;
     }
-    // No real iTunes playlist entity: wrap the album (server-compatible).
-    const album = await itunes.lookupAlbum(stripItunesPrefix(id));
-    if (!album) throw new Error(`Playlist not found: ${id}`);
-    return {
-      playlist: {
-        id: album.album.id,
-        name: album.album.title,
-        artworkUrl: album.album.artworkUrl,
-        owner: { id: 'itunes', name: album.album.artist.name },
-        isCollaborative: false,
-        trackCount: album.tracks.length,
-        providerIds: album.album.providerIds,
-        createdAt: '',
-        updatedAt: '',
-      },
-      tracks: album.tracks,
-    };
+    // iTunes has no playlist entity; albums are never relabeled as playlists.
+    if (id.startsWith('itunes:')) {
+      throw new Error('iTunes does not provide playlists');
+    }
+    throw new Error(`Playlist not found: ${id}`);
   },
 
   async getLyrics(id: string, track: CanonicalTrack): Promise<TrackLyrics> {

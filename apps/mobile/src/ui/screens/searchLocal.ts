@@ -1,3 +1,4 @@
+import { normalizeText } from '@sinc/shared';
 import type { CanonicalAlbum, CanonicalArtist, CanonicalTrack } from '@sinc/shared';
 import type { LocalPlaylist } from '../../services/library/libraryStore';
 
@@ -9,10 +10,12 @@ export interface LocalSearchResults {
   downloadedIds: Set<string>;
 }
 
-const normalise = (value: string): string => value.trim().toLowerCase();
-
+/**
+ * Local library matching uses the same normalization as remote search so
+ * Arabic diacritics, letter variants and digits behave identically offline.
+ */
 function matches(haystack: Array<string | undefined>, query: string): boolean {
-  return haystack.some((value) => value?.toLowerCase().includes(query));
+  return haystack.some((value) => (value ? normalizeText(value).includes(query) : false));
 }
 
 export function searchLocalLibrary(input: {
@@ -26,7 +29,7 @@ export function searchLocalLibrary(input: {
   /** Maximum matching tracks; pass Infinity for a complete browse list. */
   trackLimit?: number;
 }): LocalSearchResults {
-  const query = normalise(input.query);
+  const query = normalizeText(input.query);
   const empty: LocalSearchResults = {
     tracks: [],
     artists: [],
