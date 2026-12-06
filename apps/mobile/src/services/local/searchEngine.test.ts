@@ -124,6 +124,69 @@ describe('searchEngine', () => {
     );
   });
 
+  it('ranks a provider typo result by local fuzzy relevance', async () => {
+    vi.spyOn(itunes, 'searchTracks').mockResolvedValue([
+      track('other', 'itunes', 'Something Else'),
+      track('mamazota', 'itunes', 'Mamazota'),
+    ]);
+    vi.spyOn(deezer, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+
+    const results = await searchCatalog('mamasota', 'tracks');
+    expect(results.tracks?.data[0]?.track.title).toBe('Mamazota');
+  });
+
+  it('retries once with a corrected query when literal provider results are empty', async () => {
+    const itunesMock = vi
+      .spyOn(itunes, 'searchTracks')
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([track('mamazota', 'itunes', 'Mamazota')]);
+    vi.spyOn(deezer, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+
+    const results = await searchCatalog('mamasota', 'tracks', undefined, {
+      correctQuery: () => 'mamazota',
+    });
+
+    expect(itunesMock).toHaveBeenCalledTimes(2);
+    expect(itunesMock.mock.calls[1]?.[0]).toBe('mamazota');
+    expect(results.tracks?.data[0]?.track.title).toBe('Mamazota');
+  });
+
+  it('uses the structured half of an empty Artist - Title query', async () => {
+    const itunesMock = vi
+      .spyOn(itunes, 'searchTracks')
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([track('1', 'itunes', 'After Dark')]);
+    vi.spyOn(deezer, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+
+    await searchCatalog('After Dark - Mr.Kitty', 'tracks');
+
+    expect(itunesMock).toHaveBeenCalledTimes(2);
+    expect(itunesMock.mock.calls[1]?.[0]).toBe('after dark');
+  });
+
+  it('does not repeat the fallback query on later pages', async () => {
+    const itunesMock = vi.spyOn(itunes, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(deezer, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+
+    await searchCatalog('After Dark Extra', 'tracks', undefined, { page: 2, limit: 10 });
+
+    expect(itunesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not spend a fallback request when the literal query found results', async () => {
+    const itunesMock = vi.spyOn(itunes, 'searchTracks').mockResolvedValue([track('1', 'itunes')]);
+    vi.spyOn(deezer, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+
+    await searchCatalog('After Dark Extra', 'tracks');
+
+    expect(itunesMock).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps ordering stable for equal scores', async () => {
     vi.spyOn(itunes, 'searchTracks').mockResolvedValue([
       track('b', 'itunes', 'After Dark'),

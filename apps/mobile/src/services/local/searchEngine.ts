@@ -25,9 +25,12 @@ import {
   deduplicateAlbums,
   hasPartialFailure,
   isNonLatin,
+  isSearchStopword,
   isSuccessStatus,
   mergeAndDedupeTracks,
   normalizeText,
+  parseQuery,
+  scoreEntityName,
   scorePlaylist,
   scoreTrack,
 } from '@sinc/shared';
@@ -51,6 +54,39 @@ const PROVIDER_TIMEOUT_MS = 4500;
 export interface SearchEngineOptions {
   page?: number;
   limit?: number;
+  /**
+   * Optional local spelling correction ("did you mean"). Only consulted when
+   * every responding provider returned an empty page, and only once per
+   * search, so a typo never doubles the normal request count.
+   */
+  correctQuery?: (query: string) => string | null;
+}
+
+/**
+ * The single alternative query a search may try when the literal one produced
+ * nothing. A structured "Artist - Title" query falls back to its strongest
+ * half; a multi-word query falls back to its longest distinctive token (the
+ * one most likely to survive a provider's literal matching). A single
+ * misspelled token has no safe generic expansion: guessing arbitrary edits
+ * would spam providers with unrelated queries.
+ */
+export function fallbackSearchQuery(query: string): string | null {
+  const parsed = parseQuery(query);
+  if (parsed.hasArtistSeparator) {
+    for (const hint of [parsed.titleHint, parsed.artistHint]) {
+      if (hint && hint.length >= 2) return hint;
+    }
+    return null;
+  }
+  const tokens = parsed.tokens.filter((token) => token.length >= 3 && !isSearchStopword(token));
+  if (tokens.length < 2) return null;
+  return [...tokens].sort((a, b) => b.length - a.length)[0] ?? null;
+}
+
+/** At least one provider answered, and every answer was empty. */
+function respondedEmpty<T>(outcomes: ReadonlyArray<ProviderOutcome<T[]>>): boolean {
+  const successes = outcomes.filter((outcome) => isSuccessStatus(outcome.status));
+  return successes.length > 0 && successes.every((outcome) => outcome.data.length === 0);
 }
 
 const inFlight = new Map<string, Promise<unknown>>();
@@ -212,8 +248,13 @@ function poolFromOutcomes<T>(
     : ['itunes', 'deezer', 'audius'];
   const pool: T[] = [];
   for (const provider of order) {
-    const outcome = outcomes.find((entry) => entry.provider === provider);
-    if (outcome && isSuccessStatus(outcome.status)) pool.push(...outcome.data);
+    // A search may have a literal outcome and a relaxed fallback outcome for
+    // the same provider; both are candidates, not just the first one.
+    for (const outcome of outcomes) {
+      if (outcome.provider === provider && isSuccessStatus(outcome.status)) {
+        pool.push(...outcome.data);
+      }
+    }
   }
   return pool;
 }
@@ -283,16 +324,7 @@ function rankTracks(
 }
 
 function nameScore(name: string, query: string): number {
-  const normalizedName = normalizeText(name);
-  const normalizedQuery = normalizeText(query);
-  if (!normalizedQuery) return 0;
-  if (normalizedName === normalizedQuery) return 100;
-  if (normalizedName.startsWith(normalizedQuery)) return 80;
-  if (normalizedName.includes(normalizedQuery)) return 60;
-  const nameTokens = new Set(normalizedName.split(' '));
-  const queryTokens = normalizedQuery.split(' ').filter((token) => token.length > 1);
-  const overlap = queryTokens.filter((token) => nameTokens.has(token)).length;
-  return overlap > 0 ? 40 * (overlap / queryTokens.length) : 0;
+  return scoreEntityName(query, name);
 }
 
 function rankByName<T extends { name: string }>(items: T[], query: string): T[] {
@@ -459,6 +491,132 @@ export async function searchCatalog(
   ]);
 
   if (signal?.aborted) return {};
+
+  // One carefully controlled retry with an alternative query, and only when a
+  // provider actually answered with an empty page. This improves recall for
+  // literal-only providers without multiplying requests on every keystroke,
+  // on later pages (which would duplicate page 1), or during an outage.
+  if (page === 1) {
+    const needsFallback =
+      (needTracks && respondedEmpty(trackOutcomes)) ||
+      (needArtists && respondedEmpty(artistOutcomes)) ||
+      (needAlbums && respondedEmpty(albumOutcomes)) ||
+      (needPlaylists && respondedEmpty(playlistOutcomes));
+    // Spelling correction scans the local vocabulary; only pay for it when a
+    // category actually came back empty.
+    const corrected = needsFallback ? (options?.correctQuery?.(trimmed) ?? null) : null;
+    const fallbackRaw =
+      corrected && normalizeText(corrected) !== normalized
+        ? corrected.trim()
+        : needsFallback
+          ? fallbackSearchQuery(trimmed)
+          : null;
+    const fallback = fallbackRaw && normalizeText(fallbackRaw) !== normalized ? fallbackRaw : null;
+    if (fallback) {
+      const fallbackSuffix = `${normalizeText(fallback)}:${page}:${fetchLimit}:relaxed`;
+      const fallbackTrackTasks =
+        needTracks && respondedEmpty(trackOutcomes)
+          ? [
+              callList(
+                'itunes',
+                `tracks:${fallbackSuffix}`,
+                () => itunes.searchTracks(fallback, fetchLimit, providerOptions),
+                signal
+              ),
+              callList(
+                'deezer',
+                `tracks:${fallbackSuffix}`,
+                () => deezer.searchTracks(fallback, fetchLimit, providerOptions),
+                signal
+              ),
+              callList(
+                'audius',
+                `tracks:${fallbackSuffix}`,
+                () => audius.searchTracks(fallback, fetchLimit, providerOptions),
+                signal
+              ),
+            ]
+          : [];
+      const fallbackArtistTasks =
+        needArtists && respondedEmpty(artistOutcomes)
+          ? [
+              ...(type === 'artists'
+                ? [
+                    callList(
+                      'itunes',
+                      `artists:${fallbackSuffix}`,
+                      () => itunes.searchArtists(fallback, fetchLimit, providerOptions),
+                      signal
+                    ),
+                  ]
+                : []),
+              callList(
+                'deezer',
+                `artists:${fallbackSuffix}`,
+                () => deezer.searchArtists(fallback, fetchLimit, providerOptions),
+                signal
+              ),
+              callList(
+                'audius',
+                `artists:${fallbackSuffix}`,
+                () => audius.searchArtists(fallback, fetchLimit, providerOptions),
+                signal
+              ),
+            ]
+          : [];
+      const fallbackAlbumTasks =
+        needAlbums && respondedEmpty(albumOutcomes)
+          ? [
+              ...(type === 'albums'
+                ? [
+                    callList(
+                      'itunes',
+                      `albums:${fallbackSuffix}`,
+                      () => itunes.searchAlbums(fallback, fetchLimit, providerOptions),
+                      signal
+                    ),
+                  ]
+                : []),
+              callList(
+                'deezer',
+                `albums:${fallbackSuffix}`,
+                () => deezer.searchAlbums(fallback, fetchLimit, providerOptions),
+                signal
+              ),
+            ]
+          : [];
+      const fallbackPlaylistTasks =
+        needPlaylists && respondedEmpty(playlistOutcomes)
+          ? [
+              callList(
+                'deezer',
+                `playlists:${fallbackSuffix}`,
+                () => deezer.searchPlaylists(fallback, fetchLimit, providerOptions),
+                signal
+              ),
+              callList(
+                'audius',
+                `playlists:${fallbackSuffix}`,
+                () => audius.searchPlaylists(fallback, fetchLimit, providerOptions),
+                signal
+              ),
+            ]
+          : [];
+
+      const [fallbackTracks, fallbackArtists, fallbackAlbums, fallbackPlaylists] =
+        await Promise.all([
+          Promise.all(fallbackTrackTasks),
+          Promise.all(fallbackArtistTasks),
+          Promise.all(fallbackAlbumTasks),
+          Promise.all(fallbackPlaylistTasks),
+        ]);
+      trackOutcomes.push(...fallbackTracks);
+      artistOutcomes.push(...fallbackArtists);
+      albumOutcomes.push(...fallbackAlbums);
+      playlistOutcomes.push(...fallbackPlaylists);
+      if (signal?.aborted) return {};
+    }
+  }
 
   const allOutcomes: ProviderOutcome<unknown>[] = [
     ...trackOutcomes,

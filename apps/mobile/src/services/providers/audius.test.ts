@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as Http from './http';
 
 const { fetchJsonMock } = vi.hoisted(() => ({ fetchJsonMock: vi.fn() }));
 
 vi.mock('./http', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./http')>();
+  const actual = await importOriginal<typeof Http>();
   return { ...actual, providerFetchJson: fetchJsonMock };
 });
 

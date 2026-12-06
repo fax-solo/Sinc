@@ -126,6 +126,66 @@ describe('ranking: title and artist relevance', () => {
   });
 });
 
+describe('ranking: fuzzy typo tolerance', () => {
+  it('finds mamazota when the user types mamasota', () => {
+    expect(
+      rank('mamasota', [
+        track('1', 'Something Else', 'Other'),
+        track('2', 'Mamazota', 'Mamazota'),
+      ])[0]?.id
+    ).toBe('2');
+  });
+
+  it('tolerates one substituted, missing or extra character', () => {
+    expect(rank('blinding lites', [track('1', 'Blinding Lights', 'The Weeknd')])[0]?.id).toBe('1');
+    expect(rank('blnding lights', [track('1', 'Blinding Lights', 'The Weeknd')])[0]?.id).toBe('1');
+    expect(rank('blindingg lights', [track('1', 'Blinding Lights', 'The Weeknd')])[0]?.id).toBe(
+      '1'
+    );
+  });
+
+  it('tolerates transposed adjacent characters', () => {
+    expect(rank('mamaztoa', [track('1', 'Mamazota', 'Artist')])[0]?.id).toBe('1');
+    expect(rank('Blidning Lgihts', [track('1', 'Blinding Lights', 'The Weeknd')])[0]?.id).toBe('1');
+  });
+
+  it('finds partial titles and partial artists', () => {
+    expect(rank('blinding', [track('1', 'Blinding Lights', 'The Weeknd')])[0]?.id).toBe('1');
+    expect(rank('week', [track('1', 'Starboy', 'The Weeknd')])[0]?.id).toBe('1');
+  });
+
+  it('handles multi-word and title+artist queries with a typo', () => {
+    const target = track('1', 'Blinding Lights', 'The Weeknd');
+    expect(rank('blinding lghts weeknd', [track('2', 'Other', 'Other'), target])[0]?.id).toBe('1');
+    expect(rank('the weeknd bliding lights', [track('2', 'Hello', 'Adele'), target])[0]?.id).toBe(
+      '1'
+    );
+  });
+
+  it('handles punctuation, apostrophes and extra whitespace', () => {
+    expect(rank("  hips   don't   lie  ", [track('1', 'Hips Dont Lie', 'Shakira')])[0]?.id).toBe(
+      '1'
+    );
+  });
+
+  it('keeps exact matches ahead of weak fuzzy matches', () => {
+    const exact = track('1', 'Mamazota', 'Artist');
+    const weak = track('2', 'Mamacita', 'Artist');
+    expect(rank('mamazota', [weak, exact])[0]?.id).toBe('1');
+  });
+
+  it('does not let unrelated results dominate a typo query', () => {
+    const ranked = rank('mamasota', [
+      track('1', 'Completely Different', 'Nobody'),
+      track('2', 'Mamazota', 'Mamazota'),
+    ]);
+    expect(ranked[0]?.id).toBe('2');
+    expect(scoreTrack('mamasota', ranked[0]!).score).toBeGreaterThan(
+      scoreTrack('mamasota', ranked[1]!).score
+    );
+  });
+});
+
 describe('ranking: multilingual', () => {
   it('matches an Arabic title with diacritics', () => {
     expect(

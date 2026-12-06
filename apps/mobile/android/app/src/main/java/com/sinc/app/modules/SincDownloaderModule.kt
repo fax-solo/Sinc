@@ -416,14 +416,18 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
             // when the catalog length is known — the engine tier can still
             // fetch a verifiable copy. JS keeps a backstop for callers that
             // bypass this module.
-            val probe = SincAudioProbe.probeAudio(finalFile)
+            val probe = SincAudioProbe.probeAudioWithRetry(finalFile)
             val validation = SincDownloadRules.validateAudio(
               actualMs = probe.durationMs,
               expectedMs = expectedMs,
               fileReadable = probe.readable,
               hasAudioStream = probe.hasAudioStream,
             )
-            if (!validation.isValid) {
+            // Missing duration metadata on readable audio is not a bad file:
+            // publish it as unverified instead of deleting it (which made the
+            // app download the same song again).
+            val durationMs = probe.durationMs
+            if (validation.isFailed) {
               finalFile.delete()
               val diagnosticJson = validation.toJson()
               Log.w(LOG_TAG, "download validation failed for jobId=$jobId: $diagnosticJson")
@@ -436,14 +440,16 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
               promise.reject("DOWNLOAD_UNVERIFIED", diagnosticJson)
               return
             }
-            val durationMs = probe.durationMs
             // Length + metadata can still describe the wrong audio (covers,
             // tributes, same-length edits). Match the finished bytes against the
             // trusted catalog preview before publishing. No preview means there
             // is no reference to compare against; every other failure is closed.
             var verificationStatus = "unverified"
-            var verificationReason: String? =
-              if (previewUrl.isNullOrBlank()) "no preview URL" else null
+            var verificationReason: String? = when {
+              !validation.metadataAvailable -> validation.message ?: "duration metadata unavailable"
+              previewUrl.isNullOrBlank() -> "no preview URL"
+              else -> null
+            }
             if (!previewUrl.isNullOrBlank()) {
               val fingerprint = SincAudioFingerprint.verify(finalFile, previewUrl)
               when (fingerprint.status) {
@@ -475,60 +481,29 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
                   return
                 }
                 SincAudioFingerprint.Status.DOWNLOAD_AUDIO_DECODE_FAILED -> {
-                  finalFile.delete()
-                  SincDownloads.end(
-                    jobId,
-                    SincDownloads.OUTCOME_FAILED,
-                    "The downloaded audio could not be decoded; no mismatch was claimed",
-                    generation,
-                  )
+                  // The platform probe already read valid audio. A decoder
+                  // failure is not a content mismatch and must not delete the
+                  // finished file (that caused a duplicate download).
+                  verificationReason = "download audio could not be decoded for verification"
                   Log.w(
                     LOG_TAG,
-                    "download rejected: decode failed (${fingerprint.reason}) jobId=$jobId"
+                    "fingerprint decode failed (${fingerprint.reason}) jobId=$jobId"
                   )
-                  promise.reject(
-                    "DOWNLOAD_AUDIO_DECODE_FAILED",
-                    "The downloaded audio could not be decoded on this device",
-                  )
-                  return
                 }
                 SincAudioFingerprint.Status.PREVIEW_FETCH_FAILED -> {
-                  finalFile.delete()
-                  SincDownloads.end(
-                    jobId,
-                    SincDownloads.OUTCOME_FAILED,
-                    "Could not fetch the catalog preview needed for verification",
-                    generation,
-                  )
+                  // Preview CDN/network problem: publish unverified, keep file.
+                  verificationReason = "catalog preview could not be fetched"
                   Log.w(
                     LOG_TAG,
-                    "download rejected: preview fetch failed (${fingerprint.reason}) " +
-                      "jobId=$jobId"
+                    "fingerprint preview fetch failed (${fingerprint.reason}) jobId=$jobId"
                   )
-                  promise.reject(
-                    "PREVIEW_FETCH_FAILED",
-                    "Could not fetch the catalog preview needed to verify this download",
-                  )
-                  return
                 }
                 SincAudioFingerprint.Status.PREVIEW_DECODE_FAILED -> {
-                  finalFile.delete()
-                  SincDownloads.end(
-                    jobId,
-                    SincDownloads.OUTCOME_FAILED,
-                    "The catalog preview could not be decoded; no mismatch was claimed",
-                    generation,
-                  )
+                  verificationReason = "catalog preview could not be decoded"
                   Log.w(
                     LOG_TAG,
-                    "download rejected: preview decode failed (${fingerprint.reason}) " +
-                      "jobId=$jobId"
+                    "fingerprint preview decode failed (${fingerprint.reason}) jobId=$jobId"
                   )
-                  promise.reject(
-                    "PREVIEW_DECODE_FAILED",
-                    "The catalog preview could not be decoded",
-                  )
-                  return
                 }
                 SincAudioFingerprint.Status.PREVIEW_UNAVAILABLE -> {
                   verificationReason = fingerprint.reason

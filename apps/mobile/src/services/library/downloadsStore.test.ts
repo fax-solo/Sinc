@@ -13,6 +13,9 @@ import {
   isFingerprintError,
   isAudioMismatchError,
   isVerificationInfraError,
+  isRetryableFailureCategory,
+  classifyDownloadFailure,
+  validateDownloadDuration,
   resetDirectSourceMissCache,
   resetDownloadQueueForTests,
   normalizePersistedDownloads,
@@ -653,7 +656,11 @@ describe('downloadsStore (local)', () => {
 
   it('rejects a direct download whose probed duration is wrong', () => {
     expect(isBadDownloadDuration(30_000, null)).toBe(true); // preview-length
-    expect(isBadDownloadDuration(0, 180_000)).toBe(true); // unverified → fail closed
+    // A missing probe is metadata unavailable, not proof of a bad file: it is
+    // published as unverified instead of being deleted and redownloaded.
+    expect(isBadDownloadDuration(0, 180_000)).toBe(false);
+    expect(validateDownloadDuration(0, 180_000).status).toBe('validation_unverified');
+    expect(validateDownloadDuration(0, 180_000).reason).toBe('metadata_unavailable');
     expect(isBadDownloadDuration(180_000, undefined)).toBe(false);
     expect(isBadDownloadDuration(180_000, 180_000)).toBe(false);
     expect(isBadDownloadDuration(174_000, 175_000)).toBe(false); // 1s intro difference
@@ -1521,5 +1528,211 @@ describe('downloadsStore (local)', () => {
     // must start a fresh transfer instead of appending new bytes to it.
     const call = downloaderMock.download.mock.calls[0] as unknown[];
     expect(call[5]).toBe(false);
+  });
+
+  it('does not download a completed song again', async () => {
+    const t = track('itunes:already-done');
+    findArchive.mockResolvedValueOnce({
+      url: 'https://archive.org/download/x/already-done.mp3',
+      provider: 'archive',
+      mimeType: 'audio/mpeg',
+    });
+    await useDownloadsStore.getState().downloadTrack(t);
+    expect(downloaderMock.download).toHaveBeenCalledTimes(1);
+
+    await useDownloadsStore.getState().downloadTrack(t);
+    expect(downloaderMock.download).toHaveBeenCalledTimes(1);
+    expect(findArchive).toHaveBeenCalledTimes(1);
+    expect(useDownloadsStore.getState().getDownload(t.id)?.phase).toBe('completed');
+  });
+
+  it('treats missing duration metadata as unverified, never as a redownload', async () => {
+    const t = track('itunes:metadata-missing');
+    findArchive.mockResolvedValueOnce({
+      url: 'https://archive.org/download/x/metadata.mp3',
+      provider: 'archive',
+      mimeType: 'audio/mpeg',
+      expectedDurationMs: 180_000,
+    });
+    downloaderMock.download.mockRejectedValueOnce(
+      Object.assign(
+        new Error(
+          JSON.stringify({
+            status: 'validation_failed',
+            reason: 'ffprobe_failure',
+            fileReadable: true,
+            hasAudioStream: true,
+            validationPolicy: 'duration_tolerance_v2',
+          })
+        ),
+        { code: 'DOWNLOAD_UNVERIFIED' }
+      )
+    );
+
+    await useDownloadsStore.getState().downloadTrack(t);
+
+    expect(downloaderMock.download).toHaveBeenCalledTimes(1);
+    expect(ytMock.download).not.toHaveBeenCalled();
+    const record = useDownloadsStore.getState().getDownload(t.id);
+    expect(record?.phase).toBe('failed');
+    expect(record?.failureCategory).toBe('METADATA_UNAVAILABLE');
+    expect(record?.error).toMatch(/metadata/i);
+  });
+
+  it('reconciles an already published file after a metadata failure instead of redownloading', async () => {
+    const t = track('itunes:metadata-recovered');
+    findArchive.mockResolvedValueOnce({
+      url: 'https://archive.org/download/x/metadata-recovered.mp3',
+      provider: 'archive',
+      mimeType: 'audio/mpeg',
+      expectedDurationMs: 180_000,
+    });
+    downloaderMock.download.mockRejectedValueOnce(
+      Object.assign(
+        new Error(
+          JSON.stringify({
+            reason: 'ffprobe_failure',
+            fileReadable: true,
+            hasAudioStream: true,
+          })
+        ),
+        { code: 'DOWNLOAD_UNVERIFIED' }
+      )
+    );
+    downloaderMock.recover.mockResolvedValueOnce({
+      localUri: 'file:///data/sinc_downloads/recovered-metadata.mp3',
+      sizeBytes: 4321,
+      publishedUri: 'content://media/external/audio/media/91',
+      verificationStatus: 'unverified',
+    });
+
+    await useDownloadsStore.getState().downloadTrack(t);
+
+    expect(downloaderMock.download).toHaveBeenCalledTimes(1);
+    expect(ytMock.download).not.toHaveBeenCalled();
+    const record = useDownloadsStore.getState().getDownload(t.id);
+    expect(record?.phase).toBe('completed');
+    expect(record?.localUri).toBe('file:///data/sinc_downloads/recovered-metadata.mp3');
+    expect(record?.publishedUri).toBe('content://media/external/audio/media/91');
+  });
+
+  it('bounds verification retries and never loops forever', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = track('itunes:verify-loop');
+      findArchive.mockResolvedValue({
+        url: 'https://archive.org/download/x/verify-loop.mp3',
+        provider: 'archive',
+        mimeType: 'audio/mpeg',
+      });
+      downloaderMock.download.mockRejectedValue(
+        Object.assign(new Error(''), { code: 'PREVIEW_FETCH_FAILED' })
+      );
+
+      const pending = useDownloadsStore.getState().downloadTrack(t);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await pending;
+
+      // One transfer + exactly one verification retry.
+      expect(downloaderMock.download).toHaveBeenCalledTimes(2);
+      const record = useDownloadsStore.getState().getDownload(t.id);
+      expect(record?.phase).toBe('failed');
+      expect(record?.failureCategory).toBe('VERIFICATION_FAILED');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not let a stale attempt overwrite a newer successful attempt', async () => {
+    const gates = holdDirectDownloads();
+    findArchive.mockResolvedValue({
+      url: 'https://archive.org/download/x/stale.mp3',
+      provider: 'archive',
+      mimeType: 'audio/mpeg',
+    });
+    const t = track('itunes:stale');
+    const first = useDownloadsStore.getState().downloadTrack(t);
+    await vi.waitFor(() => expect(downloaderMock.download).toHaveBeenCalledTimes(1));
+    const row = useDownloadsStore.getState().getDownload(t.id)!;
+
+    await useDownloadsStore.getState().pauseDownload(row.jobId);
+    gates.get(row.jobId)!.resolve({
+      localUri: 'file:///data/sinc_downloads/stale.mp3',
+      sizeBytes: 100,
+      durationMs: 180_000,
+    });
+    await first;
+
+    // The old attempt settled after the pause; it must not mark the row done.
+    expect(useDownloadsStore.getState().getDownload(t.id)?.phase).not.toBe('completed');
+
+    const resumed = useDownloadsStore.getState().resumeDownload(row.jobId);
+    await vi.waitFor(() => expect(downloaderMock.download).toHaveBeenCalledTimes(2));
+    completeDownload(gates, row.jobId);
+    await resumed;
+    expect(useDownloadsStore.getState().getDownload(t.id)?.phase).toBe('completed');
+  });
+
+  it('keeps concurrent queued downloads independent', async () => {
+    findArchive.mockResolvedValue({
+      url: 'https://archive.org/download/x/concurrent.mp3',
+      provider: 'archive',
+      mimeType: 'audio/mpeg',
+    });
+    const first = track('itunes:concurrent-a');
+    const second = track('itunes:concurrent-b');
+    downloaderMock.download.mockImplementation(async (...args: unknown[]) => ({
+      localUri: `file:///data/sinc_downloads/${String(args[0])}.mp3`,
+      sizeBytes: 100,
+      durationMs: 180_000,
+    }));
+
+    await Promise.all([
+      useDownloadsStore.getState().downloadTrack(first),
+      useDownloadsStore.getState().downloadTrack(second),
+    ]);
+
+    expect(useDownloadsStore.getState().getDownload(first.id)?.phase).toBe('completed');
+    expect(useDownloadsStore.getState().getDownload(second.id)?.phase).toBe('completed');
+    expect(downloaderMock.download).toHaveBeenCalledTimes(2);
+  });
+
+  it('classifies failures and only retries categories a retry can fix', () => {
+    expect(classifyDownloadFailure(Object.assign(new Error(''), { code: 'PUBLISH_FAILED' }))).toBe(
+      'PUBLICATION_FAILED'
+    );
+    expect(
+      classifyDownloadFailure(
+        Object.assign(new Error('{"reason":"invalid_audio","fileReadable":false}'), {
+          code: 'DOWNLOAD_UNVERIFIED',
+        })
+      )
+    ).toBe('FILE_UNREADABLE');
+    expect(
+      classifyDownloadFailure(
+        Object.assign(new Error('{"reason":"invalid_audio","hasAudioStream":false}'), {
+          code: 'DOWNLOAD_UNVERIFIED',
+        })
+      )
+    ).toBe('NO_AUDIO_STREAM');
+    expect(
+      classifyDownloadFailure(
+        Object.assign(new Error('{"reason":"truncated_file"}'), { code: 'DOWNLOAD_UNVERIFIED' })
+      )
+    ).toBe('DURATION_MISMATCH');
+    expect(
+      classifyDownloadFailure(
+        Object.assign(new Error('{"reason":"ffprobe_failure"}'), { code: 'DOWNLOAD_UNVERIFIED' })
+      )
+    ).toBe('METADATA_UNAVAILABLE');
+    expect(classifyDownloadFailure(Object.assign(new Error(''), { code: 'HTTP_503' }))).toBe(
+      'DOWNLOAD_FAILED'
+    );
+    expect(isRetryableFailureCategory('DOWNLOAD_FAILED')).toBe(true);
+    expect(isRetryableFailureCategory('METADATA_UNAVAILABLE')).toBe(false);
+    expect(isRetryableFailureCategory('DURATION_MISMATCH')).toBe(false);
+    expect(isRetryableFailureCategory('PUBLICATION_FAILED')).toBe(false);
   });
 });

@@ -185,4 +185,26 @@ object SincAudioProbe {
   }
 
   fun probeDuration(file: File): Long = probeAudio(file).durationMs
+
+  /**
+   * Probes with a few short retries when the file is readable audio but the
+   * duration metadata was not available yet (a just-renamed/tagged file can
+   * briefly fail the platform extractor). A genuinely unreadable/empty file is
+   * returned immediately: retrying cannot fix it.
+   */
+  fun probeAudioWithRetry(file: File, attempts: Int = 3): AudioProbeResult {
+    var result = probeAudio(file)
+    var attempt = 1
+    while (result.readable && result.durationMs <= 0L && attempt < attempts) {
+      try {
+        Thread.sleep(200L * attempt)
+      } catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()
+        break
+      }
+      result = probeAudio(file)
+      attempt += 1
+    }
+    return result
+  }
 }

@@ -162,6 +162,95 @@ export function levenshteinDistance(a: string, b: string): number {
 }
 
 /**
+ * Optimal-string-alignment Damerau-Levenshtein distance: like Levenshtein but
+ * an adjacent transposition ("mamaztoa" -> "mamazota") costs one edit instead
+ * of two. [maxDistance] prunes the DP once a row cannot beat it, so typo
+ * checks against long titles stay cheap.
+ */
+export function damerauLevenshteinDistance(
+  a: string,
+  b: string,
+  maxDistance = Number.POSITIVE_INFINITY
+): number {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  if (Math.abs(a.length - b.length) > maxDistance) return maxDistance + 1;
+
+  const m = a.length;
+  const n = b.length;
+  let prevPrev = new Array<number>(n + 1).fill(0);
+  let prev = new Array<number>(n + 1);
+  let curr = new Array<number>(n + 1);
+  for (let j = 0; j <= n; j += 1) prev[j] = j;
+
+  for (let i = 1; i <= m; i += 1) {
+    curr[0] = i;
+    let rowMin = i;
+    for (let j = 1; j <= n; j += 1) {
+      const substitutionCost = a.charAt(i - 1) === b.charAt(j - 1) ? 0 : 1;
+      let value = Math.min(
+        (prev[j] ?? 0) + 1,
+        (curr[j - 1] ?? 0) + 1,
+        (prev[j - 1] ?? 0) + substitutionCost
+      );
+      if (
+        i > 1 &&
+        j > 1 &&
+        a.charAt(i - 1) === b.charAt(j - 2) &&
+        a.charAt(i - 2) === b.charAt(j - 1)
+      ) {
+        value = Math.min(value, (prevPrev[j - 2] ?? 0) + 1);
+      }
+      curr[j] = value;
+      if (value < rowMin) rowMin = value;
+    }
+    if (rowMin > maxDistance) return maxDistance + 1;
+    const recycled = prevPrev;
+    prevPrev = prev;
+    prev = curr;
+    curr = recycled;
+  }
+
+  return prev[n] ?? Math.max(m, n);
+}
+
+/**
+ * How many typos a token of this length may contain. Short tokens (<= 3)
+ * must match exactly: one edit in "cat" is "car", which is a different word.
+ */
+function typoBudget(length: number): number {
+  if (length <= 3) return 0;
+  if (length <= 5) return 1;
+  if (length <= 8) return 2;
+  return 3;
+}
+
+/**
+ * Similarity between one query token and one candidate token, tolerant of
+ * one or two typos in long-enough words. Prefix relationships (partial words)
+ * score high without allowing unrelated short words to match.
+ */
+export function tokenSimilarity(token: string, candidate: string): number {
+  if (!token || !candidate) return 0;
+  if (token === candidate) return 1;
+  if (token.length >= 3 && candidate.startsWith(token)) {
+    return 0.9 + 0.1 * (token.length / candidate.length);
+  }
+  if (candidate.length >= 3 && token.startsWith(candidate)) return 0.88;
+  const maxLen = Math.max(token.length, candidate.length);
+  const minLen = Math.min(token.length, candidate.length);
+  // A one-character query fragment matching everywhere is noise, not recall.
+  if (minLen < 4) return 0;
+  const budget = typoBudget(maxLen);
+  if (budget === 0) return 0;
+  const dist = damerauLevenshteinDistance(token, candidate, budget);
+  if (dist > budget) return 0;
+  const similarity = 1 - dist / maxLen;
+  return similarity >= 0.62 ? similarity : 0;
+}
+
+/**
  * Normalized string similarity ratio between 0.0 and 1.0.
  */
 export function stringSimilarity(a: string, b: string): number {
@@ -171,7 +260,9 @@ export function stringSimilarity(a: string, b: string): number {
   if (normA === normB) return 1.0;
   const maxLen = Math.max(normA.length, normB.length);
   if (maxLen === 0) return 1.0;
-  const dist = levenshteinDistance(normA, normB);
+  // Full distance: a pruned search returns maxDistance + 1, which would look
+  // like a high similarity on long strings instead of a miss.
+  const dist = damerauLevenshteinDistance(normA, normB);
   return Math.max(0, 1.0 - dist / maxLen);
 }
 
@@ -194,26 +285,96 @@ function isMeaningfulToken(token: string): boolean {
   return token.length > 1 && !SEARCH_STOPWORDS.has(token);
 }
 
+/** True for glue words that carry no matching signal ("the", "feat"...). */
+export function isSearchStopword(token: string): boolean {
+  return SEARCH_STOPWORDS.has(token);
+}
+
 /** Best similarity between one query token and a list of candidate tokens. */
 function tokenMatchScore(token: string, candidates: string[]): number {
   let best = 0;
   for (const candidate of candidates) {
     if (!candidate) continue;
-    if (candidate === token) return 1;
-    if (token.length > 3 && candidate.startsWith(token)) {
-      best = Math.max(best, 0.92);
-      continue;
-    }
-    if (candidate.length > 3 && token.startsWith(candidate)) {
-      best = Math.max(best, 0.9);
-      continue;
-    }
-    const maxLen = Math.max(token.length, candidate.length);
-    if (maxLen > 0) {
-      best = Math.max(best, Math.max(0, 1 - levenshteinDistance(token, candidate) / maxLen));
-    }
+    const similarity = tokenSimilarity(token, candidate);
+    if (similarity >= 1) return 1;
+    if (similarity > best) best = similarity;
   }
   return best;
+}
+
+/**
+ * Shared name relevance for artists, albums and playlists. Mirrors the track
+ * title tiers (exact > prefix > contains > token > fuzzy) so every search
+ * category benefits from the same typo tolerance.
+ */
+export function scoreEntityName(query: string, name: string): number {
+  const q = normalizeText(query);
+  const n = normalizeText(name);
+  if (!q || !n) return 0;
+  if (n === q) return 100;
+  if (n.startsWith(q)) return 85;
+  if (q.startsWith(n) && n.length >= 3) return 78;
+  if (n.includes(q)) return 65;
+
+  const nameTokens = n.split(' ').filter(Boolean);
+  const queryTokens = q.split(' ').filter((token) => isMeaningfulToken(token));
+  if (queryTokens.length > 0) {
+    const scores = queryTokens.map((token) => tokenMatchScore(token, nameTokens));
+    const matched = scores.filter((score) => score >= 0.7).length;
+    if (matched === queryTokens.length) return 52;
+    if (matched > 0) return Math.round(40 * (matched / queryTokens.length));
+    const bestToken = Math.max(0, ...scores);
+    if (bestToken > 0) return Math.round(35 * bestToken);
+  }
+
+  const fuzzy = stringSimilarity(q, n);
+  return fuzzy >= 0.75 ? Math.round(45 * fuzzy) : 0;
+}
+
+/**
+ * "Did you mean" over a local vocabulary (library, downloads, followed
+ * artists...). Only tokens long enough for a typo to be meaningful are
+ * corrected, and only when the match is clearly better than the input.
+ * Returns null when nothing should change, so callers never issue a
+ * redundant provider request.
+ */
+export function suggestSpelling(
+  query: string,
+  vocabulary: Iterable<string>,
+  maxVocabulary = 5000
+): string | null {
+  const tokens = normalizeText(query).split(' ').filter(Boolean);
+  if (tokens.length === 0) return null;
+
+  const candidates = new Set<string>();
+  let inspected = 0;
+  for (const entry of vocabulary) {
+    if (inspected >= maxVocabulary) break;
+    inspected += 1;
+    for (const token of normalizeText(entry).split(' ')) {
+      if (token.length >= 4) candidates.add(token);
+    }
+  }
+  if (candidates.size === 0) return null;
+
+  let changed = false;
+  const corrected = tokens.map((token) => {
+    if (token.length < 4) return token;
+    let best = token;
+    let bestSimilarity = 0.8;
+    for (const candidate of candidates) {
+      if (Math.abs(candidate.length - token.length) > 2) continue;
+      const similarity = tokenSimilarity(token, candidate);
+      if (similarity > bestSimilarity) {
+        bestSimilarity = similarity;
+        best = candidate;
+      }
+    }
+    if (best !== token) changed = true;
+    return best;
+  });
+
+  return changed ? corrected.join(' ') : null;
 }
 
 /** Exact identifier matches (ISRC or MusicBrainz recording MBID) outrank text. */
@@ -299,6 +460,21 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
     }
   }
 
+  // 1b. Whole-title fuzzy similarity catches multi-word typos that token
+  // matching cannot ("blnding lghts"), while staying below the exact/prefix
+  // tiers so a typo can never outrank a correct spelling.
+  if (!titleMatched && qNorm) {
+    const titleFuzzy = Math.max(
+      stringSimilarity(qNorm, titleNorm),
+      stringSimilarity(qNorm, baseTitleNorm)
+    );
+    if (titleFuzzy >= 0.75) {
+      score += Math.round(60 * titleFuzzy);
+      matchReasons.push('title_fuzzy_similarity');
+      titleMatched = true;
+    }
+  }
+
   // 2. Artist identity.
   if (qNorm && primaryArtist === qNorm) {
     score += 95;
@@ -330,6 +506,14 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
     } else if (matched > 0) {
       score += Math.round(30 * (matched / qTokens.length));
       matchReasons.push('artist_token_match');
+      artistMatched = true;
+    }
+  }
+  if (!artistMatched && qNorm && artistNorms.length > 0) {
+    const artistFuzzy = Math.max(0, ...artistNorms.map((name) => stringSimilarity(qNorm, name)));
+    if (artistFuzzy >= 0.75) {
+      score += Math.round(48 * artistFuzzy);
+      matchReasons.push('artist_fuzzy_similarity');
       artistMatched = true;
     }
   }
@@ -375,6 +559,12 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
     } else if (albumTitle.includes(qNorm) || qNorm.includes(albumTitle)) {
       score += 15;
       matchReasons.push('album_match');
+    } else {
+      const albumFuzzy = stringSimilarity(qNorm, albumTitle);
+      if (albumFuzzy >= 0.8) {
+        score += Math.round(12 * albumFuzzy);
+        matchReasons.push('album_fuzzy_match');
+      }
     }
   }
   if (qNorm && albumArtist && albumArtist === qNorm) {
@@ -407,14 +597,15 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
     }
   }
 
-  // 8. Penalize unrelated extra query tokens.
+  // 8. Penalize unrelated extra query tokens. tokenMatchScore already gates
+  // weak matches, so a typo-tolerant hit is not punished twice.
   let unmatchedTokens = 0;
   for (const token of parsed.tokens.filter(isMeaningfulToken)) {
     const best = Math.max(
       tokenMatchScore(token, titleTokens),
       tokenMatchScore(token, artistTokens)
     );
-    if (best < 0.8) unmatchedTokens += 1;
+    if (best === 0) unmatchedTokens += 1;
   }
   if (unmatchedTokens > 0) {
     score -= unmatchedTokens * 60;
@@ -467,9 +658,19 @@ export function scorePlaylist(query: string, playlist: CanonicalPlaylist): numbe
   if (nameNorm === qNorm) s += 120;
   else if (nameNorm.startsWith(qNorm)) s += 85;
   else if (nameNorm.includes(qNorm)) s += 60;
+  else if (qNorm) {
+    const fuzzy = stringSimilarity(qNorm, nameNorm);
+    if (fuzzy >= 0.75) s += Math.round(55 * fuzzy);
+  }
 
-  if (playlist.owner?.name && normalizeText(playlist.owner.name).includes(qNorm)) {
-    s += 25;
+  if (qNorm && playlist.owner?.name) {
+    const owner = normalizeText(playlist.owner.name);
+    if (owner === qNorm) s += 25;
+    else if (owner.includes(qNorm)) s += 20;
+    else {
+      const ownerFuzzy = stringSimilarity(qNorm, owner);
+      if (ownerFuzzy >= 0.8) s += Math.round(18 * ownerFuzzy);
+    }
   }
   if (playlist.trackCount && playlist.trackCount > 0) {
     s += Math.min(10, Math.floor(playlist.trackCount / 5));

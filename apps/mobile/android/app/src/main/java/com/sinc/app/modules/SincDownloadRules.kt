@@ -37,9 +37,21 @@ object SincDownloadRules {
     val validationPolicy: String,
     val fileReadable: Boolean,
     val hasAudioStream: Boolean = true,
+    /** False when the probe could not read duration metadata from valid audio. */
+    val metadataAvailable: Boolean = true,
     val message: String? = null,
   ) {
     val isValid: Boolean get() = status == "validation_passed"
+
+    /** The file itself is bad (unreadable, no stream, wrong/truncated audio). */
+    val isFailed: Boolean get() = status == "validation_failed"
+
+    /**
+     * True when the file may be published. `validation_unverified` means the
+     * bytes are readable audio and only a metadata signal was missing; it is
+     * published with an honest "unverified" status, never deleted.
+     */
+    val isUsable: Boolean get() = !isFailed
 
     fun toJsonObject(): JSONObject = JSONObject().apply {
       put("status", status)
@@ -51,6 +63,7 @@ object SincDownloadRules {
       put("validationPolicy", validationPolicy)
       put("fileReadable", fileReadable)
       put("hasAudioStream", hasAudioStream)
+      put("metadataAvailable", metadataAvailable)
       message?.let { put("message", it) }
     }
 
@@ -102,17 +115,21 @@ object SincDownloadRules {
     }
 
     if (actualMs <= 0L) {
+      // Readable audio with a real stream, but the duration probe returned
+      // nothing. That is a metadata failure, not a bad file: callers publish
+      // it as unverified instead of deleting it and downloading it again.
       return ValidationDiagnostic(
-        status = "validation_failed",
-        reason = "ffprobe_failure",
+        status = "validation_unverified",
+        reason = "metadata_unavailable",
         sourceDuration = expectedSec,
         downloadedDuration = 0.0,
-        difference = expectedSec,
-        differencePercentage = 100.0,
+        difference = null,
+        differencePercentage = null,
         validationPolicy = "duration_tolerance_v2",
         fileReadable = true,
         hasAudioStream = true,
-        message = "Failed to probe audio duration",
+        metadataAvailable = false,
+        message = "Audio duration metadata is unavailable; the file is readable audio",
       )
     }
 

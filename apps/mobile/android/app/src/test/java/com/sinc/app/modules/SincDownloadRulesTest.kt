@@ -2,6 +2,7 @@ package com.sinc.app.modules
 
 import com.sinc.app.modules.SincDownloadRules.isDurationAcceptable
 import com.sinc.app.modules.SincDownloadRules.resolveCacheKey
+import com.sinc.app.modules.SincDownloadRules.validateAudio
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -49,6 +50,31 @@ class SincDownloadRulesTest {
     assertFalse(isDurationAcceptable(0, null))
     // A short file with no catalog reference cannot be proven complete.
     assertFalse(isDurationAcceptable(20_000, null))
+  }
+
+  @Test
+  fun missingDurationMetadataIsUnverifiedNotAFailedFile() {
+    val diagnostic = validateAudio(actualMs = 0, expectedMs = 180_000)
+    assertEquals("validation_unverified", diagnostic.status)
+    assertEquals("metadata_unavailable", diagnostic.reason)
+    assertFalse(diagnostic.isFailed)
+    assertTrue(diagnostic.isUsable)
+    assertFalse(diagnostic.metadataAvailable)
+    // Strict duration acceptance still cannot claim the file is provably
+    // complete, but the caller is allowed to publish it as unverified.
+    assertFalse(diagnostic.isValid)
+  }
+
+  @Test
+  fun invalidAndEmptyAudioStillFail() {
+    val unreadable = validateAudio(actualMs = 0, expectedMs = 180_000, fileReadable = false)
+    assertTrue(unreadable.isFailed)
+    assertFalse(unreadable.isUsable)
+    assertEquals("invalid_audio", unreadable.reason)
+
+    val noStream = validateAudio(actualMs = 0, expectedMs = 180_000, hasAudioStream = false)
+    assertTrue(noStream.isFailed)
+    assertFalse(noStream.isUsable)
   }
 
   @Test
