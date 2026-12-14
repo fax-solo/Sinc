@@ -44,6 +44,34 @@ export const ACCENT_COLORS = [
   { id: 'yellow', color: '#EAB308', label: 'Gold' },
 ] as const;
 
+export const BADGE_PRESETS = [
+  'Listener',
+  'Audiophile',
+  'Night Owl',
+  'Crate Digger',
+  'Producer',
+  'Collector',
+  'Premium User',
+] as const;
+
+export const MAX_USERNAME_LENGTH = 32;
+export const MAX_BIO_LENGTH = 100;
+export const MAX_BADGE_LENGTH = 24;
+
+export function isValidAvatarUrl(uri: string | undefined): boolean {
+  if (!uri) return false;
+  return /^https?:\/\/.+/i.test(uri.trim());
+}
+
+export function resolveProfileAvatarUri(
+  profile: Pick<UserProfileData, 'avatarId' | 'customAvatarUri'>
+): string {
+  const custom = profile.customAvatarUri?.trim();
+  if (custom && isValidAvatarUrl(custom)) return custom;
+  const preset = AVATAR_PRESETS.find((p) => p.id === profile.avatarId) ?? AVATAR_PRESETS[0];
+  return preset.url;
+}
+
 export type ThemeMode = 'dark' | 'light' | 'system';
 export type TextSize = 'small' | 'normal' | 'large';
 export type DownloadQuality = 'standard' | 'high' | 'lossless';
@@ -72,6 +100,7 @@ export interface ProfileStore extends UserProfileData {
   setBio: (bio: string) => void;
   setAvatarId: (avatarId: string) => void;
   setCustomAvatarUri: (uri?: string) => void;
+  setBadge: (badge: string) => void;
   setTheme: (theme: ThemeMode) => void;
   setAccentColor: (accentColor: string) => void;
   setDynamicColor: (dynamicColor: boolean) => void;
@@ -113,10 +142,17 @@ const initialState: UserProfileData = {
 export const useProfileStore = create<ProfileStore>((set, get) => ({
   ...initialState,
 
-  setUsername: (username) => get().updateProfile({ username: username.trim() || 'Solo' }),
-  setBio: (bio) => get().updateProfile({ bio: bio.slice(0, 100) }),
+  setUsername: (username) =>
+    get().updateProfile({ username: (username.trim() || 'Solo').slice(0, MAX_USERNAME_LENGTH) }),
+  setBio: (bio) => get().updateProfile({ bio: bio.slice(0, MAX_BIO_LENGTH) }),
   setAvatarId: (avatarId) => get().updateProfile({ avatarId }),
-  setCustomAvatarUri: (customAvatarUri) => get().updateProfile({ customAvatarUri }),
+  setCustomAvatarUri: (customAvatarUri) => {
+    const trimmed = customAvatarUri?.trim();
+    get().updateProfile({
+      customAvatarUri: trimmed && isValidAvatarUrl(trimmed) ? trimmed : undefined,
+    });
+  },
+  setBadge: (badge) => get().updateProfile({ badge: badge.trim().slice(0, MAX_BADGE_LENGTH) }),
   setTheme: (theme) => get().updateProfile({ theme }),
   setAccentColor: (accentColor) => get().updateProfile({ accentColor }),
   setDynamicColor: (dynamicColor) => get().updateProfile({ dynamicColor }),

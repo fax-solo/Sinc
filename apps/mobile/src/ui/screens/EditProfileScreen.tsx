@@ -1,17 +1,21 @@
 import { useState } from 'react';
-import {
-  Image,
-  Pressable,
-  ScrollView,
-  TextInput,
-  View,
-} from 'react-native';
+import { Image, Pressable, ScrollView, TextInput, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '../components/Text';
 import { colors, radii, spacing } from '../theme';
-import { AVATAR_PRESETS, useProfileStore } from '../../features/profile/profileStore';
+import {
+  ACCENT_COLORS,
+  AVATAR_PRESETS,
+  BADGE_PRESETS,
+  isValidAvatarUrl,
+  MAX_BADGE_LENGTH,
+  MAX_BIO_LENGTH,
+  MAX_USERNAME_LENGTH,
+  resolveProfileAvatarUri,
+  useProfileStore,
+} from '../../features/profile/profileStore';
 import { saveBackupToDevice } from '../../services/backup/backupService';
 import { toast } from '../components/Overlays';
 
@@ -22,21 +26,50 @@ export function EditProfileScreen() {
   const profile = useProfileStore();
   const [username, setUsername] = useState(profile.username);
   const [bio, setBio] = useState(profile.bio);
+  const [badge, setBadge] = useState(profile.badge);
+  const [accentColor, setAccentColor] = useState(profile.accentColor);
   const [selectedAvatarId, setSelectedAvatarId] = useState(profile.avatarId);
+  const [customAvatarUrl, setCustomAvatarUrl] = useState(profile.customAvatarUri ?? '');
+  const [showCustomAvatar, setShowCustomAvatar] = useState(Boolean(profile.customAvatarUri));
 
-  const selectedPreset =
-    AVATAR_PRESETS.find((p) => p.id === selectedAvatarId) ?? AVATAR_PRESETS[0];
+  const selectedPreset = AVATAR_PRESETS.find((p) => p.id === selectedAvatarId) ?? AVATAR_PRESETS[0];
+  const previewUri = resolveProfileAvatarUri({
+    avatarId: selectedAvatarId,
+    customAvatarUri: customAvatarUrl,
+  });
+  const trimmedCustomUrl = customAvatarUrl.trim();
+  const customUrlInvalid = trimmedCustomUrl.length > 0 && !isValidAvatarUrl(trimmedCustomUrl);
 
   const handleSave = async () => {
+    if (customUrlInvalid) {
+      toast('Enter a valid http:// or https:// image URL', 'error');
+      return;
+    }
     profile.updateProfile({
-      username: username.trim() || 'Solo',
-      bio: bio.trim() || 'Music Lover 🎵',
+      username: (username.trim() || 'Solo').slice(0, MAX_USERNAME_LENGTH),
+      bio: (bio.trim() || 'Music Lover 🎵').slice(0, MAX_BIO_LENGTH),
+      badge: badge.trim().slice(0, MAX_BADGE_LENGTH),
+      accentColor,
       avatarId: selectedAvatarId,
+      customAvatarUri: trimmedCustomUrl || undefined,
     });
     // Persist to phone storage backup automatically
     void saveBackupToDevice();
     toast('Profile updated successfully', 'success');
     navigation.goBack();
+  };
+
+  const handleReset = () => {
+    profile.resetProfile();
+    const fresh = useProfileStore.getState();
+    setUsername(fresh.username);
+    setBio(fresh.bio);
+    setBadge(fresh.badge);
+    setAccentColor(fresh.accentColor);
+    setSelectedAvatarId(fresh.avatarId);
+    setCustomAvatarUrl('');
+    setShowCustomAvatar(false);
+    toast('Profile reset to defaults', 'default');
   };
 
   return (
@@ -82,41 +115,58 @@ export function EditProfileScreen() {
         <View style={{ alignItems: 'center', marginVertical: spacing.lg }}>
           <View style={{ position: 'relative' }}>
             <Image
-              source={{ uri: selectedPreset.url }}
+              source={{ uri: previewUri }}
               style={{
                 width: 108,
                 height: 108,
                 borderRadius: 54,
                 backgroundColor: selectedPreset.backgroundColor,
-                borderWidth: 2,
-                borderColor: colors.borderSoft,
+                borderWidth: 3,
+                borderColor: accentColor,
               }}
             />
-            <View
-              style={{
+            <Pressable
+              onPress={() => setShowCustomAvatar((prev) => !prev)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Toggle custom avatar URL"
+              style={({ pressed }) => ({
                 position: 'absolute',
                 bottom: 2,
                 right: 2,
                 width: 32,
                 height: 32,
                 borderRadius: 16,
-                backgroundColor: colors.card,
+                backgroundColor: accentColor,
                 borderWidth: 2,
                 borderColor: colors.background,
                 alignItems: 'center',
                 justifyContent: 'center',
-              }}
+                opacity: pressed ? 0.8 : 1,
+              })}
             >
-              <Ionicons name="camera" size={16} color={colors.text} />
-            </View>
+              <Ionicons name="camera" size={16} color={colors.onAccent} />
+            </Pressable>
           </View>
         </View>
 
         {/* Username Field */}
         <View style={{ marginBottom: spacing.lg }}>
-          <Text variant="caption" style={{ marginBottom: spacing.xs, color: colors.textSecondary }}>
-            Username
-          </Text>
+          <View
+            style={{
+              flexDirection: 'row',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              marginBottom: spacing.xs,
+            }}
+          >
+            <Text variant="caption" style={{ color: colors.textSecondary }}>
+              Username
+            </Text>
+            <Text variant="caption" style={{ color: colors.textMuted }}>
+              {username.length}/{MAX_USERNAME_LENGTH}
+            </Text>
+          </View>
           <View
             style={{
               backgroundColor: colors.card,
@@ -129,7 +179,7 @@ export function EditProfileScreen() {
           >
             <TextInput
               value={username}
-              onChangeText={setUsername}
+              onChangeText={(text) => setUsername(text.slice(0, MAX_USERNAME_LENGTH))}
               placeholder="Username"
               placeholderTextColor={colors.textMuted}
               style={{
@@ -187,17 +237,24 @@ export function EditProfileScreen() {
         </View>
 
         {/* Avatar Preset Selection */}
-        <View style={{ marginBottom: spacing.xl }}>
+        <View style={{ marginBottom: spacing.lg }}>
           <Text variant="caption" style={{ marginBottom: spacing.sm, color: colors.textSecondary }}>
             Avatar
           </Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: spacing.md }}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: spacing.md }}
+          >
             {AVATAR_PRESETS.map((preset) => {
-              const isSelected = preset.id === selectedAvatarId;
+              const isSelected = !trimmedCustomUrl && preset.id === selectedAvatarId;
               return (
                 <Pressable
                   key={preset.id}
-                  onPress={() => setSelectedAvatarId(preset.id)}
+                  onPress={() => {
+                    setSelectedAvatarId(preset.id);
+                    setCustomAvatarUrl('');
+                  }}
                   style={({ pressed }) => ({
                     opacity: pressed ? 0.8 : 1,
                   })}
@@ -210,27 +267,172 @@ export function EditProfileScreen() {
                       borderRadius: radii.md,
                       backgroundColor: preset.backgroundColor,
                       borderWidth: isSelected ? 3 : 1,
-                      borderColor: isSelected ? colors.accent : colors.borderSoft,
+                      borderColor: isSelected ? accentColor : colors.borderSoft,
                     }}
                   />
                 </Pressable>
               );
             })}
-            <View
-              style={{
+            <Pressable
+              onPress={() => setShowCustomAvatar((prev) => !prev)}
+              accessibilityRole="button"
+              accessibilityLabel="Use custom avatar URL"
+              style={({ pressed }) => ({
                 width: 68,
                 height: 68,
                 borderRadius: radii.md,
                 backgroundColor: colors.card,
-                borderWidth: 1,
-                borderColor: colors.borderSoft,
+                borderWidth: showCustomAvatar || trimmedCustomUrl ? 2 : 1,
+                borderColor: showCustomAvatar || trimmedCustomUrl ? accentColor : colors.borderSoft,
                 alignItems: 'center',
                 justifyContent: 'center',
+                opacity: pressed ? 0.75 : 1,
+              })}
+            >
+              <Ionicons name="link-outline" size={22} color={colors.textMuted} />
+            </Pressable>
+          </ScrollView>
+          {showCustomAvatar ? (
+            <View
+              style={{
+                marginTop: spacing.sm,
+                backgroundColor: colors.card,
+                borderRadius: radii.md,
+                borderWidth: 1,
+                borderColor: customUrlInvalid ? colors.danger : colors.borderSoft,
+                paddingHorizontal: spacing.md,
+                paddingVertical: spacing.sm,
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: spacing.xs,
               }}
             >
-              <Ionicons name="ellipsis-horizontal" size={22} color={colors.textMuted} />
+              <TextInput
+                value={customAvatarUrl}
+                onChangeText={setCustomAvatarUrl}
+                placeholder="https://example.com/avatar.jpg"
+                placeholderTextColor={colors.textMuted}
+                autoCapitalize="none"
+                autoCorrect={false}
+                keyboardType="url"
+                style={{ flex: 1, color: colors.text, fontSize: 14, padding: 0 }}
+              />
+              {customAvatarUrl ? (
+                <Pressable onPress={() => setCustomAvatarUrl('')} hitSlop={8}>
+                  <Ionicons name="close-circle" size={18} color={colors.textMuted} />
+                </Pressable>
+              ) : null}
             </View>
+          ) : null}
+          {customUrlInvalid ? (
+            <Text variant="caption" style={{ color: colors.danger, marginTop: 4 }}>
+              Must start with http:// or https://
+            </Text>
+          ) : null}
+        </View>
+
+        {/* Badge / Status Picker */}
+        <View style={{ marginBottom: spacing.lg }}>
+          <View
+            style={{
+              flexDirection: 'row',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              marginBottom: spacing.xs,
+            }}
+          >
+            <Text variant="caption" style={{ color: colors.textSecondary }}>
+              Badge
+            </Text>
+            <Text variant="caption" style={{ color: colors.textMuted }}>
+              {badge.length}/{MAX_BADGE_LENGTH}
+            </Text>
+          </View>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: spacing.xs, marginBottom: spacing.sm }}
+          >
+            {BADGE_PRESETS.map((preset) => {
+              const active = badge.trim() === preset;
+              return (
+                <Pressable
+                  key={preset}
+                  onPress={() => setBadge(active ? '' : preset)}
+                  style={({ pressed }) => ({
+                    paddingHorizontal: 12,
+                    paddingVertical: 6,
+                    borderRadius: radii.full,
+                    backgroundColor: active ? `${accentColor}28` : colors.card,
+                    borderWidth: 1,
+                    borderColor: active ? accentColor : colors.borderSoft,
+                    opacity: pressed ? 0.75 : 1,
+                  })}
+                >
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      fontWeight: '700',
+                      color: active ? accentColor : colors.textSecondary,
+                    }}
+                  >
+                    {preset}
+                  </Text>
+                </Pressable>
+              );
+            })}
           </ScrollView>
+          <View
+            style={{
+              backgroundColor: colors.card,
+              borderRadius: radii.md,
+              borderWidth: 1,
+              borderColor: colors.borderSoft,
+              paddingHorizontal: spacing.md,
+              paddingVertical: spacing.sm,
+            }}
+          >
+            <TextInput
+              value={badge}
+              onChangeText={(text) => setBadge(text.slice(0, MAX_BADGE_LENGTH))}
+              placeholder="Custom badge (optional)"
+              placeholderTextColor={colors.textMuted}
+              style={{ color: colors.text, fontSize: 14, padding: 0 }}
+            />
+          </View>
+        </View>
+
+        {/* Accent Color Selection */}
+        <View style={{ marginBottom: spacing.xl }}>
+          <Text variant="caption" style={{ marginBottom: spacing.sm, color: colors.textSecondary }}>
+            Accent Color
+          </Text>
+          <View style={{ flexDirection: 'row', gap: spacing.md, flexWrap: 'wrap' }}>
+            {ACCENT_COLORS.map((swatch) => {
+              const isSelected = accentColor.toLowerCase() === swatch.color.toLowerCase();
+              return (
+                <Pressable
+                  key={swatch.id}
+                  onPress={() => setAccentColor(swatch.color)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Accent color ${swatch.label}`}
+                  style={({ pressed }) => ({
+                    width: 40,
+                    height: 40,
+                    borderRadius: 20,
+                    backgroundColor: swatch.color,
+                    borderWidth: isSelected ? 3 : 1,
+                    borderColor: isSelected ? colors.text : colors.borderSoft,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    opacity: pressed ? 0.8 : 1,
+                  })}
+                >
+                  {isSelected ? <Ionicons name="checkmark" size={18} color="#000" /> : null}
+                </Pressable>
+              );
+            })}
+          </View>
         </View>
 
         {/* Buttons */}
@@ -238,7 +440,7 @@ export function EditProfileScreen() {
           <Pressable
             onPress={handleSave}
             style={({ pressed }) => ({
-              backgroundColor: colors.accent,
+              backgroundColor: accentColor,
               borderRadius: radii.full,
               paddingVertical: 16,
               alignItems: 'center',
@@ -262,6 +464,20 @@ export function EditProfileScreen() {
           >
             <Text style={{ color: colors.textSecondary, fontSize: 15, fontWeight: '600' }}>
               Cancel
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={handleReset}
+            style={({ pressed }) => ({
+              paddingVertical: 10,
+              alignItems: 'center',
+              justifyContent: 'center',
+              opacity: pressed ? 0.6 : 1,
+            })}
+          >
+            <Text style={{ color: colors.textMuted, fontSize: 13, fontWeight: '600' }}>
+              Reset to Defaults
             </Text>
           </Pressable>
         </View>

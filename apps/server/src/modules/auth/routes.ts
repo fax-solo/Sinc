@@ -1,6 +1,31 @@
 import type { FastifyInstance } from 'fastify';
-import type { z } from 'zod';
+import { z } from 'zod';
 import { AppError, LoginSchema, RefreshSchema, RegisterSchema } from '@sinc/shared';
+
+const UpdateProfileSchema = z.object({
+  username: z.string().trim().min(2).max(32).optional(),
+  displayName: z.string().trim().max(40).nullable().optional(),
+  avatarUrl: z
+    .string()
+    .trim()
+    .url()
+    .refine((value) => /^https?:\/\//i.test(value), 'Avatar URL must use http or https')
+    .nullable()
+    .optional(),
+  settings: z
+    .object({
+      bio: z.string().trim().max(100).optional(),
+      badge: z.string().trim().max(24).optional(),
+      avatarId: z.string().trim().max(40).optional(),
+      accentColor: z
+        .string()
+        .trim()
+        .regex(/^#[0-9a-fA-F]{6}$/)
+        .optional(),
+    })
+    .partial()
+    .optional(),
+});
 import type { AuthService } from './service.js';
 import type { TokenService } from './tokens.js';
 import { authGuard } from '../../plugins/guard.js';
@@ -53,5 +78,11 @@ export function registerAuthRoutes(
   app.get('/auth/me', { preHandler: guard }, async (request) => {
     const { userId } = (request as AuthenticatedRequest).auth;
     return authService.me(userId);
+  });
+
+  app.patch('/auth/me', { preHandler: guard }, async (request) => {
+    const { userId } = (request as AuthenticatedRequest).auth;
+    const data = parseBody(UpdateProfileSchema, request.body);
+    return authService.updateProfile(userId, data);
   });
 }

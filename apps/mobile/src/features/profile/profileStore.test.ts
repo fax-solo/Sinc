@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { useProfileStore, AVATAR_PRESETS, ACCENT_COLORS } from './profileStore';
+import {
+  useProfileStore,
+  AVATAR_PRESETS,
+  ACCENT_COLORS,
+  MAX_USERNAME_LENGTH,
+  MAX_BADGE_LENGTH,
+  resolveProfileAvatarUri,
+} from './profileStore';
 
 describe('profileStore', () => {
   beforeEach(() => {
@@ -35,5 +42,20 @@ describe('profileStore', () => {
   it('selects avatar preset correctly', () => {
     useProfileStore.getState().setAvatarId(AVATAR_PRESETS[2].id);
     expect(useProfileStore.getState().avatarId).toBe('avatar-3');
+  });
+
+  it('truncates username and badge and resolves custom avatar URL safely', () => {
+    useProfileStore.getState().setUsername('x'.repeat(50));
+    expect(useProfileStore.getState().username.length).toBe(MAX_USERNAME_LENGTH);
+
+    useProfileStore.getState().setBadge('Night Owl ' + 'z'.repeat(40));
+    expect(useProfileStore.getState().badge.length).toBe(MAX_BADGE_LENGTH);
+
+    useProfileStore.getState().setCustomAvatarUri('javascript:alert(1)');
+    expect(useProfileStore.getState().customAvatarUri).toBeUndefined();
+    expect(resolveProfileAvatarUri(useProfileStore.getState())).toBe(AVATAR_PRESETS[0].url);
+
+    useProfileStore.getState().setCustomAvatarUri('https://example.com/me.png');
+    expect(resolveProfileAvatarUri(useProfileStore.getState())).toBe('https://example.com/me.png');
   });
 });

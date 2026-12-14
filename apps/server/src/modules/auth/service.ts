@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import type { Prisma } from '@prisma/client';
 import { AuthenticationError, ConflictError, type CanonicalUser } from '@sinc/shared';
 import type { User } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
@@ -28,6 +29,13 @@ export interface RegisterInput {
 export interface LoginInput {
   email: string;
   password: string;
+}
+
+export interface UpdateProfileInput {
+  username?: string;
+  displayName?: string | null;
+  avatarUrl?: string | null;
+  settings?: Record<string, unknown>;
 }
 
 function parseDuration(value: string): number {
@@ -147,6 +155,43 @@ export class AuthService {
     const user = await prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new AuthenticationError('User not found');
     return toCanonicalUser(user);
+  }
+
+  async updateProfile(userId: string, input: UpdateProfileInput): Promise<CanonicalUser> {
+    const existing = await prisma.user.findUnique({ where: { id: userId } });
+    if (!existing) throw new AuthenticationError('User not found');
+
+    if (input.username !== undefined && input.username !== existing.username) {
+      const taken = await prisma.user.findUnique({
+        where: { username: input.username },
+        select: { id: true },
+      });
+      if (taken && taken.id !== userId) {
+        throw new ConflictError('That username is already taken');
+      }
+    }
+
+    const currentSettings =
+      existing.settings &&
+      typeof existing.settings === 'object' &&
+      !Array.isArray(existing.settings)
+        ? (existing.settings as Record<string, unknown>)
+        : {};
+    const mergedSettings =
+      input.settings !== undefined ? { ...currentSettings, ...input.settings } : undefined;
+
+    const updated = await prisma.user.update({
+      where: { id: userId },
+      data: {
+        ...(input.username !== undefined ? { username: input.username } : {}),
+        ...(input.displayName !== undefined ? { displayName: input.displayName } : {}),
+        ...(input.avatarUrl !== undefined ? { avatarUrl: input.avatarUrl } : {}),
+        ...(mergedSettings !== undefined
+          ? { settings: mergedSettings as Prisma.InputJsonValue }
+          : {}),
+      },
+    });
+    return toCanonicalUser(updated);
   }
 
   private async establishSession(

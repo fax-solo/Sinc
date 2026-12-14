@@ -1,17 +1,16 @@
 import { useMemo, useState, type ComponentProps } from 'react';
-import {
-  Image,
-  Pressable,
-  ScrollView,
-  View,
-} from 'react-native';
+import { Image, Pressable, ScrollView, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '../components/Text';
 import { colors, radii, spacing } from '../theme';
-import { AVATAR_PRESETS, useProfileStore } from '../../features/profile/profileStore';
+import {
+  AVATAR_PRESETS,
+  resolveProfileAvatarUri,
+  useProfileStore,
+} from '../../features/profile/profileStore';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import { useDownloadsStore } from '../../services/library/downloadsStore';
 import { useBackupStore, saveBackupToDevice } from '../../services/backup/backupService';
@@ -68,8 +67,9 @@ export function ProfileScreen() {
     return `${totalMinutes}`;
   }, [totalMinutes]);
 
-  const selectedPreset =
-    AVATAR_PRESETS.find((p) => p.id === profile.avatarId) ?? AVATAR_PRESETS[0];
+  const selectedPreset = AVATAR_PRESETS.find((p) => p.id === profile.avatarId) ?? AVATAR_PRESETS[0];
+  const avatarUri = resolveProfileAvatarUri(profile);
+  const accent = profile.accentColor || colors.accent;
 
   const handleManualBackup = async () => {
     const res = await saveBackupToDevice();
@@ -123,20 +123,29 @@ export function ProfileScreen() {
         {/* Profile Hero Avatar & Name */}
         <View style={{ alignItems: 'center', marginBottom: spacing.lg }}>
           <View style={{ position: 'relative', marginBottom: spacing.sm }}>
-            <Image
-              source={{ uri: selectedPreset.url }}
-              style={{
-                width: 96,
-                height: 96,
-                borderRadius: 48,
-                backgroundColor: selectedPreset.backgroundColor,
-                borderWidth: 2,
-                borderColor: colors.borderSoft,
-              }}
-            />
+            <Pressable
+              onPress={() => navigation.navigate('EditProfile')}
+              accessibilityRole="button"
+              accessibilityLabel="Edit profile"
+              style={({ pressed }) => ({ opacity: pressed ? 0.85 : 1 })}
+            >
+              <Image
+                source={{ uri: avatarUri }}
+                style={{
+                  width: 96,
+                  height: 96,
+                  borderRadius: 48,
+                  backgroundColor: selectedPreset.backgroundColor,
+                  borderWidth: 2,
+                  borderColor: accent,
+                }}
+              />
+            </Pressable>
             <Pressable
               onPress={() => navigation.navigate('EditProfile')}
               hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Change profile picture"
               style={({ pressed }) => ({
                 position: 'absolute',
                 bottom: 0,
@@ -144,7 +153,7 @@ export function ProfileScreen() {
                 width: 30,
                 height: 30,
                 borderRadius: 15,
-                backgroundColor: colors.accent,
+                backgroundColor: accent,
                 borderWidth: 2,
                 borderColor: colors.background,
                 alignItems: 'center',
@@ -159,9 +168,33 @@ export function ProfileScreen() {
           <Text style={{ fontSize: 24, fontWeight: '800', color: colors.text, marginBottom: 2 }}>
             {profile.username}
           </Text>
-          <Text style={{ fontSize: 14, fontWeight: '500', color: colors.textMuted }}>
+          <Text
+            style={{
+              fontSize: 14,
+              fontWeight: '500',
+              color: colors.textMuted,
+              textAlign: 'center',
+            }}
+          >
             {profile.bio}
           </Text>
+          {profile.badge ? (
+            <View
+              style={{
+                marginTop: spacing.xs,
+                paddingHorizontal: 12,
+                paddingVertical: 4,
+                borderRadius: radii.full,
+                backgroundColor: `${accent}22`,
+                borderWidth: 1,
+                borderColor: `${accent}55`,
+              }}
+            >
+              <Text style={{ fontSize: 12, fontWeight: '700', color: accent }}>
+                {profile.badge}
+              </Text>
+            </View>
+          ) : null}
         </View>
 
         {/* Stats Row (Songs, Playlists, Minutes) */}
@@ -273,11 +306,18 @@ export function ProfileScreen() {
                 alignItems: 'center',
               }}
             >
-              <Ionicons name="flame-outline" size={24} color={colors.accent} style={{ marginBottom: 6 }} />
+              <Ionicons
+                name="flame-outline"
+                size={24}
+                color={colors.accent}
+                style={{ marginBottom: 6 }}
+              />
               <Text style={{ fontSize: 17, fontWeight: '800', color: colors.text }}>
                 {profile.streakDays}
               </Text>
-              <Text style={{ fontSize: 11, color: colors.textMuted, marginTop: 2 }}>Day Streak</Text>
+              <Text style={{ fontSize: 11, color: colors.textMuted, marginTop: 2 }}>
+                Day Streak
+              </Text>
             </View>
 
             {/* Card 2: Top Listener */}
@@ -293,7 +333,12 @@ export function ProfileScreen() {
                 alignItems: 'center',
               }}
             >
-              <Ionicons name="star-outline" size={24} color={colors.accent} style={{ marginBottom: 6 }} />
+              <Ionicons
+                name="star-outline"
+                size={24}
+                color={colors.accent}
+                style={{ marginBottom: 6 }}
+              />
               <Text style={{ fontSize: 15, fontWeight: '800', color: colors.text }}>Top 1%</Text>
               <Text style={{ fontSize: 11, color: colors.textMuted, marginTop: 2 }}>Listener</Text>
             </View>
@@ -311,8 +356,16 @@ export function ProfileScreen() {
                 alignItems: 'center',
               }}
             >
-              <Ionicons name="headset-outline" size={24} color={colors.accent} style={{ marginBottom: 6 }} />
-              <Text style={{ fontSize: 15, fontWeight: '800', color: colors.text }} numberOfLines={1}>
+              <Ionicons
+                name="headset-outline"
+                size={24}
+                color={colors.accent}
+                style={{ marginBottom: 6 }}
+              />
+              <Text
+                style={{ fontSize: 15, fontWeight: '800', color: colors.text }}
+                numberOfLines={1}
+              >
                 Mood
               </Text>
               <Text style={{ fontSize: 11, color: colors.textMuted, marginTop: 2 }}>Master</Text>
@@ -387,8 +440,8 @@ export function ProfileScreen() {
               {isSavingBackup
                 ? 'Backing up now…'
                 : lastBackupTime
-                ? `Saved to Music/Sinc · Survives reinstalls`
-                : 'Auto-saves profile & downloads to phone storage'}
+                  ? `Saved to Music/Sinc · Survives reinstalls`
+                  : 'Auto-saves profile & downloads to phone storage'}
             </Text>
           </View>
           <Ionicons name="sync-outline" size={16} color={colors.accent} />
@@ -396,10 +449,7 @@ export function ProfileScreen() {
       </ScrollView>
 
       {/* Quick Menu / Profile Sheet */}
-      <ProfileQuickSheet
-        visible={sheetVisible}
-        onClose={() => setSheetVisible(false)}
-      />
+      <ProfileQuickSheet visible={sheetVisible} onClose={() => setSheetVisible(false)} />
     </View>
   );
 }
