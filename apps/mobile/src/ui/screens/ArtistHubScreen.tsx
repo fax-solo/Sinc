@@ -616,8 +616,8 @@ export function ArtistHubScreen({ route, navigation }: Props) {
           <SectionHeader
             title="Popular"
             subtitle={tracks.length > 0 ? `${tracks.length} songs` : undefined}
-            actionLabel={selection.active ? 'Done' : tracks.length > 0 ? 'Select' : undefined}
-            onAction={selection.active ? selection.cancel : () => selection.begin()}
+            actionLabel={selection.active ? 'Done' : undefined}
+            onAction={selection.active ? selection.cancel : undefined}
           />
 
           {tracks.length > 0 ? (
@@ -922,7 +922,9 @@ export function ArtistHubScreen({ route, navigation }: Props) {
         </View>
       </ScrollView>
 
-      <TrackSelectionFooter selection={selection} tracks={tracks} bottomInset={insets.bottom} />
+      {selection.active ? (
+        <TrackSelectionFooter selection={selection} tracks={tracks} bottomInset={insets.bottom} />
+      ) : null}
 
       <BottomSheet
         visible={moreOpen}
