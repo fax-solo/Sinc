@@ -22,10 +22,10 @@ export interface QueueDownloadOptions {
  * in the queue are skipped. Concurrency is capped by the store scheduler
  * (MAX_CONCURRENT_DOWNLOADS = 2).
  *
- * This is a bulk request: the on-device engine is off unless a caller
- * explicitly says otherwise, and a bulk request can never be converted into an
- * engine download by a later retry. The licensing policy is persisted on each
- * record so it survives an app restart.
+ * Each track tries direct licensed sources (Archive/Jamendo/FMA) first and
+ * falls back to the on-device engine unless a caller explicitly passes
+ * `allowEngine: false`. The policy is persisted on each record so it survives
+ * an app restart.
  */
 export async function queueTracksForDownload(
   tracks: CanonicalTrack[],
@@ -36,7 +36,7 @@ export async function queueTracksForDownload(
   const priority = opts?.priority ?? 'bulk';
   const requestType: DownloadRequestType =
     opts?.requestType ?? (priority === 'bulk' ? 'bulk' : 'individual');
-  const allowEngine = requestType === 'bulk' ? false : (opts?.allowEngine ?? false);
+  const allowEngine = opts?.allowEngine ?? true;
   for (const track of tracks) {
     const store = useDownloadsStore.getState();
     const existing = store.getDownload(track.id);

@@ -257,7 +257,7 @@ describe('Test A: Three-song queue reliability', () => {
     expect(store.getDownload('batch-3')?.phase).toBe('completed');
     expect(store.getDownload('batch-3')?.error).toBeUndefined();
     expect(store.downloads.every((d) => d.requestType === 'bulk')).toBe(true);
-    expect(store.downloads.every((d) => d.allowEngine === false)).toBe(true);
+    expect(store.downloads.every((d) => d.allowEngine === true)).toBe(true);
   });
 });
 

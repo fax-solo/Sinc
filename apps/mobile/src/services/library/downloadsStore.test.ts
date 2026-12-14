@@ -461,17 +461,17 @@ describe('downloadsStore (local)', () => {
     expect(useDownloadsStore.getState().getDownload(bulk.id)?.phase).toBe('completed');
   });
 
-  it('keeps bulk imports on licensed sources and never falls back to the engine', async () => {
-    const t = track('itunes:bulk-no-engine');
+  it('falls back to the on-device engine for bulk imports when no direct source exists', async () => {
+    const t = track('itunes:bulk-engine-fallback');
     findArchive.mockResolvedValue(null);
 
     await useDownloadsStore.getState().downloadTrack(t, { priority: 'bulk' });
 
-    expect(ytMock.download).not.toHaveBeenCalled();
+    expect(ytMock.download).toHaveBeenCalledTimes(1);
     const record = useDownloadsStore.getState().getDownload(t.id);
-    expect(record?.allowEngine).toBe(false);
-    expect(record?.phase).toBe('failed');
-    expect(record?.error).toMatch(/Bulk downloads do not use the on-device engine/);
+    expect(record?.requestType).toBe('bulk');
+    expect(record?.allowEngine).toBe(true);
+    expect(record?.phase).toBe('completed');
   });
 
   it('discloses the on-device engine fallback for an individual download', async () => {
@@ -499,7 +499,7 @@ describe('downloadsStore (local)', () => {
   it('keeps an explicit no-engine policy when Retry All retries a bulk failure', async () => {
     const t = track('itunes:bulk-retry-all');
     findArchive.mockResolvedValue(null);
-    await useDownloadsStore.getState().downloadTrack(t, { priority: 'bulk' });
+    await useDownloadsStore.getState().downloadTrack(t, { priority: 'bulk', allowEngine: false });
     expect(useDownloadsStore.getState().getDownload(t.id)?.phase).toBe('failed');
 
     await useDownloadsStore.getState().retryDownload(jobIdForTrack(t), { allowEngine: false });
@@ -1218,8 +1218,8 @@ describe('downloadsStore (local)', () => {
     expect(useDownloadsStore.getState().isDownloaded(t.id)).toBe(true);
   });
 
-  it('cannot convert a bulk record into an engine download', async () => {
-    const t = track('itunes:bulk-cannot-convert');
+  it('allows explicit allowEngine: true on a bulk download', async () => {
+    const t = track('itunes:bulk-allow-engine');
     findArchive.mockResolvedValue(null);
 
     await useDownloadsStore.getState().downloadTrack(t, {
@@ -1227,13 +1227,13 @@ describe('downloadsStore (local)', () => {
       allowEngine: true,
     });
 
-    expect(ytMock.download).not.toHaveBeenCalled();
+    expect(ytMock.download).toHaveBeenCalledTimes(1);
     const record = useDownloadsStore.getState().getDownload(t.id);
     expect(record?.requestType).toBe('bulk');
-    expect(record?.allowEngine).toBe(false);
+    expect(record?.allowEngine).toBe(true);
   });
 
-  it('retries a legacy row conservatively when its policy is missing', async () => {
+  it('allows engine fallback on a legacy row when allowEngine is not explicitly false', async () => {
     const t = track('itunes:legacy-policy');
     useDownloadsStore.setState({
       downloads: [
@@ -1250,11 +1250,11 @@ describe('downloadsStore (local)', () => {
 
     await useDownloadsStore.getState().resumeInFlight();
 
-    expect(ytMock.download).not.toHaveBeenCalled();
+    expect(ytMock.download).toHaveBeenCalledTimes(1);
     const record = useDownloadsStore.getState().getDownload(t.id);
     expect(record?.requestType).toBe('bulk');
-    expect(record?.allowEngine).toBe(false);
-    expect(record?.phase).toBe('failed');
+    expect(record?.allowEngine).toBe(true);
+    expect(record?.phase).toBe('completed');
   });
 
   it('auto-retries a transient transfer error and resumes from the part', async () => {
@@ -1507,7 +1507,7 @@ describe('downloadsStore (local)', () => {
     expect(bulk.phase).toBe('completed');
     expect(bulk.localUri).toBe('file:///data/song.mp3');
     expect(bulk.requestType).toBe('bulk');
-    expect(bulk.allowEngine).toBe(false);
+    expect(bulk.allowEngine).toBe(true);
 
     const individual = rows.find((row) => row.track.id === legacyIndividual.id)!;
     expect(individual.requestType).toBe('individual');

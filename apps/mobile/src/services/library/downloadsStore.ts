@@ -163,17 +163,15 @@ export interface DownloadRecord {
 }
 
 /**
- * Resolves whether a record may use the engine. A bulk request is always
- * blocked, even if a caller accidentally passes allowEngine=true. Legacy rows
- * without requestType are opt-in only: an explicit stored `true` is the only
- * evidence they were individual.
+ * Resolves whether a record may use the engine. Explicit `allowEngine: false`
+ * is always honored; otherwise both individual and bulk downloads may fall back
+ * to the on-device engine when no direct source is available (still capped by
+ * MAX_CONCURRENT_DOWNLOADS = 2).
  */
 export function recordAllowsEngine(
   record: Pick<DownloadRecord, 'requestType' | 'allowEngine'>
 ): boolean {
-  if (record.requestType === 'bulk') return false;
-  if (record.requestType === 'individual') return record.allowEngine !== false;
-  return record.allowEngine === true;
+  return record.allowEngine !== false;
 }
 
 export function recordRequestType(
@@ -557,7 +555,7 @@ function normalizeDownloadRecord(value: unknown): DownloadRecord | null {
       : legacyAllowEngine
         ? 'individual'
         : 'bulk';
-  const allowEngine = requestType === 'bulk' ? false : value.allowEngine !== false;
+  const allowEngine = value.allowEngine !== false;
   const verificationStatus =
     value.verificationStatus === 'verified' || value.verificationStatus === 'unverified'
       ? value.verificationStatus
@@ -1466,7 +1464,7 @@ export const useDownloadsStore = create<DownloadsState>()(
           const priority = opts?.priority ?? 'user';
           const requestType: DownloadRequestType =
             opts?.requestType ?? (priority === 'bulk' ? 'bulk' : 'individual');
-          const allowEngine = requestType === 'bulk' ? false : (opts?.allowEngine ?? true);
+          const allowEngine = opts?.allowEngine ?? true;
 
           const downloads = [
             {
@@ -1980,8 +1978,7 @@ export const useDownloadsStore = create<DownloadsState>()(
           await get().downloadTrack(record.track, {
             resumePart: sessionAttemptedJobs.has(record.jobId),
             priority: 'user',
-            allowEngine:
-              requestType === 'bulk' ? false : (opts?.allowEngine ?? recordAllowsEngine(record)),
+            allowEngine: opts?.allowEngine ?? recordAllowsEngine(record),
             requestType,
           });
         },
