@@ -35,6 +35,14 @@ import type { MusicSignalService } from './signals.js';
 
 type SearchType = 'all' | 'tracks' | 'artists' | 'albums' | 'playlists';
 
+const ALLOWED_SEARCH_TYPES: ReadonlySet<string> = new Set([
+  'all',
+  'tracks',
+  'artists',
+  'albums',
+  'playlists',
+]);
+
 /**
  * Mirrors a user's on-device playlists (sent with the personalized feed) into
  * the Playlist table so admin tooling can see them. The library payload is the
@@ -80,7 +88,7 @@ export async function syncUserPlaylists(userId: string, library: LibraryPayload)
 
 interface Paginated<T> {
   data: T[];
-  meta: { page: number; limit: number; total: number; totalPages: number };
+  meta: { page: number; limit: number; total: number; totalPages: number; hasMore: boolean };
 }
 
 interface ResolvedStreamData {
@@ -90,7 +98,8 @@ interface ResolvedStreamData {
 }
 
 function meta(page: number, limit: number, total = 0): Paginated<unknown>['meta'] {
-  return { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) };
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  return { page, limit, total, totalPages, hasMore: page < totalPages };
 }
 
 /** Coalesces concurrent requests for the same cache key into a single upstream
@@ -112,6 +121,7 @@ interface SearchPool {
   artists: CanonicalArtist[];
   albums: CanonicalAlbum[];
   playlists: CanonicalPlaylist[];
+  partialFailure?: boolean;
 }
 
 /** Fetches a search pool (one provider call per type) with each provider
@@ -124,23 +134,29 @@ async function buildSearchPool(
   deezer: DeezerAdapter,
   fetchLimit: number
 ): Promise<SearchPool> {
+  let partialFailure = false;
+  const safe = <T>(p: Promise<T>, fallback: T): Promise<T> =>
+    p.catch(() => {
+      partialFailure = true;
+      return fallback;
+    });
   const needTracks = type === 'all' || type === 'tracks';
   const [itunesTracks, deezerTracks, itunesArtists, itunesAlbums, itunesPlaylists] =
     await Promise.all([
       needTracks
-        ? itunes.searchTracks(query, fetchLimit).catch(() => [] as CanonicalTrack[])
+        ? safe(itunes.searchTracks(query, fetchLimit), [] as CanonicalTrack[])
         : Promise.resolve([]),
       needTracks
-        ? deezer.searchTracks(query, fetchLimit).catch(() => [] as CanonicalTrack[])
+        ? safe(deezer.searchTracks(query, fetchLimit), [] as CanonicalTrack[])
         : Promise.resolve([]),
       type === 'all' || type === 'artists'
-        ? itunes.searchArtists(query, fetchLimit).catch(() => [] as CanonicalArtist[])
+        ? safe(itunes.searchArtists(query, fetchLimit), [] as CanonicalArtist[])
         : Promise.resolve([]),
       type === 'all' || type === 'albums'
-        ? itunes.searchAlbums(query, fetchLimit).catch(() => [] as CanonicalAlbum[])
+        ? safe(itunes.searchAlbums(query, fetchLimit), [] as CanonicalAlbum[])
         : Promise.resolve([]),
       type === 'all' || type === 'playlists'
-        ? itunes.searchPlaylists(query, fetchLimit).catch(() => [] as CanonicalPlaylist[])
+        ? safe(itunes.searchPlaylists(query, fetchLimit), [] as CanonicalPlaylist[])
         : Promise.resolve([]),
     ]);
   // iTunes frequently returns unrelated popular tracks for non-Latin queries
@@ -158,6 +174,7 @@ async function buildSearchPool(
     artists: itunesArtists,
     albums: itunesAlbums,
     playlists: itunesPlaylists,
+    partialFailure,
   };
 }
 
@@ -518,52 +535,36 @@ export function buildMusicRoutes(
     }
   );
 
-  app.post(
-    '/music/history/events',
-    { preHandler: authGuard(tokenService) },
-    async (request) => {
-      const { userId } = (request as AuthenticatedRequest).auth;
-      const body = (request.body ?? {}) as { events?: unknown };
-      const rawEvents = Array.isArray(body.events) ? body.events : [];
-      const result = await signals.recordListeningEvents(userId, rawEvents as ListeningEvent[]);
-      return { ok: true, ...result };
-    }
-  );
+  app.post('/music/history/events', { preHandler: authGuard(tokenService) }, async (request) => {
+    const { userId } = (request as AuthenticatedRequest).auth;
+    const body = (request.body ?? {}) as { events?: unknown };
+    const rawEvents = Array.isArray(body.events) ? body.events : [];
+    const result = await signals.recordListeningEvents(userId, rawEvents as ListeningEvent[]);
+    return { ok: true, ...result };
+  });
 
-  app.get(
-    '/music/history/events',
-    { preHandler: authGuard(tokenService) },
-    async (request) => {
-      const { userId } = (request as AuthenticatedRequest).auth;
-      const q = request.query as Record<string, unknown>;
-      const page = Math.max(1, Number(q.page ?? 1));
-      const limit = Math.min(100, Math.max(1, Number(q.limit ?? 20)));
-      const eventType = typeof q.eventType === 'string' ? q.eventType : undefined;
+  app.get('/music/history/events', { preHandler: authGuard(tokenService) }, async (request) => {
+    const { userId } = (request as AuthenticatedRequest).auth;
+    const q = request.query as Record<string, unknown>;
+    const page = Math.max(1, Number(q.page ?? 1));
+    const limit = Math.min(100, Math.max(1, Number(q.limit ?? 20)));
+    const eventType = typeof q.eventType === 'string' ? q.eventType : undefined;
 
-      const { data, total } = await signals.getListeningEvents(userId, { page, limit, eventType });
-      return { data, meta: meta(page, limit, total) };
-    }
-  );
+    const { data, total } = await signals.getListeningEvents(userId, { page, limit, eventType });
+    return { data, meta: meta(page, limit, total) };
+  });
 
-  app.delete(
-    '/music/history',
-    { preHandler: authGuard(tokenService) },
-    async (request) => {
-      const { userId } = (request as AuthenticatedRequest).auth;
-      const result = await signals.deleteListeningHistory(userId);
-      return { ok: true, ...result };
-    }
-  );
+  app.delete('/music/history', { preHandler: authGuard(tokenService) }, async (request) => {
+    const { userId } = (request as AuthenticatedRequest).auth;
+    const result = await signals.deleteListeningHistory(userId);
+    return { ok: true, ...result };
+  });
 
-  app.get(
-    '/music/taste-profile',
-    { preHandler: authGuard(tokenService) },
-    async (request) => {
-      const { userId } = (request as AuthenticatedRequest).auth;
-      const profile = await signals.getUserTasteProfile(userId);
-      return { ok: true, profile };
-    }
-  );
+  app.get('/music/taste-profile', { preHandler: authGuard(tokenService) }, async (request) => {
+    const { userId } = (request as AuthenticatedRequest).auth;
+    const profile = await signals.getUserTasteProfile(userId);
+    return { ok: true, profile };
+  });
 
   app.put('/music/favorites', { preHandler: authGuard(tokenService) }, async (request, reply) => {
     const { userId } = (request as AuthenticatedRequest).auth;
@@ -584,25 +585,40 @@ export function buildMusicRoutes(
   app.get('/music/search', async (request, reply) => {
     const q = request.query as Record<string, unknown>;
     const query = String(q.q ?? '').trim();
-    const type = (String(q.type ?? 'all') as SearchType) || 'all';
-    const page = Math.max(1, Number(q.page ?? 1));
-    const limit = Math.min(Math.max(1, Number(q.limit ?? 25)), 50);
+    const rawType = q.type == null ? 'all' : String(q.type);
+    if (!ALLOWED_SEARCH_TYPES.has(rawType)) {
+      throw new ValidationError('Invalid search type');
+    }
+    const type = rawType as SearchType;
+    const rawPage = Number(q.page ?? 1);
+    const rawLimit = Number(q.limit ?? 25);
+    const page = Number.isFinite(rawPage) ? Math.max(1, Math.floor(rawPage)) : 1;
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(1, Math.floor(rawLimit)), 50) : 25;
 
     if (query.length < 2) {
       throw new ValidationError('Search query must be at least 2 characters');
     }
 
-    // The pool is cached page-agnostically so every keystroke/page shares one
-    // upstream fetch; pagination slices the cached pool per request.
+    // The pool is cached page-agnostically with a normalized query key so
+    // casing/whitespace/diacritic variants share one upstream fetch.
+    const normalizedQuery = normalizeText(query) || query.toLowerCase();
     const fetchLimit = Math.min(50, Math.max(limit, 25));
-    const cacheKey = searchKey(query, type, String(fetchLimit));
+    const cacheKey = searchKey(normalizedQuery, type, String(fetchLimit));
 
     let pool = await cache.get<SearchPool>(cacheKey);
     if (!pool) {
       pool = await singleFlight(cacheKey, () =>
         buildSearchPool(query, type, itunes, deezer, fetchLimit)
       );
-      void cache.set(cacheKey, pool, 300).catch(() => {});
+      const totalItems =
+        pool.tracks.length + pool.artists.length + pool.albums.length + pool.playlists.length;
+      // Avoid caching failed or empty responses for the full 5 minutes so a
+      // brief upstream timeout recovers quickly.
+      if (!pool.partialFailure && totalItems > 0) {
+        void cache.set(cacheKey, pool, 300).catch(() => {});
+      } else if (totalItems > 0) {
+        void cache.set(cacheKey, pool, 15).catch(() => {});
+      }
     }
 
     reply.header('Cache-Control', 'public, max-age=60');

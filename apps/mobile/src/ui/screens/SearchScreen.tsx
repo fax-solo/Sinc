@@ -59,6 +59,7 @@ export function SearchScreen() {
 
   const [input, setInput] = useState(route.params?.query ?? storedQuery);
   const [visibleTracks, setVisibleTracks] = useState(PAGE_SIZE);
+  const [visibleLocalTracks, setVisibleLocalTracks] = useState(PAGE_SIZE);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const selection = useTrackSelection();
   const cancelSelection = selection.cancel;
@@ -76,6 +77,7 @@ export function SearchScreen() {
       const trimmed = raw.trim();
       if (!trimmed) return;
       setVisibleTracks(PAGE_SIZE);
+      setVisibleLocalTracks(PAGE_SIZE);
       setInput(trimmed);
       submit(trimmed);
     },
@@ -375,6 +377,7 @@ export function SearchScreen() {
               cancelDebounce();
               setInput('');
               setVisibleTracks(PAGE_SIZE);
+              setVisibleLocalTracks(PAGE_SIZE);
               setQuery('');
             }}
             placeholder="What do you want to listen to?"
@@ -659,15 +662,37 @@ export function SearchScreen() {
               ) : null}
 
               {data?.allProvidersFailed ? (
-                <ErrorState
-                  title="Search providers unavailable"
-                  message={
-                    providerIssues.length > 0
-                      ? providerIssues.join(' · ')
-                      : 'No search provider could be reached. Check your connection and try again.'
-                  }
-                  onRetry={() => void search.refetch()}
-                />
+                localTracks.length +
+                  localArtists.length +
+                  localAlbums.length +
+                  localPlaylists.length >
+                0 ? (
+                  <View
+                    style={{
+                      backgroundColor: colors.card,
+                      borderRadius: radii.md,
+                      borderWidth: 1,
+                      borderColor: colors.borderSoft,
+                      padding: spacing.sm,
+                      marginBottom: spacing.md,
+                    }}
+                  >
+                    <Text variant="small">
+                      Offline — showing library matches only
+                      {providerIssues.length > 0 ? ` · ${providerIssues.join(' · ')}` : ''}
+                    </Text>
+                  </View>
+                ) : (
+                  <ErrorState
+                    title="Search providers unavailable"
+                    message={
+                      providerIssues.length > 0
+                        ? providerIssues.join(' · ')
+                        : 'No search provider could be reached. Check your connection and try again.'
+                    }
+                    onRetry={() => void search.refetch()}
+                  />
+                )
               ) : null}
 
               {data?.partial && providerIssues.length > 0 && !data.allProvidersFailed ? (
@@ -694,7 +719,10 @@ export function SearchScreen() {
                   message="Try a different spelling, a shorter search, or look in your own library instead."
                   actionLabel="Clear search"
                   onAction={() => {
+                    cancelDebounce();
                     setInput('');
+                    setVisibleTracks(PAGE_SIZE);
+                    setVisibleLocalTracks(PAGE_SIZE);
                     setQuery('');
                   }}
                 />
@@ -705,7 +733,7 @@ export function SearchScreen() {
                   <SectionHeader title="Top result" />
                   <SongRow
                     track={topResult.track}
-                    subtitle={`${topResult.track.artists.map((artist) => artist.name).join(', ')} · ${sourceFor(topResult.track)}`}
+                    subtitle={sourceFor(topResult.track)}
                     isCurrent={currentTrack?.id === topResult.track.id}
                     isPlaying={playing}
                     selectionMode={selection.active}
@@ -737,7 +765,7 @@ export function SearchScreen() {
                     <Text variant="bodyStrong">From your library</Text>
                     <Pill label="Saved" />
                   </View>
-                  {localTracks.slice(0, visibleTracks).map((track) => (
+                  {localTracks.slice(0, visibleLocalTracks).map((track) => (
                     <SongRow
                       key={track.id}
                       track={track}
@@ -761,9 +789,9 @@ export function SearchScreen() {
                       }
                     />
                   ))}
-                  {localTracks.length > visibleTracks ? (
+                  {localTracks.length > visibleLocalTracks ? (
                     <Pressable
-                      onPress={() => setVisibleTracks((count) => count + PAGE_SIZE)}
+                      onPress={() => setVisibleLocalTracks((count) => count + PAGE_SIZE)}
                       accessibilityRole="button"
                       style={{ paddingVertical: spacing.md, alignItems: 'center' }}
                     >
@@ -780,10 +808,8 @@ export function SearchScreen() {
                   <SectionHeader
                     title="Songs"
                     subtitle={type === 'all' ? 'Results from iTunes, Deezer and Audius' : undefined}
-                    actionLabel={
-                      allTracks.length > 0 ? (selection.active ? 'Done' : 'Select') : undefined
-                    }
-                    onAction={selection.active ? selection.cancel : () => selection.begin()}
+                    actionLabel={selection.active ? 'Done' : undefined}
+                    onAction={selection.active ? selection.cancel : undefined}
                   />
                   {remoteTracks.slice(0, visibleTracks).map((track) => (
                     <SongRow
@@ -823,8 +849,9 @@ export function SearchScreen() {
                     <Pressable
                       onPress={() => {
                         void search.fetchNextPage().then(() => {
-                          // The user opted into more results; reveal them all.
-                          setVisibleTracks(Number.MAX_SAFE_INTEGER);
+                          setVisibleTracks((count) =>
+                            Math.max(count + PAGE_SIZE, remoteTracks.length + PAGE_SIZE)
+                          );
                         });
                       }}
                       accessibilityRole="button"

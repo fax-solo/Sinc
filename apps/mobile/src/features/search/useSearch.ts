@@ -67,8 +67,8 @@ function mergePages(pages: SearchResults[]): SearchResults | undefined {
 export function useSearch(query: string, type: SearchType, enabled = true) {
   const trimmed = query.trim();
   const ready = enabled && trimmed.length >= MIN_QUERY_CHARS;
-  const cached = ready ? getCachedSearch(trimmed, type) : null;
-  const normalizedKey = normalizeText(trimmed);
+  const normalizedKey = normalizeText(trimmed) || trimmed.toLowerCase();
+  const cached = ready ? getCachedSearch(normalizedKey, type) : null;
 
   const result = useInfiniteQuery<SearchResults>({
     queryKey: ['search', normalizedKey, type],
@@ -76,7 +76,7 @@ export function useSearch(query: string, type: SearchType, enabled = true) {
       const page = typeof pageParam === 'number' ? pageParam : 1;
       const results = await musicApi.search(trimmed, type, signal, { page });
       if (!signal.aborted && page === 1) {
-        setCachedSearch(trimmed, type, results);
+        setCachedSearch(normalizedKey, type, results);
       }
       const total =
         (results.tracks?.data.length ?? 0) +

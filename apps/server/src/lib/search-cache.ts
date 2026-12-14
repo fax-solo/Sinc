@@ -10,7 +10,7 @@ export interface SearchCache {
 }
 
 function searchKey(...parts: string[]): string {
-  return `search:${parts.join(':')}`;
+  return `search:${parts.map((part) => encodeURIComponent(part)).join(':')}`;
 }
 
 export { searchKey };
