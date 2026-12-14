@@ -82,6 +82,8 @@ function toDto(row: {
 export class DownloadsService {
   /** Files already probed for tags this process, to avoid repeat ffprobe calls. */
   private tagChecked = new Set<string>();
+  /** In-flight startDownload calls keyed by userId:trackId to prevent duplicate jobs. */
+  private starting = new Map<string, Promise<DownloadJobDto>>();
 
   constructor(
     private readonly resolver: DownloadResolver,
@@ -118,6 +120,22 @@ export class DownloadsService {
   }
 
   async startDownload(
+    userId: string,
+    track: CanonicalTrack,
+    directUrl?: string
+  ): Promise<DownloadJobDto> {
+    const key = `${userId}:${track.id}`;
+    const inflight = this.starting.get(key);
+    if (inflight) return inflight;
+
+    const promise = this.startDownloadInternal(userId, track, directUrl).finally(() => {
+      if (this.starting.get(key) === promise) this.starting.delete(key);
+    });
+    this.starting.set(key, promise);
+    return promise;
+  }
+
+  private async startDownloadInternal(
     userId: string,
     track: CanonicalTrack,
     directUrl?: string
@@ -191,16 +209,18 @@ export class DownloadsService {
         },
         signal
       );
-      // Stamp ID3 metadata + cover art so the file is complete when it lands
-      // in the device's Music folder. Best-effort: tagging failure never
-      // fails the download.
-      await tagMp3(result.filePath, {
-        title: track.title,
-        artist: track.artists[0]?.name,
-        album: track.album?.title,
-        albumArtist: track.album?.artist?.name ?? track.artists[0]?.name,
-        artworkUrl: track.artworkUrl,
-      }).catch(() => false);
+      // Stamp ID3 metadata + cover art for MP3 outputs so the file is complete
+      // when it lands in the device's Music folder. Best-effort: tagging
+      // failure never fails the download.
+      if (result.mimeType === 'audio/mpeg' || result.filePath.toLowerCase().endsWith('.mp3')) {
+        await tagMp3(result.filePath, {
+          title: track.title,
+          artist: track.artists[0]?.name,
+          album: track.album?.title,
+          albumArtist: track.album?.artist?.name ?? track.artists[0]?.name,
+          artworkUrl: track.artworkUrl,
+        }).catch(() => false);
+      }
       const bytes = await fs
         .stat(result.filePath)
         .then((s) => s.size)

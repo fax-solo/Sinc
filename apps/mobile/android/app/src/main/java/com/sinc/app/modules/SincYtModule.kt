@@ -648,6 +648,18 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         // pauses KEEP it so a resume continues the same .part against the
         // same source instead of silently switching uploads.
         resolvedJobTargets.remove(jobId)
+        // Prepare the best container Android can actually index before probing/
+        // validating it, matching SincDownloaderModule's monotonic stage order
+        // (processing -> tagging -> converting -> validating -> publishing).
+        SincDownloads.postStage(jobId, "converting")
+        val prepared = SincAudioPublication.prepareForPublication(result.file, jobId, generation)
+          ?: throw PublicationFailedException(
+            "Could not produce a format this device can publish; the downloaded file was kept"
+          )
+        result = result.copy(
+          file = prepared.file,
+          mimeType = prepared.format.mimeType ?: result.mimeType,
+        )
         SincDownloads.postStage(jobId, "validating")
         // Final length guard on the measured file. Use FFprobe/FFmpeg to verify
         // that the file is readable, contains an audio stream, and matches the
@@ -663,7 +675,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         // published as unverified: deleting valid audio here caused the app
         // to download the same song again after a successful transfer.
         if (validation.isFailed) {
-          result.file.delete()
+          deleteJobFiles(outDir, destinationFileName)
           forgetStrictResolution(query, expectedMs)
           val diagnosticJson = validation.toJson()
           Log.w(LOG_TAG, "yt-dlp validation failed for jobId=$jobId: $diagnosticJson")
@@ -671,20 +683,6 @@ class SincYtModule(reactContext: ReactApplicationContext) :
             validation.message ?: "Downloaded song was too short or too long compared to the original version"
           )
         }
-        // Prepare the best container Android can actually index. The engine
-        // identifies the real format from bytes + probe, checks the platform
-        // MimeTypeMap, and converts only when needed (lossless Ogg remux
-        // first, validated AAC/MP4 second). The downloaded file is kept on
-        // failure.
-        SincDownloads.postStage(jobId, "converting")
-        val prepared = SincAudioPublication.prepareForPublication(result.file, jobId, generation)
-          ?: throw PublicationFailedException(
-            "Could not produce a format this device can publish; the downloaded file was kept"
-          )
-        result = result.copy(
-          file = prepared.file,
-          mimeType = prepared.format.mimeType ?: result.mimeType,
-        )
         // Duration is not identity: a different recording/cover can pass every
         // metadata and length gate. Require the finished audio to contain the
         // catalog preview before tagging or publishing it. A missing preview is
@@ -707,7 +705,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
               )
             }
             SincAudioFingerprint.Status.AUDIO_MISMATCH -> {
-              result.file.delete()
+              deleteJobFiles(outDir, destinationFileName)
               // The audio itself is wrong. Drop the strict resolve so a retry
               // searches again instead of replaying the same source forever.
               forgetStrictResolution(query, expectedMs)
@@ -837,9 +835,11 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         promise.resolve(
           Arguments.createMap().apply {
             putString("localUri", "file://${outcome.file.absolutePath}")
+            putDouble("sizeBytes", outcome.file.length().toDouble())
             putDouble(
               "durationMs",
-              if (result.durationMs > 0L) result.durationMs.toDouble()
+              if (probe.durationMs > 0L) probe.durationMs.toDouble()
+              else if (result.durationMs > 0L) result.durationMs.toDouble()
               else if (expectedMs != null) expectedMs.toDouble()
               else 0.0
             )
@@ -2502,7 +2502,6 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       val detected = SincAudioContainer.detectExtension(file)
       val finalFile = if (detected != null) SincAudioContainer.retarget(file, detected) else file
       finishTaggedFile(finalFile, title, artist, album, artworkUrl, jobId)
-      jobId?.let { SincDownloads.postStage(it, "validating") }
       val duration = probeAudioDuration(finalFile)
       return DownloadResult(finalFile, SincAudioContainer.detectFormat(finalFile).mimeType, duration)
     } catch (e: Exception) {

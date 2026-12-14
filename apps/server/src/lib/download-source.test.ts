@@ -92,3 +92,56 @@ describe('DownloadResolver chain', () => {
     expect(saw).toEqual([50]);
   });
 });
+
+describe('JamendoSource candidate validation', () => {
+  it('picks the matching artist/title instead of blindly taking results[0]', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const os = await import('node:os');
+    const pathMod = await import('node:path');
+    const { JamendoSource } = await import('./download-source.js');
+
+    const prevKey = process.env.JAMENDO_CLIENT_ID;
+    process.env.JAMENDO_CLIENT_ID = 'test-client-id';
+    const tmp = mkdtempSync(pathMod.join(os.tmpdir(), 'sinc-jamendo-'));
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('api.jamendo.com')) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                name: 'Totally Different Song',
+                artist_name: 'Other Band',
+                duration: 240,
+                audio: 'https://cdn.jamendo.test/wrong.mp3',
+              },
+              {
+                name: 'Test Song',
+                artist_name: 'Test Artist',
+                duration: 120,
+                audio: 'https://cdn.jamendo.test/right.mp3',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(new Uint8Array([1, 2, 3, 4]), {
+        status: 200,
+        headers: { 'content-length': '4' },
+      });
+    }) as typeof fetch;
+
+    try {
+      const src = new JamendoSource();
+      const res = await src.download(track, undefined, 'stem', tmp, () => undefined);
+      expect(res?.sourceUrl).toBe('https://cdn.jamendo.test/right.mp3');
+    } finally {
+      globalThis.fetch = origFetch;
+      if (prevKey === undefined) delete process.env.JAMENDO_CLIENT_ID;
+      else process.env.JAMENDO_CLIENT_ID = prevKey;
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});

@@ -159,6 +159,7 @@ export interface NativeYtStream {
 /** Result of a native yt-dlp download to app storage. */
 export interface NativeYtDownload {
   localUri: string;
+  sizeBytes?: number;
   durationMs: number;
   mimeType: string;
   /** Actual Music/Sinc display name (container-correct extension). Old builds omit it. */

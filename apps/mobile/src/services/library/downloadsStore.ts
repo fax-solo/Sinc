@@ -344,6 +344,9 @@ function cancelQueuedDownload(jobId: string): boolean {
 /** Session tokens so a killed run's rejection can't clobber a newer launch. */
 const launchToken = new Map<string, number>();
 
+/** Jobs started in the current JS process (so retryDownload only resumes same-session partials). */
+const sessionAttemptedJobs = new Set<string>();
+
 /** Test isolation: callers must have settled real runs before resetting. */
 export function resetDownloadQueueForTests(): void {
   for (const entry of [...queuedDownloads.values()]) {
@@ -355,6 +358,7 @@ export function resetDownloadQueueForTests(): void {
   runningDownloads.clear();
   runningDownloadCount = 0;
   launchToken.clear();
+  sessionAttemptedJobs.clear();
   for (const timer of retryTimers.values()) clearTimeout(timer);
   retryTimers.clear();
   pendingCleanup.clear();
@@ -1489,6 +1493,7 @@ export const useDownloadsStore = create<DownloadsState>()(
           waitingForConnection.delete(jobId);
           const token = (launchToken.get(jobId) ?? 0) + 1;
           launchToken.set(jobId, token);
+          sessionAttemptedJobs.add(jobId);
           const stopped = () => launchToken.get(jobId) !== token || get().pausedIds.has(jobId);
 
           // Resolved lazily inside the attempt loop so a provider outage can be
@@ -1524,9 +1529,10 @@ export const useDownloadsStore = create<DownloadsState>()(
             // reuse the exact URL that produced the surviving `.part`; only a
             // fresh attempt may run the provider search again.
             const cachedDirect = resumeNext ? directJobSources.get(jobId) : undefined;
-            const direct = skipDirectAfterFingerprint
-              ? null
-              : (cachedDirect ?? (await findDirectSource(track)));
+            const direct =
+              skipDirectAfterFingerprint || directSourceRejected
+                ? null
+                : (cachedDirect ?? (await findDirectSource(track)));
             if (stopped()) throw new Error('Download stopped');
             if (direct && !cachedDirect) directJobSources.set(jobId, direct);
             if (direct) {
@@ -1620,10 +1626,16 @@ export const useDownloadsStore = create<DownloadsState>()(
                     jobId,
                     JSON.stringify(durationValidation)
                   );
-                  await nativeBridge.downloader.remove(jobId, privateName, publicName);
+                  await nativeBridge.downloader.remove(
+                    jobId,
+                    privateName,
+                    result.publishedName ?? publicName,
+                    result.publishedUri
+                  );
                   // This publication was explicitly rejected by the JS
                   // backstop; it must not be recovered as a completion later.
                   ackNativeJob(jobId);
+                  directSourceRejected = true;
                   directJobSources.delete(jobId);
                   // fall through to the yt-dlp tier below
                 } else {
@@ -1696,7 +1708,7 @@ export const useDownloadsStore = create<DownloadsState>()(
             waitingForConnection.delete(jobId);
             completeRecord(jobId, {
               localUri: result.localUri,
-              sizeBytes: 0,
+              sizeBytes: result.sizeBytes ?? 0,
               provider: recordByJobId(jobId)?.provider ?? 'youtube',
               verificationStatus: result.verificationStatus ?? 'unverified',
               verificationReason: result.verificationReason,
@@ -1966,7 +1978,7 @@ export const useDownloadsStore = create<DownloadsState>()(
           // allowEngine:true.
           const requestType = opts?.requestType ?? recordRequestType(record);
           await get().downloadTrack(record.track, {
-            resumePart: true,
+            resumePart: sessionAttemptedJobs.has(record.jobId),
             priority: 'user',
             allowEngine:
               requestType === 'bulk' ? false : (opts?.allowEngine ?? recordAllowsEngine(record)),

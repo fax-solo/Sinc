@@ -71,7 +71,11 @@ describe('download-source env plumbing (Jamendo/FMA)', () => {
     h.env.JAMENDO_CLIENT_ID = 'jamendo-key-123';
     const spy = vi.fn(async (url: string) =>
       String(url).includes('api.jamendo.com')
-        ? jsonResponse({ results: [{ audio: 'https://jamendo/audio.mp3' }] })
+        ? jsonResponse({
+            results: [
+              { audio: 'https://jamendo/audio.mp3', name: 'Test Song', artist_name: 'Test Artist' },
+            ],
+          })
         : audioResponse()
     );
     vi.stubGlobal('fetch', spy);

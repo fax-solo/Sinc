@@ -601,7 +601,7 @@ export async function findArchiveSource(
         mimeType: archiveMimeType(picked.file.name),
         // Full expected duration: the downloader probes the finished file
         // and rejects lengths that do not match this track.
-        expectedDurationMs: track.durationMs > 45_000 ? track.durationMs : undefined,
+        expectedDurationMs: track.durationMs > 0 ? track.durationMs : undefined,
       };
     } catch {
       // A malformed item is a definitive miss for that item, not an outage.
@@ -664,7 +664,7 @@ export async function findJamendoSource(
     url: best.url,
     provider: 'jamendo',
     mimeType: 'audio/mpeg',
-    expectedDurationMs: track.durationMs > 45_000 ? track.durationMs : undefined,
+    expectedDurationMs: track.durationMs > 0 ? track.durationMs : undefined,
   };
 }
 
@@ -723,6 +723,6 @@ export async function findFmaSource(
     url: best.url,
     provider: 'fma',
     mimeType: 'audio/mpeg',
-    expectedDurationMs: track.durationMs > 45_000 ? track.durationMs : undefined,
+    expectedDurationMs: track.durationMs > 0 ? track.durationMs : undefined,
   };
 }

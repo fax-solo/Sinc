@@ -205,4 +205,52 @@ describe('DownloadsService', () => {
     mockFindFirst.mockResolvedValue(jobRow({ status: 'failed' }));
     expect(await svc.filePath('job-1', 'user-1')).toBeNull();
   });
+
+  it('deduplicates concurrent startDownload calls for the same user and track', async () => {
+    let releaseFind!: (v: null) => void;
+    mockFindFirst.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releaseFind = resolve;
+        })
+    );
+    mockCreate.mockResolvedValue(jobRow({ id: 'job-concurrent' }));
+    await writeFile(path.join(tmpDir, 'song.mp3'), Buffer.alloc(10));
+
+    const svc = new DownloadsService(resolver as never, lyrics as never);
+    const p1 = svc.startDownload('user-1', track);
+    const p2 = svc.startDownload('user-1', track);
+    releaseFind(null);
+    const [d1, d2] = await Promise.all([p1, p2]);
+
+    expect(d1.id).toBe('job-concurrent');
+    expect(d2.id).toBe('job-concurrent');
+    expect(mockCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips tagMp3 when the resolved file is not MP3', async () => {
+    const oggPath = path.join(tmpDir, 'song.ogg');
+    await writeFile(oggPath, Buffer.alloc(16));
+    resolver.download.mockResolvedValue({
+      filePath: oggPath,
+      provider: 'archive',
+      sourceUrl: 'https://archive.org/download/x/song.ogg',
+      mimeType: 'audio/ogg',
+    });
+    mockFindFirst.mockResolvedValue(null);
+    mockCreate.mockResolvedValue(jobRow());
+    mockUpdate.mockResolvedValue(jobRow({ status: 'completed', progress: 100 }));
+
+    const svc = new DownloadsService(resolver as never, lyrics as never);
+    await svc.startDownload('user-1', track);
+
+    await vi.waitFor(() =>
+      expect(mockUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: 'completed' }),
+        })
+      )
+    );
+    expect(tagMp3).not.toHaveBeenCalled();
+  });
 });

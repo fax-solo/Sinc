@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import type { CanonicalTrack } from '@sinc/shared';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import { getEnv } from '../config/env.js';
-import { searchTitle } from './track-match.js';
+import { pickBestMatch, searchTitle, type MatchCandidate } from './track-match.js';
 import { probeAudioDurationMs } from './audio-tag.js';
 import type { YtdlpResolver, YtdlpProvider } from './ytdlp.js';
 
@@ -54,6 +54,53 @@ const SEARCH_QUERY = (track: CanonicalTrack): string =>
   [track.artists[0]?.name, searchTitle(track.title)].filter(Boolean).join(' - ').trim();
 
 const USER_AGENT = 'Sinc/1.0 (+https://sinc.app)';
+
+function lookupSignal(signal?: AbortSignal, timeoutMs = 15_000): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+function durationWithinTolerance(actualMs: number, expectedMs: number | null): boolean {
+  if (!expectedMs || expectedMs <= 0 || actualMs <= 0) return true;
+  const tolerance = Math.max(15_000, expectedMs * 0.15);
+  return Math.abs(actualMs - expectedMs) <= tolerance;
+}
+
+function extAndMimeForName(name: string): { ext: string; mimeType: string } {
+  const ext = path.extname(name).toLowerCase();
+  switch (ext) {
+    case '.ogg':
+    case '.oga':
+      return { ext: '.ogg', mimeType: 'audio/ogg' };
+    case '.opus':
+      return { ext: '.opus', mimeType: 'audio/opus' };
+    case '.m4a':
+    case '.mp4':
+      return { ext: '.m4a', mimeType: 'audio/mp4' };
+    case '.flac':
+      return { ext: '.flac', mimeType: 'audio/flac' };
+    case '.wav':
+      return { ext: '.wav', mimeType: 'audio/wav' };
+    case '.webm':
+      return { ext: '.webm', mimeType: 'audio/webm' };
+    default:
+      return { ext: '.mp3', mimeType: 'audio/mpeg' };
+  }
+}
+
+function parseClockLengthMs(value: string | number | undefined): number {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value > 0 ? Math.round(value * 1000) : 0;
+  }
+  const text = (value ?? '').trim();
+  if (!text) return 0;
+  if (/^\d+(?:\.\d+)?$/.test(text)) return Math.round(Number(text) * 1000);
+  const parts = text.split(':').map(Number);
+  if (parts.some((part) => !Number.isFinite(part))) return 0;
+  if (parts.length === 3) return Math.round((parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000);
+  if (parts.length === 2) return Math.round((parts[0] * 60 + parts[1]) * 1000);
+  return 0;
+}
 
 async function fetchToFile(
   url: string,
@@ -213,11 +260,36 @@ export class JamendoSource implements DownloadSourceImpl {
     if (!clientId) return null;
     try {
       const res = await fetch(
-        `https://api.jamendo.com/v3.0/tracks/?client_id=${clientId}&format=json&limit=5&namesearch=${encodeURIComponent(SEARCH_QUERY(track))}&audioformat=mp32`,
-        { headers: { 'user-agent': USER_AGENT } }
+        `https://api.jamendo.com/v3.0/tracks/?client_id=${encodeURIComponent(clientId)}&format=json&limit=5&namesearch=${encodeURIComponent(SEARCH_QUERY(track))}&audioformat=mp32`,
+        { headers: { 'user-agent': USER_AGENT }, signal: lookupSignal(signal) }
       );
-      const json = (await res.json()) as { results?: Array<{ audio?: string }> };
-      const audio = json.results?.[0]?.audio;
+      if (!res.ok) return null;
+      const json = (await res.json()) as {
+        results?: Array<{ audio?: string; name?: string; artist_name?: string; duration?: number }>;
+      };
+      const expectedMs = track.durationMs > 0 ? track.durationMs : null;
+      const candidates: MatchCandidate[] = (json.results ?? [])
+        .filter(
+          (r): r is { audio: string; name: string; artist_name?: string; duration?: number } =>
+            Boolean(r.audio && r.name)
+        )
+        .map((r) => ({
+          title: r.name,
+          artist: r.artist_name ?? null,
+          durationMs: r.duration && r.duration > 0 ? Math.round(r.duration * 1000) : null,
+          ref: r.audio,
+        }))
+        .filter((c) => durationWithinTolerance(c.durationMs ?? 0, expectedMs));
+
+      const best = pickBestMatch(
+        {
+          title: searchTitle(track.title),
+          artist: track.artists[0]?.name ?? null,
+          durationMs: expectedMs,
+        },
+        candidates
+      );
+      const audio = best?.candidate.ref as string | undefined;
       if (!audio) return null;
       const dest = path.join(dir, `${stem}.mp3`);
       await fetchToFile(audio, dest, onProgress, signal);
@@ -239,54 +311,117 @@ export class InternetArchiveSource implements DownloadSourceImpl {
     onProgress: DownloadProgressFn,
     signal?: AbortSignal
   ): Promise<DownloadResult | null> {
-    const q = encodeURIComponent(`"${track.title}" AND mediatype:audio`);
+    const safeTitle = searchTitle(track.title).replace(/["\\]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!safeTitle) return null;
+    const artist = track.artists[0]?.name ?? '';
+    const safeArtist = artist.replace(/["\\]/g, ' ').replace(/\s+/g, ' ').trim();
+    const expectedMs = track.durationMs > 0 ? track.durationMs : null;
+    const queries = safeArtist
+      ? [`title:"${safeTitle}" AND creator:"${safeArtist}"`, `title:"${safeTitle}"`]
+      : [`title:"${safeTitle}"`];
     try {
-      const res = await fetch(
-        `https://archive.org/advancedsearch.php?q=${q}&fl[]=identifier&rows=5&output=json`,
-        { headers: { 'user-agent': USER_AGENT } }
-      );
-      const json = (await res.json()) as { response?: { docs?: Array<{ identifier: string }> } };
-      const docs = json.response?.docs ?? [];
+      const docs: Array<{ identifier: string; title?: string; creator?: string | string[] }> = [];
+      const seen = new Set<string>();
+      for (const lucene of queries) {
+        const res = await fetch(
+          `https://archive.org/advancedsearch.php?q=${encodeURIComponent(`${lucene} AND mediatype:audio`)}&fl[]=identifier&fl[]=title&fl[]=creator&rows=5&output=json`,
+          { headers: { 'user-agent': USER_AGENT }, signal: lookupSignal(signal) }
+        );
+        if (!res.ok) continue;
+        const json = (await res.json()) as {
+          response?: {
+            docs?: Array<{ identifier: string; title?: string; creator?: string | string[] }>;
+          };
+        };
+        for (const doc of json.response?.docs ?? []) {
+          if (!doc.identifier || seen.has(doc.identifier)) continue;
+          seen.add(doc.identifier);
+          docs.push(doc);
+        }
+      }
       for (const doc of docs) {
         try {
-          const metaRes = await fetch(`https://archive.org/metadata/${doc.identifier}`, {
-            headers: { 'user-agent': USER_AGENT },
-          });
+          const metaRes = await fetch(
+            `https://archive.org/metadata/${encodeURIComponent(doc.identifier)}`,
+            {
+              headers: { 'user-agent': USER_AGENT },
+              signal: lookupSignal(signal),
+            }
+          );
+          if (!metaRes.ok) continue;
           const meta = (await metaRes.json()) as {
-            files?: Array<{ name: string; format?: string }>;
+            metadata?: { title?: string; creator?: string | string[]; artist?: string };
+            files?: Array<{
+              name: string;
+              format?: string;
+              title?: string;
+              artist?: string;
+              creator?: string | string[];
+              length?: string | number;
+            }>;
           };
+          const docArtist = Array.isArray(doc.creator)
+            ? doc.creator.join(', ')
+            : (doc.creator ?? '');
+          const metaCreator = Array.isArray(meta.metadata?.creator)
+            ? meta.metadata.creator.join(', ')
+            : (meta.metadata?.creator ?? '');
+          const itemArtist = (meta.metadata?.artist ?? metaCreator) || docArtist;
           // Archive `format` values are like "VBR MP3" / "Ogg Vorbis" and never
           // contain the word "audio" — matching on it rejected every real
           // file. Accept audio extensions and exclude known non-audio formats.
-          const candidates = (meta.files ?? []).filter(
+          const files = (meta.files ?? []).filter(
             (f) =>
               /\.(mp3|ogg|oga|m4a|flac|opus|webm|wav)$/i.test(f.name) &&
+              !/spectrogram|waveform|_meta|_files|_archive|_64kb|64kb|_samples|samples|preview/i.test(
+                f.name
+              ) &&
               !/torrent|metadata|jpeg|jpg|png|gif|text|xml|json|video|mpeg4|mp4|pdf|epub|mobi|subtitle|srt|vtt|collection|logo|sqlite/i.test(
                 f.format ?? ''
               )
           );
-          if (candidates.length === 0) continue;
-          const score = (name: string): number => {
-            const lower = name.toLowerCase();
-            let s = 0;
-            if (lower.endsWith('.mp3')) s += 10;
-            if (/_64kb|64kb|_samples|samples|preview/.test(lower)) s -= 20;
-            if (/spectrogram|waveform|_meta|_files|_archive|cue|log|\.m3u|\.pls/.test(lower))
-              s -= 50;
-            return s;
-          };
-          candidates.sort((a, b) => score(b.name) - score(a.name));
-          const file = candidates[0];
+          if (files.length === 0) continue;
+          const candidates: MatchCandidate[] = files
+            .map((f) => {
+              const title =
+                f.title?.trim() ||
+                f.name
+                  .replace(/\.[^.]+$/, '')
+                  .replace(/^\s*\d+\s*[-._]\s*/, '')
+                  .replace(/_+/g, ' ')
+                  .trim();
+              const fileCreator = Array.isArray(f.creator)
+                ? f.creator.join(', ')
+                : (f.creator ?? '');
+              const durationMs = parseClockLengthMs(f.length);
+              return {
+                title,
+                artist: f.artist || fileCreator || itemArtist || null,
+                durationMs: durationMs > 0 ? durationMs : null,
+                ref: f,
+              };
+            })
+            .filter((c) => durationWithinTolerance(c.durationMs ?? 0, expectedMs));
+
+          const best = pickBestMatch(
+            {
+              title: searchTitle(track.title),
+              artist: artist || null,
+              durationMs: expectedMs,
+            },
+            candidates
+          );
+          const file = best?.candidate.ref as { name: string } | undefined;
           if (!file) continue;
-          const url = `https://archive.org/download/${doc.identifier}/${encodeURIComponent(file.name)}`;
-          const ext = path.extname(file.name).toLowerCase() === '.ogg' ? '.ogg' : '.mp3';
+          const url = `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${encodeURIComponent(file.name)}`;
+          const { ext, mimeType } = extAndMimeForName(file.name);
           const dest = path.join(dir, `${stem}${ext}`);
           await fetchToFile(url, dest, onProgress, signal);
           return {
             provider: this.name,
             sourceUrl: url,
             filePath: dest,
-            mimeType: ext === '.ogg' ? 'audio/ogg' : 'audio/mpeg',
+            mimeType,
           };
         } catch {
           continue;
@@ -314,14 +449,42 @@ export class FmaSource implements DownloadSourceImpl {
     if (!apiKey) return null;
     try {
       const res = await fetch(
-        `https://freemusicarchive.org/api/v1/tracks.json?api_key=${apiKey}&search=${encodeURIComponent(SEARCH_QUERY(track))}&limit=5`,
-        { headers: { 'user-agent': USER_AGENT } }
+        `https://freemusicarchive.org/api/v1/tracks.json?api_key=${encodeURIComponent(apiKey)}&search=${encodeURIComponent(SEARCH_QUERY(track))}&limit=5`,
+        { headers: { 'user-agent': USER_AGENT }, signal: lookupSignal(signal) }
       );
+      if (!res.ok) return null;
       const json = (await res.json()) as {
-        dataset?: Array<{ track_title?: string; track_url?: string; track_file?: string }>;
+        dataset?: Array<{
+          title?: string;
+          track_title?: string;
+          artist_name?: string;
+          artist?: string;
+          duration?: number;
+          track_url?: string;
+          track_file?: string;
+        }>;
       };
-      const item = (json.dataset ?? []).find((t) => t.track_url || t.track_file);
-      const url = item?.track_url ?? item?.track_file;
+      const expectedMs = track.durationMs > 0 ? track.durationMs : null;
+      const candidates: MatchCandidate[] = (json.dataset ?? [])
+        .map((t) => ({
+          title: t.title ?? t.track_title ?? '',
+          artist: t.artist_name ?? t.artist ?? null,
+          durationMs: t.duration && t.duration > 0 ? Math.round(t.duration * 1000) : null,
+          ref: t.track_file ?? t.track_url,
+        }))
+        .filter(
+          (c) => Boolean(c.title && c.ref) && durationWithinTolerance(c.durationMs ?? 0, expectedMs)
+        );
+
+      const best = pickBestMatch(
+        {
+          title: searchTitle(track.title),
+          artist: track.artists[0]?.name ?? null,
+          durationMs: expectedMs,
+        },
+        candidates
+      );
+      const url = best?.candidate.ref as string | undefined;
       if (!url) return null;
       const dest = path.join(dir, `${stem}.mp3`);
       await fetchToFile(url, dest, onProgress, signal);
