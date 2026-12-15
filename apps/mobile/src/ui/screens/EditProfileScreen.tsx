@@ -299,7 +299,7 @@ export function EditProfileScreen() {
                 backgroundColor: colors.card,
                 borderRadius: radii.md,
                 borderWidth: 1,
-                borderColor: customUrlInvalid ? colors.danger : colors.borderSoft,
+                borderColor: customUrlInvalid ? colors.error : colors.borderSoft,
                 paddingHorizontal: spacing.md,
                 paddingVertical: spacing.sm,
                 flexDirection: 'row',
@@ -325,7 +325,7 @@ export function EditProfileScreen() {
             </View>
           ) : null}
           {customUrlInvalid ? (
-            <Text variant="caption" style={{ color: colors.danger, marginTop: 4 }}>
+            <Text variant="caption" style={{ color: colors.error, marginTop: 4 }}>
               Must start with http:// or https://
             </Text>
           ) : null}
