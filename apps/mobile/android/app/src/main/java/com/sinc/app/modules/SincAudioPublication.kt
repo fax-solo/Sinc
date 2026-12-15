@@ -274,22 +274,23 @@ object SincAudioPublication {
       val temp = File(dir, "$base.tmp-$suffix.$extension")
       temp.delete()
 
-      val args = mutableListOf("-nostdin", "-y", "-i", source.absolutePath, "-map", "0:a:0")
+      val baseArgs = mutableListOf("-nostdin", "-y", "-i", source.absolutePath, "-map", "0:a:0", "-vn")
       when (target) {
-        AudioContainer.OGG -> args += listOf("-c:a", "copy")
-        AudioContainer.M4A -> args += listOf("-c:a", "aac", "-b:a", TRANSCODE_BITRATE)
-        AudioContainer.MP3 -> args += listOf("-c:a", "libmp3lame", "-b:a", TRANSCODE_BITRATE)
+        AudioContainer.OGG -> baseArgs += listOf("-c:a", "copy")
+        AudioContainer.M4A -> baseArgs += listOf("-c:a", "aac", "-b:a", TRANSCODE_BITRATE)
+        AudioContainer.MP3 -> baseArgs += listOf("-c:a", "libmp3lame", "-b:a", TRANSCODE_BITRATE)
         else -> return null
       }
-      args += listOf("-map_metadata", "0", temp.absolutePath)
-
-      val result = runFfmpeg(
-        args,
-        if (target == AudioContainer.OGG) REMUX_TIMEOUT_MS else TRANSCODE_TIMEOUT_MS,
-      )
+      val timeout = if (target == AudioContainer.OGG) REMUX_TIMEOUT_MS else TRANSCODE_TIMEOUT_MS
+      var result = runFfmpeg(baseArgs + listOf("-map_metadata", "0", temp.absolutePath), timeout)
       if (result.code != 0 || !isValidConversion(temp, sourceDuration)) {
         temp.delete()
-        return null
+        // Exotic Matroska/WebM metadata tags can make MP4/M4A muxers fail; retry without -map_metadata.
+        result = runFfmpeg(baseArgs + listOf(temp.absolutePath), timeout)
+        if (result.code != 0 || !isValidConversion(temp, sourceDuration)) {
+          temp.delete()
+          return null
+        }
       }
 
       val final = reserveTarget(dir, base, extension)

@@ -195,7 +195,9 @@ enum class AudioCollection {
 
   fun accepts(mime: String?): Boolean =
     when (this) {
-      AUDIO -> mime?.startsWith("audio/") == true
+      // Android's MimeTypeMap maps `.ogg` to `application/ogg` on many API levels,
+      // even though MediaStore.Audio.Media indexes Ogg audio natively.
+      AUDIO -> mime?.startsWith("audio/") == true || mime == "application/ogg"
       FILES -> mime != null
     }
 }

@@ -287,8 +287,16 @@ object SincTrackMatch {
     durationMs: Long?,
     candidates: List<Candidate>,
     strict: Boolean = false,
-  ): Candidate? {
-    if (candidates.isEmpty()) return null
+  ): Candidate? = rankedMatches(title, artist, durationMs, candidates, strict).firstOrNull()
+
+  fun rankedMatches(
+    title: String,
+    artist: String,
+    durationMs: Long?,
+    candidates: List<Candidate>,
+    strict: Boolean = false,
+  ): List<Candidate> {
+    if (candidates.isEmpty()) return emptyList()
     // Hard duration gate first: scoring alone would still accept an hour-long
     // compilation whose title matches (title 100 + artist 25 clears the bar).
     val eligible = if (durationMs != null && durationMs > 0) {
@@ -298,7 +306,7 @@ object SincTrackMatch {
     } else {
       candidates
     }
-    if (eligible.isEmpty()) return null
+    if (eligible.isEmpty()) return emptyList()
     // Same title-variant rule as the fast path: altered uploads can only win
     // when the user explicitly asked for that alteration.
     val queryText = "$artist $title"
@@ -334,7 +342,7 @@ object SincTrackMatch {
     val pool = when {
       noUnrequestedAlternate.isNotEmpty() -> noUnrequestedAlternate
       // Strict (downloads): refuse instead of saving an alteration.
-      strict -> return null
+      strict -> return emptyList()
       noLive.isNotEmpty() -> noLive
       noVariants.isNotEmpty() -> noVariants
       else -> eligible
@@ -423,9 +431,10 @@ object SincTrackMatch {
       Scored(c, titleScore + artistScore + durationScore + penalty)
     }
 
-    val best = scored.maxByOrNull { it.score } ?: return null
-    if (best.score < MIN_ACCEPT_SCORE) return null
-    return best.candidate
+    return scored
+      .filter { it.score >= MIN_ACCEPT_SCORE }
+      .sortedByDescending { it.score }
+      .map { it.candidate }
   }
 
   private data class Scored(val candidate: Candidate, val score: Int)

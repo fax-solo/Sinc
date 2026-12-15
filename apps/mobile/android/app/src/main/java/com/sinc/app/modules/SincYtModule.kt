@@ -2291,20 +2291,27 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     }
     for ((site, candidates) in siteLists) {
       if (candidates.isEmpty()) continue
-      val best = SincTrackMatch.bestMatch(title, artist, durationMs, candidates, strict) ?: continue
-      // Downloads want audio-only: the audio-aware resolve rejects the muxed
-      // itag 18/22 picks (they still land as a fallback when nothing else).
-      val stream = resolve(best.url, audioOnly = strict)
-      if (stream == null) {
-        // First failed lookup of the session gets a verbose diagnostic so the
-        // next logcat read shows WHY the phone's formats came back empty.
-        runLookupDiagnosticOnce(best.url)
-        continue
+      val ranked = SincTrackMatch.rankedMatches(title, artist, durationMs, candidates, strict)
+      if (ranked.isEmpty()) continue
+      for (candidate in ranked.take(3)) {
+        // Downloads want audio-only: the audio-aware resolve rejects the muxed
+        // itag 18/22 picks (they still land as a fallback when nothing else).
+        val stream = resolve(candidate.url, audioOnly = strict)
+        if (stream == null) {
+          runLookupDiagnosticOnce(candidate.url)
+          continue
+        }
+        if (site == "soundcloud" && stream.durationMs in 1 until minFullLengthMs) continue
+        putCache(queryCache, cacheKey, queryCacheTtlMs, stream)
+        putCache(streamCache, candidate.url, streamCacheTtlMs, stream)
+        return candidate.url
       }
-      if (site == "soundcloud" && stream.durationMs in 1 until minFullLengthMs) continue
-      putCache(queryCache, cacheKey, queryCacheTtlMs, stream)
-      putCache(streamCache, best.url, streamCacheTtlMs, stream)
-      return best.url
+      if (strict && muxedFallback == null) {
+        val muxed = resolve(ranked.first().url, audioOnly = false)
+        if (muxed != null && !(site == "soundcloud" && muxed.durationMs in 1 until minFullLengthMs)) {
+          muxedFallback = muxed
+        }
+      }
     }
 
     // No blind last resort: returning an unchecked "ytsearch1:" string is how
