@@ -122,7 +122,7 @@ export function ProfileScreen() {
 
         {/* Profile Hero Avatar & Name */}
         <View style={{ alignItems: 'center', marginBottom: spacing.lg }}>
-          <View style={{ position: 'relative', marginBottom: spacing.sm }}>
+          <View style={{ position: 'relative', marginBottom: spacing.md }}>
             <Pressable
               onPress={() => navigation.navigate('EditProfile')}
               accessibilityRole="button"
@@ -165,7 +165,15 @@ export function ProfileScreen() {
             </Pressable>
           </View>
 
-          <Text style={{ fontSize: 24, fontWeight: '800', color: colors.text, marginBottom: 2 }}>
+          <Text
+            style={{
+              fontSize: 24,
+              fontWeight: '800',
+              color: colors.text,
+              marginTop: spacing.xs,
+              marginBottom: 4,
+            }}
+          >
             {profile.username}
           </Text>
           <Text

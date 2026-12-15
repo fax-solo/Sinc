@@ -278,6 +278,7 @@ function createBackup(): NativeBackupModule {
       scanDownloadedFiles: unavailable('backup.scanDownloadedFiles'),
       getStorageStats: unavailable('backup.getStorageStats'),
       clearDownloadCache: unavailable('backup.clearDownloadCache'),
+      pickImage: () => Promise.resolve(null),
     };
   }
   return {
@@ -290,6 +291,7 @@ function createBackup(): NativeBackupModule {
     },
     getStorageStats: () => module.getStorageStats(),
     clearDownloadCache: () => module.clearDownloadCache(),
+    pickImage: () => (module.pickImage ? module.pickImage() : Promise.resolve(null)),
   };
 }
 

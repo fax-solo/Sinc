@@ -2304,7 +2304,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         if (site == "soundcloud" && stream.durationMs in 1 until minFullLengthMs) continue
         putCache(queryCache, cacheKey, queryCacheTtlMs, stream)
         putCache(streamCache, candidate.url, streamCacheTtlMs, stream)
-        return candidate.url
+        return stream.uri
       }
       if (strict && muxedFallback == null) {
         val muxed = resolve(ranked.first().url, audioOnly = false)
@@ -2611,6 +2611,10 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       // reads mp4 metadata. Falls back to whatever is available.
       "-f",
       "bestaudio[ext=m4a]/bestaudio/best",
+      "--concurrent-fragments",
+      "4",
+      "--http-chunk-size",
+      "2M",
       "--retries",
       "5",
       "--fragment-retries",

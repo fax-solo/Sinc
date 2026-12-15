@@ -60,7 +60,7 @@ export const MAX_BADGE_LENGTH = 24;
 
 export function isValidAvatarUrl(uri: string | undefined): boolean {
   if (!uri) return false;
-  return /^https?:\/\/.+/i.test(uri.trim());
+  return /^(?:https?|file):\/\/.+/i.test(uri.trim());
 }
 
 export function resolveProfileAvatarUri(

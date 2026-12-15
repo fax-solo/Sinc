@@ -312,6 +312,7 @@ export interface NativeBackupModule {
   scanDownloadedFiles(): Promise<ScannedAudioFile[]>;
   getStorageStats(): Promise<StorageStatsResult>;
   clearDownloadCache(): Promise<CacheClearResult>;
+  pickImage?(): Promise<string | null>;
 }
 
 export interface NativeBridge {

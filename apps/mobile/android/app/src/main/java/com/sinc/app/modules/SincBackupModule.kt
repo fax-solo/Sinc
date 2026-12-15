@@ -1,12 +1,15 @@
 package com.sinc.app.modules
 
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.util.Log
 import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.BaseActivityEventListener
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -29,7 +32,71 @@ class SincBackupModule(reactContext: ReactApplicationContext) :
     private const val LOG_TAG = "SincBackup"
     private const val BACKUP_FILE_NAME = ".sinc_backup.json"
     private const val PUBLIC_BACKUP_NAME = "sinc_backup.json"
+    private const val PICK_IMAGE_REQUEST = 42091
     private val AUDIO_EXTENSIONS = setOf("mp3", "m4a", "webm", "opus", "flac", "aac", "wav", "ogg")
+  }
+
+  private var pendingImagePromise: Promise? = null
+
+  init {
+    reactContext.addActivityEventListener(object : BaseActivityEventListener() {
+      override fun onActivityResult(
+        activity: Activity,
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?,
+      ) {
+        if (requestCode != PICK_IMAGE_REQUEST) return
+        val promise = pendingImagePromise ?: return
+        pendingImagePromise = null
+        if (resultCode != Activity.RESULT_OK || data?.data == null) {
+          promise.resolve(null)
+          return
+        }
+        val uri = data.data!!
+        Thread {
+          try {
+            val dir = File(reactApplicationContext.filesDir, "sinc_profile").apply { mkdirs() }
+            dir.listFiles()?.filter { it.name.startsWith("avatar-") }?.forEach { it.delete() }
+            val dest = File(dir, "avatar-${System.currentTimeMillis()}.jpg")
+            reactApplicationContext.contentResolver.openInputStream(uri)?.use { input ->
+              FileOutputStream(dest).use { output -> input.copyTo(output) }
+            } ?: throw IOException("Could not open selected image")
+            if (dest.length() == 0L) {
+              dest.delete()
+              throw IOException("Selected image is empty")
+            }
+            promise.resolve("file://${dest.absolutePath}")
+          } catch (e: Exception) {
+            promise.reject("PICK_IMAGE_ERROR", e.message ?: "Failed to load image", e)
+          }
+        }.start()
+      }
+    })
+  }
+
+  @ReactMethod
+  fun pickImage(promise: Promise) {
+    val activity = currentActivity
+    if (activity == null) {
+      promise.reject("NO_ACTIVITY", "No active screen to open the image picker")
+      return
+    }
+    pendingImagePromise?.resolve(null)
+    pendingImagePromise = promise
+    try {
+      val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+        type = "image/*"
+        addCategory(Intent.CATEGORY_OPENABLE)
+      }
+      activity.startActivityForResult(
+        Intent.createChooser(intent, "Select profile photo"),
+        PICK_IMAGE_REQUEST,
+      )
+    } catch (e: Exception) {
+      pendingImagePromise = null
+      promise.reject("PICK_IMAGE_ERROR", e.message ?: "Could not open image picker", e)
+    }
   }
 
   private fun getMusicSincDir(): File {

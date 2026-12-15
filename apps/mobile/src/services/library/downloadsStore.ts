@@ -1521,16 +1521,16 @@ export const useDownloadsStore = create<DownloadsState>()(
             // A pause/cancel during a slow provider search must not start a
             // fresh native transfer afterwards.
             if (stopped()) throw new Error('Download stopped');
-            await ensurePreview();
-            if (stopped()) throw new Error('Download stopped');
-            // Fast path: a direct, downloadable file URL. On a resume/retry,
-            // reuse the exact URL that produced the surviving `.part`; only a
-            // fresh attempt may run the provider search again.
+            // Fast path: resolve the preview URL and direct licensed source in
+            // parallel instead of blocking direct/yt-dlp resolution on a serial
+            // preview lookup RTT.
             const cachedDirect = resumeNext ? directJobSources.get(jobId) : undefined;
-            const direct =
+            const [, direct] = await Promise.all([
+              ensurePreview(),
               skipDirectAfterFingerprint || directSourceRejected
-                ? null
-                : (cachedDirect ?? (await findDirectSource(track)));
+                ? Promise.resolve(null)
+                : (cachedDirect ?? findDirectSource(track)),
+            ]);
             if (stopped()) throw new Error('Download stopped');
             if (direct && !cachedDirect) directJobSources.set(jobId, direct);
             if (direct) {

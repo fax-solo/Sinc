@@ -16,6 +16,7 @@ import {
   resolveProfileAvatarUri,
   useProfileStore,
 } from '../../features/profile/profileStore';
+import { nativeBridge } from '../../services/native';
 import { saveBackupToDevice } from '../../services/backup/backupService';
 import { toast } from '../components/Overlays';
 
@@ -40,9 +41,23 @@ export function EditProfileScreen() {
   const trimmedCustomUrl = customAvatarUrl.trim();
   const customUrlInvalid = trimmedCustomUrl.length > 0 && !isValidAvatarUrl(trimmedCustomUrl);
 
+  const handlePickPhoto = async () => {
+    try {
+      const picked = await nativeBridge.backup.pickImage?.();
+      if (picked) {
+        setCustomAvatarUrl(picked);
+        setShowCustomAvatar(true);
+      } else if (!nativeBridge.backup.available()) {
+        setShowCustomAvatar((prev) => !prev);
+      }
+    } catch {
+      toast('Could not open photo picker', 'error');
+    }
+  };
+
   const handleSave = async () => {
     if (customUrlInvalid) {
-      toast('Enter a valid http:// or https:// image URL', 'error');
+      toast('Enter a valid http://, https://, or file:// image URI', 'error');
       return;
     }
     profile.updateProfile({
@@ -126,10 +141,10 @@ export function EditProfileScreen() {
               }}
             />
             <Pressable
-              onPress={() => setShowCustomAvatar((prev) => !prev)}
+              onPress={() => void handlePickPhoto()}
               hitSlop={8}
               accessibilityRole="button"
-              accessibilityLabel="Toggle custom avatar URL"
+              accessibilityLabel="Choose profile photo"
               style={({ pressed }) => ({
                 position: 'absolute',
                 bottom: 2,
@@ -293,40 +308,62 @@ export function EditProfileScreen() {
             </Pressable>
           </ScrollView>
           {showCustomAvatar ? (
-            <View
-              style={{
-                marginTop: spacing.sm,
-                backgroundColor: colors.card,
-                borderRadius: radii.md,
-                borderWidth: 1,
-                borderColor: customUrlInvalid ? colors.error : colors.borderSoft,
-                paddingHorizontal: spacing.md,
-                paddingVertical: spacing.sm,
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: spacing.xs,
-              }}
-            >
-              <TextInput
-                value={customAvatarUrl}
-                onChangeText={setCustomAvatarUrl}
-                placeholder="https://example.com/avatar.jpg"
-                placeholderTextColor={colors.textMuted}
-                autoCapitalize="none"
-                autoCorrect={false}
-                keyboardType="url"
-                style={{ flex: 1, color: colors.text, fontSize: 14, padding: 0 }}
-              />
-              {customAvatarUrl ? (
-                <Pressable onPress={() => setCustomAvatarUrl('')} hitSlop={8}>
-                  <Ionicons name="close-circle" size={18} color={colors.textMuted} />
-                </Pressable>
-              ) : null}
+            <View style={{ marginTop: spacing.sm, gap: spacing.xs }}>
+              <View
+                style={{
+                  backgroundColor: colors.card,
+                  borderRadius: radii.md,
+                  borderWidth: 1,
+                  borderColor: customUrlInvalid ? colors.error : colors.borderSoft,
+                  paddingHorizontal: spacing.md,
+                  paddingVertical: spacing.sm,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: spacing.xs,
+                }}
+              >
+                <TextInput
+                  value={customAvatarUrl}
+                  onChangeText={setCustomAvatarUrl}
+                  placeholder="https://example.com/avatar.jpg"
+                  placeholderTextColor={colors.textMuted}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  keyboardType="url"
+                  style={{ flex: 1, color: colors.text, fontSize: 14, padding: 0 }}
+                />
+                {customAvatarUrl ? (
+                  <Pressable onPress={() => setCustomAvatarUrl('')} hitSlop={8}>
+                    <Ionicons name="close-circle" size={18} color={colors.textMuted} />
+                  </Pressable>
+                ) : null}
+              </View>
+              <Pressable
+                onPress={() => void handlePickPhoto()}
+                accessibilityRole="button"
+                style={({ pressed }) => ({
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: spacing.xs,
+                  backgroundColor: colors.card,
+                  borderRadius: radii.md,
+                  borderWidth: 1,
+                  borderColor: colors.borderSoft,
+                  paddingVertical: 10,
+                  opacity: pressed ? 0.75 : 1,
+                })}
+              >
+                <Ionicons name="image-outline" size={16} color={accentColor} />
+                <Text variant="small" style={{ color: colors.text, fontWeight: '600' }}>
+                  Choose photo from device
+                </Text>
+              </Pressable>
             </View>
           ) : null}
           {customUrlInvalid ? (
             <Text variant="caption" style={{ color: colors.error, marginTop: 4 }}>
-              Must start with http:// or https://
+              Must start with http://, https://, or file://
             </Text>
           ) : null}
         </View>
