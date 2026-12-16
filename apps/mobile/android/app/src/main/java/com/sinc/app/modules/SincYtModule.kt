@@ -1548,7 +1548,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           "--no-playlist",
         ) + resolveRetryArgs + lookupNetArgs + youtubeClientArgs(urlOrQuery, client) + listOf(
           "-f",
-          "bestaudio/best",
+          "bestaudio[ext=m4a]/bestaudio/best",
           "--print",
           // ⚠ Separators MUST be raw ASCII Unit Separators (\u001f), NOT "\t":
           // yt-dlp 2026.08.x stopped escaping output templates, so "\t" is
@@ -1781,7 +1781,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       val completed = run(
         listOf("--no-playlist") + searchRetryArgs + lookupNetArgs + youtubeClientArgs("ytsearch", client) + listOf(
           "-f",
-          "bestaudio/best",
+          "bestaudio[ext=m4a]/bestaudio/best",
           "--print",
           // Same separator rule as resolveWithClient: \u001f survives yt-dlp's
           // un-escaped output templates; "\t" would print literally.

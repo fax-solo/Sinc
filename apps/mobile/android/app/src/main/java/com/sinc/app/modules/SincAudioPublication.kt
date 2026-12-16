@@ -277,7 +277,7 @@ object SincAudioPublication {
       val baseArgs = mutableListOf("-nostdin", "-y", "-i", source.absolutePath, "-map", "0:a:0", "-vn")
       when (target) {
         AudioContainer.OGG -> baseArgs += listOf("-c:a", "copy")
-        AudioContainer.M4A -> baseArgs += listOf("-c:a", "aac", "-b:a", TRANSCODE_BITRATE)
+        AudioContainer.M4A -> baseArgs += listOf("-c:a", "aac", "-b:a", TRANSCODE_BITRATE, "-movflags", "+faststart")
         AudioContainer.MP3 -> baseArgs += listOf("-c:a", "libmp3lame", "-b:a", TRANSCODE_BITRATE)
         else -> return null
       }
@@ -377,6 +377,12 @@ object SincAudioPublication {
     Processor(
       runFfmpeg = { args, timeoutMs ->
         val result = SincFfmpeg.run(args, timeoutMs, gate)
+        if (result.code != 0) {
+          android.util.Log.w(
+            "SincAudioPublication",
+            "ffmpeg failed code=${result.code}: ${result.stderr.trim().take(400)}",
+          )
+        }
         FfmpegOutcome(result.code, result.stderr)
       },
       probe = { candidate ->
