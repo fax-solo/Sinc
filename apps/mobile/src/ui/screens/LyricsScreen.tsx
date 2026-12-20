@@ -82,7 +82,18 @@ function KaraokeLine({
   offset: number;
 }) {
   const positionMs = usePlayerProgressStore((state) => state.positionMs);
-  const characters = useMemo(() => Array.from(text), [text]);
+
+  const words = useMemo(() => {
+    const tokens = text.split(/(\s+)/);
+    const lettersOf = (token: string) => token.replace(/\s+/g, '').length;
+    const total = tokens.reduce((sum, token) => sum + lettersOf(token), 0);
+    return tokens.map((token, index) => {
+      const before = tokens.slice(0, index).reduce((sum, previous) => sum + lettersOf(previous), 0);
+      const start = total > 0 ? before / total : 1;
+      const end = total > 0 ? (before + lettersOf(token)) / total : 1;
+      return { token, start, end };
+    });
+  }, [text]);
 
   const progress = useMemo(() => {
     const nextStart = nextMs ?? startMs + 4000;
@@ -90,11 +101,6 @@ function KaraokeLine({
     const span = Math.min(Math.max(400, nextStart - startMs), estimated);
     return Math.min(1, Math.max(0, (positionMs + offset - startMs) / span));
   }, [positionMs, offset, startMs, nextMs, text]);
-
-  // Split at a code-point boundary so emoji/combining marks never break.
-  const cut = Math.min(characters.length, Math.max(0, Math.round(progress * characters.length)));
-  const sung = characters.slice(0, cut).join('');
-  const pending = characters.slice(cut).join('');
 
   return (
     <Text
@@ -107,8 +113,20 @@ function KaraokeLine({
         textShadowRadius: 16,
       }}
     >
-      <Text style={{ color: '#FFFFFF' }}>{sung}</Text>
-      <Text style={{ color: 'rgba(255,255,255,0.28)' }}>{pending}</Text>
+      {words.map(({ token, start, end }, index) => {
+        // The word being sung lights up; the rest of the line stays dim.
+        const wordProgress =
+          end > start ? Math.min(1, Math.max(0, (progress - start) / (end - start))) : 1;
+        const alpha = 0.28 + 0.72 * wordProgress;
+        return (
+          <Text
+            key={`${index}-${token}`}
+            style={{ color: `rgba(255,255,255,${alpha.toFixed(3)})` }}
+          >
+            {token}
+          </Text>
+        );
+      })}
     </Text>
   );
 }
@@ -142,7 +160,7 @@ const LyricRow = memo(function LyricRow({
       onLayout={(event) => onLayout(index, event.nativeEvent.layout.y)}
       accessibilityRole="button"
       accessibilityLabel={`Seek to ${text}`}
-      style={({ pressed }) => ({ paddingVertical: 6, opacity: pressed ? 0.55 : 1 })}
+      style={({ pressed }) => ({ paddingVertical: 7, opacity: pressed ? 0.55 : 1 })}
     >
       <Text
         style={{
@@ -274,7 +292,9 @@ export function LyricsScreen() {
     const y = linePositions.current[index];
     if (y == null) return;
     scrollRef.current?.scrollTo({
-      y: Math.max(0, y - height * (isLandscape ? 0.38 : 0.32)),
+      // Keep the active line anchored around the middle of the viewport so the
+      // list reads as a stack: sung lines stay above, upcoming lines below.
+      y: Math.max(0, y - height * (isLandscape ? 0.45 : 0.42)),
       animated: !reduceMotion,
     });
   };
@@ -603,11 +623,11 @@ export function LyricsScreen() {
                         onLayout={(event) => handleLineLayout(index, event.nativeEvent.layout.y)}
                         accessibilityRole="button"
                         accessibilityLabel={`Seek to ${line.text}`}
-                        style={{ paddingVertical: 9 }}
+                        style={{ paddingVertical: 7 }}
                       >
                         <KaraokeLine
                           text={line.text || '♪'}
-                          fontSize={backing ? 19 : 26}
+                          fontSize={backing ? 17 : 23}
                           startMs={line.timeMs}
                           nextMs={lyrics.lines[index + 1]?.timeMs}
                           offset={offset}
