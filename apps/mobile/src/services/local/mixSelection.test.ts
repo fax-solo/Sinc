@@ -7,6 +7,7 @@ import {
   pickMoodsForDay,
   selectFreshAwareMixTracks,
   selectMixTracks,
+  trackQualityScore,
 } from './mixSelection';
 
 function track(id: string, artist: string, title: string): CanonicalTrack {
@@ -146,6 +147,34 @@ describe('selectFreshAwareMixTracks', () => {
     // Filling from the fresh side is allowed, but the familiar artist cannot
     // exceed the cap just because both selection passes are short.
     expect(result).toHaveLength(5);
+  });
+});
+
+describe('trackQualityScore', () => {
+  const NOW = 1_800_000_000_000;
+  const signals = (starts: number, completions: number, skips: number, lastPlayedAt: number) => ({
+    playCounts: new Map([['t', starts]]),
+    completedCounts: new Map([['t', completions]]),
+    skipCounts: new Map([['t', skips]]),
+    lastPlayedAt: new Map([['t', lastPlayedAt]]),
+    nowMs: NOW,
+  });
+
+  it('rewards finished, recent songs and penalizes repeated skips', () => {
+    const loved = trackQualityScore('t', signals(2, 2, 0, NOW));
+    const skipped = trackQualityScore('t', signals(2, 0, 3, NOW));
+    expect(loved).toBeGreaterThan(skipped);
+    expect(skipped).toBeLessThan(0);
+  });
+
+  it('decays stale listening evidence', () => {
+    const fresh = trackQualityScore('t', signals(2, 1, 0, NOW));
+    const stale = trackQualityScore('t', signals(2, 1, 0, NOW - 90 * 24 * 60 * 60 * 1000));
+    expect(fresh).toBeGreaterThan(stale);
+  });
+
+  it('is neutral for tracks with no history', () => {
+    expect(trackQualityScore('unknown', { nowMs: NOW })).toBe(0);
   });
 });
 

@@ -430,4 +430,16 @@ describe('personalization safety', () => {
     );
     expect(ranked[0]?.track.id).toBe('1');
   });
+
+  it('downranks disliked and skipped tracks but keeps them findable', () => {
+    const neutral = track('1', 'After Dark', 'Mr.Kitty');
+    const disliked = track('2', 'After Dark', 'Mr.Kitty');
+    const ranked = rankPersonalizedTracks('After Dark', [disliked, neutral], {
+      thumbsDownTrackIds: new Set(['2']),
+      skippedTrackIds: new Set(['2']),
+      enabled: true,
+    });
+    expect(ranked[0]?.track.id).toBe('1');
+    expect(ranked.map((row) => row.track.id)).toContain('2');
+  });
 });

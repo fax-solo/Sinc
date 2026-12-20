@@ -297,6 +297,12 @@ class SincYtModule(reactContext: ReactApplicationContext) :
    */
   private val executor: ExecutorService = Executors.newFixedThreadPool(4)
   /**
+   * Prefetches run on their own single thread: warming a cache must never
+   * occupy a resolve slot that a play tap is waiting for. One thread also
+   * keeps a burst of skips from spawning a pile of parallel yt-dlp searches.
+   */
+  private val prefetchExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+  /**
    * Dedicated pool for download jobs. Previously downloads ran on the shared
    * lookup executor: two long transfers (resolve + extract on a weak link can
    * take tens of minutes) occupied both threads and starved every playback
@@ -493,7 +499,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
    */
   @ReactMethod
   fun prefetch(artist: String, title: String, durationMs: Double, promise: Promise) {
-    executor.execute {
+    prefetchExecutor.execute {
       try {
         if (!ensureReady()) {
           promise.resolve(false)
@@ -538,6 +544,8 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     artworkUrl: String?,
     publicFileName: String?,
     previewUrl: String?,
+    quality: String?,
+    downloadFolder: String?,
     promise: Promise,
   ) {
     val outDir = File(reactApplicationContext.filesDir, "sinc_yt")
@@ -598,6 +606,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
             album,
             artworkUrl,
             resumePart,
+            quality,
           )
         } catch (first: Exception) {
           // A resolved-stream URL (googlevideo) lives only a few hours; a
@@ -635,6 +644,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
             album,
             artworkUrl,
             resumePart,
+            quality,
           )
         }
         // downloadInternal has finished tagging by the time it returns. The
@@ -775,6 +785,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
               candidate,
               candidateName,
               format.mimeType ?: result.mimeType ?: "audio/mpeg",
+              downloadFolder,
             )
             val attempt = SincDownloads.publishIfCurrent(jobId, generation) {
               SincDownloads.publishAudioFile(
@@ -788,6 +799,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
                 artist,
                 album,
                 format.mimeType ?: result.mimeType,
+                downloadFolder,
               )
             }
             when {
@@ -820,7 +832,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         }
         if (outcome.cancelled) throw DownloadCancelledException("Download cancelled")
         if (!outcome.published) {
-          throw PublicationFailedException(outcome.error ?: "Could not publish to Music/Sinc")
+          throw PublicationFailedException(outcome.error ?: "Could not publish the download")
         }
         if (!SincDownloads.end(jobId, SincDownloads.OUTCOME_COMPLETED, generation = generation)) {
           SincDownloads.removePublished(outcome.displayName, outcome.publishedUri)
@@ -2571,6 +2583,13 @@ class SincYtModule(reactContext: ReactApplicationContext) :
    * download notification and becomes pause/cancellable; `resumePart` skips the
    * stale-partial cleanup so a paused yt-dlp run continues from the same offset.
    */
+  /** yt-dlp format preference for the user's download-quality setting. */
+  private fun audioFormatFor(quality: String?): String = when (quality?.lowercase()) {
+    "lossless" -> "bestaudio[ext=flac]/bestaudio[ext=wav]/bestaudio[ext=opus]/bestaudio/best"
+    "standard" -> "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best"
+    else -> "bestaudio[ext=m4a]/bestaudio[ext=opus]/bestaudio/best"
+  }
+
   private fun downloadInternal(
     urlOrQuery: String,
     template: File,
@@ -2580,6 +2599,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     album: String?,
     artworkUrl: String?,
     resumePart: Boolean,
+    quality: String?,
   ): DownloadResult {
     // The caller registers the job before resolving the query. If the user
     // paused/cancelled while that was happening, do not start a transfer.
@@ -2608,9 +2628,10 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     ) + youtubeClientArgs(urlOrQuery, "") + listOf(
       // Prefer the m4a/aac stream: it retags losslessly (no transcode → the
       // download finishes right after the transfer) and every music player
-      // reads mp4 metadata. Falls back to whatever is available.
+      // reads mp4 metadata. The quality preference narrows that choice when
+      // the user asked for compatibility or the best available master.
       "-f",
-      "bestaudio[ext=m4a]/bestaudio/best",
+      audioFormatFor(quality),
       "--concurrent-fragments",
       "4",
       "--http-chunk-size",

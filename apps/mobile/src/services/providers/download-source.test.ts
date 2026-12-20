@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { CanonicalTrack } from '@sinc/shared';
 import {
   extensionForDownloadSource,
+  findAudiusSource,
   hasForbiddenVariant,
   parseArchiveLength,
   pickArchiveFile,
@@ -131,6 +132,17 @@ describe('pickArchiveFile', () => {
       { name: 'track.mp3', format: 'VBR MP3' },
     ]);
     expect(picked).toEqual({ name: 'track.mp3' });
+  });
+
+  it('orders containers by the requested quality tier', () => {
+    const files = [
+      { name: 'track.mp3', format: 'VBR MP3' },
+      { name: 'track.flac', format: 'Flac' },
+    ];
+    expect(pickArchiveFile(files, 'lossless')?.name).toBe('track.flac');
+    expect(pickArchiveFile(files, 'standard')?.name).toBe('track.mp3');
+    // No preference keeps the legacy scoring (clean mp3 wins).
+    expect(pickArchiveFile(files)?.name).toBe('track.mp3');
   });
 
   it('returns null when nothing playable exists', () => {
@@ -466,5 +478,31 @@ describe('hasForbiddenVariant', () => {
         request.durationMs
       )
     ).toBe(false);
+  });
+});
+
+describe('findAudiusSource', () => {
+  const audiusTrack = (overrides: Partial<CanonicalTrack> = {}): CanonicalTrack => ({
+    id: 'audius:123',
+    title: 'Track',
+    artists: [{ id: 'a', name: 'Artist', providerIds: {}, genres: [] }],
+    durationMs: 200_000,
+    providerIds: { audius: '123', audiusPublicId: 'internal-abc' },
+    explicit: false,
+    ...overrides,
+  });
+
+  it('builds the stream URL for a known Audius track', async () => {
+    const source = await findAudiusSource(audiusTrack());
+    expect(source?.provider).toBe('audius');
+    expect(source?.url).toContain('/tracks/internal-abc/stream');
+    expect(source?.expectedDurationMs).toBe(200_000);
+  });
+
+  it('returns null without an Audius id or when the track is not streamable', async () => {
+    expect(await findAudiusSource(audiusTrack({ providerIds: {} }))).toBeNull();
+    expect(
+      await findAudiusSource(audiusTrack({ providerMetadata: { audiusStreamable: false } }))
+    ).toBeNull();
   });
 });

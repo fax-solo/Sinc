@@ -21,6 +21,7 @@ import { nativeBridge } from '../native';
 import { useLibraryStore } from '../library/libraryStore';
 import { recordPlay } from '../library/sync';
 import { useDownloadsStore, mimeForLocalUri } from '../library/downloadsStore';
+import { useProfileStore } from '../../features/profile/profileStore';
 import { useLyricsStore } from '../lyrics/lyricsStore';
 import { track } from '../analytics/analytics';
 import type { NativePlaybackState, NativeProgressEvent } from '../native/types';
@@ -37,6 +38,22 @@ import { listeningJournal } from '../history/listeningJournal';
  */
 const STREAM_CACHE_TTL_MS = 5 * 60 * 60 * 1000;
 const STREAM_CACHE_MAX = 50;
+
+/** Sleeps, but wakes immediately when the load is superseded. */
+function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true }
+    );
+  });
+}
 
 interface CachedStream {
   uri: string;
@@ -90,6 +107,8 @@ class PlayerService {
   private lastPlayedTrackTime = 0;
   /** Bumped on every load so stale async work is discarded. */
   private generation = 0;
+  /** Aborts an in-flight source resolve when a newer command supersedes it. */
+  private loadAbort: AbortController | null = null;
   /** Serializes commands to keep rapid taps from interleaving. */
   private commandChain: Promise<unknown> = Promise.resolve();
 
@@ -139,12 +158,16 @@ class PlayerService {
 
   playQueue(tracks: CanonicalTrack[], startIndex = 0): Promise<void> {
     this.initialize();
+    // A new queue supersedes any resolve still running for the old one; abort
+    // it before queueing so the command chain is not blocked behind it.
+    this.invalidateLoad();
     usePlayerStore.getState().playQueue(tracks, startIndex);
     return this.enqueue(() => this.loadAndPlayCurrent());
   }
 
   playTrack(track: CanonicalTrack): Promise<void> {
     this.initialize();
+    this.invalidateLoad();
     usePlayerStore.getState().playTrack(track);
     return this.enqueue(() => this.loadAndPlayCurrent());
   }
@@ -184,6 +207,7 @@ class PlayerService {
   /** Jump to an absolute index in the queue and start it. */
   jumpToQueueIndex(index: number): Promise<void> {
     this.initialize();
+    this.invalidateLoad();
     return this.enqueue(async () => {
       const moved = usePlayerStore.getState().jumpTo(index);
       if (!moved) return;
@@ -203,8 +227,8 @@ class PlayerService {
   /** Stops audio and empties the queue. Callers should confirm first. */
   clearQueue(): Promise<void> {
     this.initialize();
+    this.invalidateLoad();
     return this.enqueue(async () => {
-      this.invalidateLoad();
       await this.stopSoftly();
       usePlayerStore.getState().clearQueue();
     });
@@ -226,6 +250,11 @@ class PlayerService {
 
   togglePlayPause(): Promise<void> {
     this.initialize();
+    if (usePlayerStore.getState().status === 'loading') {
+      // Abort the in-flight resolve now so the queued pause runs immediately
+      // instead of waiting for a slow provider.
+      this.invalidateLoad();
+    }
     return this.enqueue(async () => {
       const store = usePlayerStore.getState();
 
@@ -277,6 +306,8 @@ class PlayerService {
 
   next(): Promise<void> {
     this.initialize();
+    // Skipping while a track is still resolving must not wait for that resolve.
+    this.invalidateLoad();
     return this.enqueue(async () => {
       const store = usePlayerStore.getState();
       this.recordSkipped(store);
@@ -298,6 +329,7 @@ class PlayerService {
 
   previous(): Promise<void> {
     this.initialize();
+    this.invalidateLoad();
     return this.enqueue(async () => {
       const store = usePlayerStore.getState();
       const current = selectCurrentTrack(store);
@@ -385,8 +417,8 @@ class PlayerService {
 
   stop(): Promise<void> {
     this.initialize();
+    this.invalidateLoad();
     return this.enqueue(async () => {
-      this.invalidateLoad();
       try {
         playbackTracker.onFailureOrInterruption();
       } catch {
@@ -405,6 +437,9 @@ class PlayerService {
     this.hasStarted = false;
     this.staleTrackId = null;
     this.recordedFiftyPercentTrackId = null;
+    // Wakes a resolve that is still waiting on a provider or a retry delay.
+    this.loadAbort?.abort();
+    this.loadAbort = null;
   }
 
   private onProgress(event: NativeProgressEvent): void {
@@ -419,7 +454,8 @@ class PlayerService {
           recordPlay(current);
           track('playback:start', current.id);
           const isReplay =
-            this.lastPlayedTrackId === current.id && Date.now() - this.lastPlayedTrackTime < 300_000;
+            this.lastPlayedTrackId === current.id &&
+            Date.now() - this.lastPlayedTrackTime < 300_000;
           this.lastPlayedTrackId = current.id;
           this.lastPlayedTrackTime = Date.now();
           usePersonalizationStore.getState().recordEvent({
@@ -660,6 +696,12 @@ class PlayerService {
     const track = selectCurrentTrack(store);
     if (!track) return;
 
+    // A fresh controller per load; invalidateLoad() aborts it when the user
+    // skips or pauses, so a slow provider never blocks the next command.
+    this.loadAbort?.abort();
+    const controller = new AbortController();
+    this.loadAbort = controller;
+    const signal = controller.signal;
     const generation = ++this.generation;
     this.hasStarted = false;
     this.recordedTrackId = null;
@@ -697,8 +739,10 @@ class PlayerService {
         uri = download.localUri;
         mimeType = mimeForLocalUri(download.localUri);
       } else if (download?.publishedName) {
-        // Fallback to the persistent Music/Sinc folder on Android
-        uri = `file:///storage/emulated/0/Music/Sinc/${download.publishedName}`;
+        // Restored rows know the published name but not a live URI: rebuild
+        // the path from the current download folder setting.
+        const folder = useProfileStore.getState().downloadFolder || 'Music/Sinc';
+        uri = `file:///storage/emulated/0/${folder}/${download.publishedName}`;
         mimeType = mimeForLocalUri(uri);
       } else {
         // A fresh cached URL (< 5h) plays instantly; otherwise resolve (with
@@ -712,17 +756,18 @@ class PlayerService {
           let resolved: Awaited<ReturnType<typeof musicApi.resolvePlaybackForTrack>> | null = null;
           let resolveError: unknown = null;
           for (let attempt = 0; attempt < 3; attempt += 1) {
-            if (generation !== this.generation) return;
+            if (generation !== this.generation || signal.aborted) return;
             try {
-              resolved = await musicApi.resolvePlaybackForTrack(track);
+              resolved = await musicApi.resolvePlaybackForTrack(track, signal);
               resolveError = null;
               break;
             } catch (err) {
               resolveError = err;
-              if (attempt < 2) await new Promise((r) => setTimeout(r, 1500));
+              if (generation !== this.generation || signal.aborted) return;
+              if (attempt < 2) await abortableDelay(1500, signal);
             }
           }
-          if (generation !== this.generation) return;
+          if (generation !== this.generation || signal.aborted) return;
           if (!resolved?.uri) {
             throw resolveError instanceof Error
               ? resolveError

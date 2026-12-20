@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react';
-import { ActivityIndicator, FlatList, View } from 'react-native';
+import { ActivityIndicator, FlatList, Modal, Pressable, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation } from '@react-navigation/native';
 import { Screen } from '../components/Screen';
 import { Text } from '../components/Text';
 import { Artwork } from '../components/Artwork';
-import { IconButton, TextButton } from '../components/Buttons';
+import { IconButton, PrimaryButton, TextButton } from '../components/Buttons';
 import { SongRow } from '../components/SongRow';
 import { ConfirmDialog, toast } from '../components/Overlays';
 import { EmptyState, Pill } from '../components/State';
@@ -37,6 +37,7 @@ export function DownloadsScreen() {
   const resumeDownload = useDownloadsStore((state) => state.resumeDownload);
   const retryDownload = useDownloadsStore((state) => state.retryDownload);
   const removeDownload = useDownloadsStore((state) => state.removeDownload);
+  const importFromUrl = useDownloadsStore((state) => state.importFromUrl);
   const liveProgress = useDownloadProgressStore((state) => state.progress);
   const liveIndeterminate = useDownloadProgressStore((state) => state.indeterminate);
   const liveSpeeds = useDownloadProgressStore((state) => state.speeds);
@@ -44,6 +45,9 @@ export function DownloadsScreen() {
   const playing = usePlayerStore((state) => state.status === 'playing');
   const [pendingRemove, setPendingRemove] = useState<DownloadRecord | null>(null);
   const [pendingCancelAll, setPendingCancelAll] = useState(false);
+  const [importVisible, setImportVisible] = useState(false);
+  const [importUrl, setImportUrl] = useState('');
+  const [importTitle, setImportTitle] = useState('');
   const selection = useTrackSelection();
 
   // The concurrency cap is two *running* transfers, not a two-item queue.
@@ -127,6 +131,21 @@ export function DownloadsScreen() {
     } else {
       toast(`Cleared ${snapshot.length - failures}; ${failures} could not be removed`, 'error');
     }
+  };
+
+  const submitImport = () => {
+    const url = importUrl.trim();
+    if (!/^https?:\/\//i.test(url)) {
+      toast('Enter a valid http(s) link', 'error');
+      return;
+    }
+    void importFromUrl(url, importTitle.trim() || undefined).catch((error: unknown) => {
+      toast(error instanceof Error ? error.message : 'Could not start the import', 'error');
+    });
+    setImportVisible(false);
+    setImportUrl('');
+    setImportTitle('');
+    toast('Import queued', 'success');
   };
 
   const renderDownloadCard = (record: DownloadRecord, waiting = false) => {
@@ -236,6 +255,13 @@ export function DownloadsScreen() {
             {completed.length} saved · {formatBytes(totalBytes)}
           </Text>
         </View>
+        <IconButton
+          icon="add"
+          label="Import from a link"
+          size={38}
+          background={colors.card}
+          onPress={() => setImportVisible(true)}
+        />
       </View>
 
       {active.length > 0 ? (
@@ -434,6 +460,76 @@ export function DownloadsScreen() {
         onCancel={() => setPendingCancelAll(false)}
         onConfirm={() => void cancelAll()}
       />
+      <Modal
+        visible={importVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setImportVisible(false)}
+      >
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'flex-end' }}>
+          <Pressable style={{ flex: 1 }} onPress={() => setImportVisible(false)} />
+          <View
+            style={{
+              backgroundColor: colors.background,
+              borderTopLeftRadius: radii.xxl,
+              borderTopRightRadius: radii.xxl,
+              padding: spacing.lg,
+              paddingBottom: insets.bottom + spacing.lg,
+              gap: spacing.sm,
+            }}
+          >
+            <Text variant="headline">Import from a link</Text>
+            <Text variant="small">
+              A direct audio file, or a page supported by the on-device engine (YouTube, SoundCloud,
+              Bandcamp…). The same title, duration and audio checks apply.
+            </Text>
+            <TextInput
+              value={importUrl}
+              onChangeText={setImportUrl}
+              placeholder="https://…"
+              placeholderTextColor={colors.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              style={{
+                backgroundColor: colors.card,
+                borderRadius: radii.md,
+                borderWidth: 1,
+                borderColor: colors.borderSoft,
+                paddingHorizontal: spacing.md,
+                paddingVertical: spacing.sm,
+                color: colors.text,
+                fontSize: 15,
+              }}
+            />
+            <TextInput
+              value={importTitle}
+              onChangeText={setImportTitle}
+              placeholder="Title (optional)"
+              placeholderTextColor={colors.textMuted}
+              style={{
+                backgroundColor: colors.card,
+                borderRadius: radii.md,
+                borderWidth: 1,
+                borderColor: colors.borderSoft,
+                paddingHorizontal: spacing.md,
+                paddingVertical: spacing.sm,
+                color: colors.text,
+                fontSize: 15,
+              }}
+            />
+            <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs }}>
+              <PrimaryButton
+                label="Cancel"
+                variant="secondary"
+                style={{ flex: 1 }}
+                onPress={() => setImportVisible(false)}
+              />
+              <PrimaryButton label="Import" style={{ flex: 1 }} onPress={submitImport} />
+            </View>
+          </View>
+        </View>
+      </Modal>
     </Screen>
   );
 }

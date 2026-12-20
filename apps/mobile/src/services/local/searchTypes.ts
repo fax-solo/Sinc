@@ -46,6 +46,8 @@ export interface SearchResults {
     meta: SearchPageMeta;
   };
   providers?: Record<string, ProviderStatusSummary>;
+  /** Set when typo correction changed the query used for ranking. */
+  correction?: { original: string; corrected: string };
   /** At least one provider succeeded and at least one failed. */
   partial?: boolean;
   /** Every provider failed: the UI must show an error, not an empty state. */

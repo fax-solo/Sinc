@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { extractNextDataScript, importSpotifyPlaylist, musicApi, parsePlaylistId } from './music';
+import {
+  extractNextDataScript,
+  importSpotifyPlaylist,
+  musicApi,
+  parsePlaylistId,
+  resetSpotifyImportState,
+  type SpotifyImportProgress,
+} from './music';
 import { clearAllProviderCaches } from '../services/providers/cache';
 import { resetAllRateLimiters } from '../services/providers/rateLimit';
 import { resetSearchEngineState } from '../services/local/searchEngine';
@@ -99,6 +106,7 @@ beforeEach(() => {
   clearAllProviderCaches();
   resetAllRateLimiters();
   resetSearchEngineState();
+  resetSpotifyImportState();
 });
 
 afterEach(() => {
@@ -610,6 +618,94 @@ describe('musicApi spotify import', () => {
     expect(result.tracks[0].artists.map((a) => a.name)).toEqual(['Artist A', 'Artist B']);
     expect(result.tracks[0].providerIds.spotify).toBe('CCC');
     expect(result.playlist.truncated).toBe(false);
+  });
+
+  it('matches through Deezer first and only calls iTunes for misses', async () => {
+    const requested: string[] = [];
+    stubFetch((url) => {
+      requested.push(url);
+      if (url.startsWith('https://open.spotify.com/embed/track/'))
+        return { text: nextDataHtml(bootstrapBody) };
+      if (url.startsWith('https://api.deezer.com/search/track'))
+        return { payload: { data: [deezerTrack(7, 'Blade Runner', 'Vangelis')] } };
+      if (url.startsWith('https://itunes.apple.com/search')) return { payload: { results: [] } };
+      if (url.startsWith('https://api-partner.spotify.com/pathfinder/v1/query'))
+        return {
+          payload: pathfinderPlaylist([
+            rawTrack('spotify:track:AAA', 'Blade Runner', 'Vangelis', 200000),
+          ]),
+        };
+      return undefined;
+    });
+
+    const result = await importSpotifyPlaylist('spotify:playlist:5LKsK4MZgQyNLmZBzPdUce');
+
+    expect(result.tracks[0].providerIds.deezer).toBe('7');
+    expect(requested.some((url) => url.startsWith('https://itunes.apple.com/search'))).toBe(false);
+  });
+
+  it('reports matching progress and can be cancelled', async () => {
+    stubFetch((url) => {
+      if (url.startsWith('https://open.spotify.com/embed/track/'))
+        return { text: nextDataHtml(bootstrapBody) };
+      if (url.startsWith('https://api.deezer.com/search/track')) return { payload: { data: [] } };
+      if (url.startsWith('https://itunes.apple.com/search')) return { payload: { results: [] } };
+      if (url.startsWith('https://api-partner.spotify.com/pathfinder/v1/query'))
+        return {
+          payload: pathfinderPlaylist([
+            rawTrack('spotify:track:AAA', 'One', 'A', 1000),
+            rawTrack('spotify:track:BBB', 'Two', 'B', 1000),
+          ]),
+        };
+      return undefined;
+    });
+
+    const updates: SpotifyImportProgress[] = [];
+    await importSpotifyPlaylist('spotify:playlist:5LKsK4MZgQyNLmZBzPdUce', {
+      onProgress: (progress) => updates.push(progress),
+    });
+
+    expect(updates.some((progress) => progress.stage === 'playlist')).toBe(true);
+    expect(updates[updates.length - 1]).toEqual({ stage: 'matching', matched: 2, total: 2 });
+
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      importSpotifyPlaylist('spotify:playlist:5LKsK4MZgQyNLmZBzPdUce', {
+        signal: controller.signal,
+      })
+    ).rejects.toThrow(/cancel/i);
+  });
+
+  it('reuses a previous match instead of re-querying providers', async () => {
+    let providerCalls = 0;
+    stubFetch((url) => {
+      if (url.startsWith('https://open.spotify.com/embed/track/'))
+        return { text: nextDataHtml(bootstrapBody) };
+      if (url.startsWith('https://api.deezer.com/search/track')) {
+        providerCalls += 1;
+        return { payload: { data: [deezerTrack(7, 'Blade Runner', 'Vangelis')] } };
+      }
+      if (url.startsWith('https://itunes.apple.com/search')) {
+        providerCalls += 1;
+        return { payload: { results: [] } };
+      }
+      if (url.startsWith('https://api-partner.spotify.com/pathfinder/v1/query'))
+        return {
+          payload: pathfinderPlaylist([
+            rawTrack('spotify:track:AAA', 'Blade Runner', 'Vangelis', 200000),
+          ]),
+        };
+      return undefined;
+    });
+
+    await importSpotifyPlaylist('spotify:playlist:5LKsK4MZgQyNLmZBzPdUce');
+    expect(providerCalls).toBe(1);
+    providerCalls = 0;
+
+    const second = await importSpotifyPlaylist('spotify:playlist:5LKsK4MZgQyNLmZBzPdUce');
+    expect(providerCalls).toBe(0);
+    expect(second.tracks[0]?.providerIds.deezer).toBe('7');
   });
 
   it('extracts __NEXT_DATA__ regardless of script attribute order', () => {

@@ -10,9 +10,13 @@ import { SongRow } from '../components/SongRow';
 import { toast } from '../components/Overlays';
 import { EmptyState, ErrorState, Pill, ListSkeleton } from '../components/State';
 import { colors, radii, spacing } from '../theme';
-import { importSpotifyPlaylist, type SpotifyImportResult } from '../../api/music';
+import {
+  importSpotifyPlaylist,
+  type SpotifyImportProgress,
+  type SpotifyImportResult,
+} from '../../api/music';
 import { useLibraryStore } from '../../services/library/libraryStore';
-import { isDownloadInProgress, useDownloadsStore } from '../../services/library/downloadsStore';
+import { queueTracksForDownload } from '../../services/library/downloadQueue';
 import { useNotificationStore } from '../../features/notifications/notificationStore';
 import { usePreferencesStore } from '../../features/preferences/preferencesStore';
 import { selectCurrentTrack, usePlayerStore } from '../../services/player/playerStore';
@@ -35,14 +39,15 @@ export function SpotifyImportScreen({
   const [status, setStatus] = useState<Status>({ kind: 'idle' });
   const [savedId, setSavedId] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [progress, setProgress] = useState<SpotifyImportProgress | null>(null);
   const [downloadSummary, setDownloadSummary] = useState<{
     queued: number;
     skipped: number;
   } | null>(null);
   const aliveRef = useRef(true);
   const fetchSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
   const addPlaylist = useLibraryStore((state) => state.addPlaylist);
-  const downloadTrack = useDownloadsStore((state) => state.downloadTrack);
   const currentTrack = usePlayerStore(selectCurrentTrack);
   const playing = usePlayerStore((state) => state.status === 'playing');
 
@@ -51,27 +56,44 @@ export function SpotifyImportScreen({
     return () => {
       aliveRef.current = false;
       fetchSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
     };
   }, []);
 
   const fetchPlaylist = async (overrideUrl?: string) => {
     const link = (overrideUrl ?? url).trim();
     if (!link) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     const seq = ++fetchSeqRef.current;
     Keyboard.dismiss();
     setStatus({ kind: 'loading' });
+    setProgress(null);
     setSavedId(null);
     setDownloadSummary(null);
     try {
-      const result = await importSpotifyPlaylist(link);
+      const result = await importSpotifyPlaylist(link, {
+        signal: controller.signal,
+        onProgress: (next) => {
+          if (seq === fetchSeqRef.current && aliveRef.current) setProgress(next);
+        },
+      });
       if (seq !== fetchSeqRef.current || !aliveRef.current) return;
       setStatus({ kind: 'done', result });
     } catch (error) {
       if (seq !== fetchSeqRef.current || !aliveRef.current) return;
+      if (controller.signal.aborted) {
+        setStatus({ kind: 'idle' });
+        return;
+      }
       setStatus({
         kind: 'error',
         message: error instanceof Error ? error.message : 'Import failed',
       });
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null;
     }
   };
 
@@ -110,26 +132,25 @@ export function SpotifyImportScreen({
   const downloadAll = async () => {
     if (status.kind !== 'done' || downloading) return;
     setDownloading(true);
-    const store = useDownloadsStore.getState();
-    let queued = 0;
-    let skipped = 0;
-    for (const track of status.result.tracks) {
-      const existing = store.getDownload(track.id);
-      if (existing && (existing.localUri || isDownloadInProgress(existing.phase))) {
-        skipped += 1;
-        continue;
-      }
-      void downloadTrack(track, { priority: 'bulk' }).catch(() => undefined);
-      queued += 1;
-      await new Promise((resolve) => setTimeout(resolve, 400));
+    try {
+      // The download scheduler already caps concurrency; enqueue instantly
+      // instead of sleeping per track in the UI.
+      const result = await queueTracksForDownload(status.result.tracks, {
+        priority: 'bulk',
+        allowEngine: true,
+        requestType: 'bulk',
+      });
+      if (!aliveRef.current) return;
+      setDownloadSummary(result);
+      toast(
+        result.queued > 0
+          ? `Queued ${result.queued} download${result.queued === 1 ? '' : 's'}`
+          : 'Nothing new to download',
+        result.queued > 0 ? 'success' : 'default'
+      );
+    } finally {
+      if (aliveRef.current) setDownloading(false);
     }
-    if (!aliveRef.current) return;
-    setDownloadSummary({ queued, skipped });
-    setDownloading(false);
-    toast(
-      queued > 0 ? `Queued ${queued} download${queued === 1 ? '' : 's'}` : 'Nothing new to download',
-      queued > 0 ? 'success' : 'default'
-    );
   };
 
   const play = (index: number) => {
@@ -223,7 +244,45 @@ export function SpotifyImportScreen({
           <Text variant="caption">
             Large playlists can take a little while while Sinc matches songs.
           </Text>
+          {progress?.stage === 'matching' ? (
+            <>
+              <Text variant="bodyStrong">
+                Matching songs… {progress.matched}/{progress.total}
+              </Text>
+              <View
+                style={{
+                  height: 4,
+                  borderRadius: 2,
+                  backgroundColor: colors.input,
+                  overflow: 'hidden',
+                }}
+              >
+                <View
+                  style={{
+                    height: 4,
+                    borderRadius: 2,
+                    backgroundColor: colors.accent,
+                    width: `${
+                      progress.total > 0
+                        ? Math.min(100, Math.round((progress.matched / progress.total) * 100))
+                        : 0
+                    }%`,
+                  }}
+                />
+              </View>
+            </>
+          ) : null}
           <ListSkeleton rows={4} />
+          <Pressable
+            onPress={() => abortRef.current?.abort()}
+            accessibilityRole="button"
+            accessibilityLabel="Cancel import"
+            style={{ alignSelf: 'center', paddingVertical: spacing.xs }}
+          >
+            <Text variant="small" style={{ color: colors.textMuted, fontWeight: '700' }}>
+              Cancel import
+            </Text>
+          </Pressable>
         </View>
       ) : null}
 
@@ -259,10 +318,7 @@ export function SpotifyImportScreen({
                 {status.result.playlist.owner || 'Spotify'}
               </Text>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
-                <Pill
-                  label={`${status.result.tracks.length} imported`}
-                  tone="accent"
-                />
+                <Pill label={`${status.result.tracks.length} imported`} tone="accent" />
                 {status.result.counts.unresolved > 0 ? (
                   <Pill label={`${status.result.counts.unresolved} unresolved`} />
                 ) : (
@@ -274,7 +330,9 @@ export function SpotifyImportScreen({
 
           {status.result.playlist.truncated ? (
             <Text variant="small" style={{ color: colors.warning }}>
-              Spotify limited this import to the first {status.result.counts.fetched} songs.
+              {status.result.playlist.partial
+                ? `Spotify stopped responding after ${status.result.counts.fetched} songs; the rest could not be read.`
+                : `Spotify limited this import to the first ${status.result.counts.fetched} songs.`}
             </Text>
           ) : null}
 

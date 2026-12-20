@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useEffect, useMemo } from 'react';
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { normalizeText } from '@sinc/shared';
 import { musicApi, type SearchResults, type SearchType } from '../../api/music';
 import { getCachedSearch, setCachedSearch } from '../../api/resultCache';
@@ -68,7 +68,24 @@ export function useSearch(query: string, type: SearchType, enabled = true) {
   const trimmed = query.trim();
   const ready = enabled && trimmed.length >= MIN_QUERY_CHARS;
   const normalizedKey = normalizeText(trimmed) || trimmed.toLowerCase();
-  const cached = ready ? getCachedSearch(normalizedKey, type) : null;
+  // Read the disk cache once per query, never on every keystroke render: the
+  // entry is only needed as initialData when this query mounts.
+  const cached = useMemo(
+    () => (ready ? getCachedSearch(normalizedKey, type) : null),
+    [ready, normalizedKey, type]
+  );
+  const queryClient = useQueryClient();
+
+  // Typing a new query supersedes the previous one. Cancelling aborts its
+  // signal, so the newest search is not stuck behind older provider waits.
+  useEffect(() => {
+    return () => {
+      void queryClient.cancelQueries({
+        queryKey: ['search', normalizedKey, type],
+        exact: true,
+      });
+    };
+  }, [queryClient, normalizedKey, type]);
 
   const result = useInfiniteQuery<SearchResults>({
     queryKey: ['search', normalizedKey, type],

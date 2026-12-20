@@ -1,11 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import {
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
-  Switch,
-  View,
-} from 'react-native';
+import { KeyboardAvoidingView, Platform, ScrollView, Switch, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -27,6 +21,12 @@ import {
   setAnalyticsPreference,
 } from '../../services/analytics/analytics';
 import { usePersonalizationStore } from '../../services/local/personalizationStore';
+import {
+  initializeTelemetry,
+  isTelemetryConfigured,
+  setTelemetryEnabled,
+  useTelemetryStore,
+} from '../../services/telemetry/installLedger';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import type { RootStackParamList } from '../../app/navigation/types';
 
@@ -46,6 +46,9 @@ export function SecurityScreen() {
   const [bioEnabled, setBioEnabled] = useState(false);
   const [bioBusy, setBioBusy] = useState(false);
   const [analyticsOn, setAnalyticsOn] = useState(false);
+  const telemetryEnabled = useTelemetryStore((state) => state.enabled);
+  const telemetryQueued = useTelemetryStore((state) => state.queued);
+  const telemetryLastSync = useTelemetryStore((state) => state.lastSyncAt);
 
   // Personalization settings
   const personalizationEnabled = usePersonalizationStore((state) => state.enabled);
@@ -203,8 +206,8 @@ export function SecurityScreen() {
           </View>
 
           <Text variant="small" color="textSecondary">
-            Sinc locks whenever the app leaves the foreground. The PIN is stored as a salted hash
-            on this device, never in plain text.
+            Sinc locks whenever the app leaves the foreground. The PIN is stored as a salted hash on
+            this device, never in plain text.
           </Text>
 
           {enabled && !changingPin ? (
@@ -322,7 +325,8 @@ export function SecurityScreen() {
             <View style={{ flex: 1 }}>
               <Text variant="bodyStrong">Music Personalization</Text>
               <Text variant="caption">
-                Local-only music intelligence. Generates custom mixes and recommendations based on your listening habits.
+                Local-only music intelligence. Generates custom mixes and recommendations based on
+                your listening habits.
               </Text>
             </View>
             <Switch
@@ -338,7 +342,14 @@ export function SecurityScreen() {
           </View>
 
           {personalizationEnabled ? (
-            <View style={{ gap: spacing.sm, paddingTop: spacing.xs, borderTopWidth: 1, borderTopColor: colors.borderSoft }}>
+            <View
+              style={{
+                gap: spacing.sm,
+                paddingTop: spacing.xs,
+                borderTopWidth: 1,
+                borderTopColor: colors.borderSoft,
+              }}
+            >
               <Text variant="bodyStrong">Recommendation Discovery Mode</Text>
               <Text variant="caption">
                 Controls how adventurous mixes and discovery suggestions should be.
@@ -347,9 +358,21 @@ export function SecurityScreen() {
               <View style={{ flexDirection: 'row', gap: spacing.xs, marginTop: spacing.xs }}>
                 {(
                   [
-                    { mode: 'familiar', label: 'Familiar', desc: 'Focus on favorite & familiar tracks' },
-                    { mode: 'balanced', label: 'Balanced', desc: 'Blend favorites with discoveries' },
-                    { mode: 'exploration', label: 'Exploration', desc: 'Adventurous picks & new genres' },
+                    {
+                      mode: 'familiar',
+                      label: 'Familiar',
+                      desc: 'Focus on favorite & familiar tracks',
+                    },
+                    {
+                      mode: 'balanced',
+                      label: 'Balanced',
+                      desc: 'Blend favorites with discoveries',
+                    },
+                    {
+                      mode: 'exploration',
+                      label: 'Exploration',
+                      desc: 'Adventurous picks & new genres',
+                    },
                   ] as const
                 ).map(({ mode, label }) => {
                   const active = discoveryMode === mode;
@@ -419,9 +442,52 @@ export function SecurityScreen() {
           />
         </View>
 
+        <View
+          style={{
+            marginTop: spacing.md,
+            backgroundColor: colors.card,
+            borderRadius: radii.lg,
+            padding: spacing.md,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: spacing.md,
+          }}
+        >
+          <Ionicons name="shield-half-outline" size={22} color={colors.textSecondary} />
+          <View style={{ flex: 1 }}>
+            <Text variant="bodyStrong">Install diagnostics</Text>
+            <Text variant="caption">
+              Optional. Shares a random install id, app version and your profile name with the
+              developer. No listening history, search text or files.
+            </Text>
+            {!isTelemetryConfigured() ? (
+              <Text variant="caption" style={{ color: colors.textMuted, marginTop: 2 }}>
+                Not configured in this build.
+              </Text>
+            ) : telemetryEnabled ? (
+              <Text variant="caption" style={{ color: colors.textMuted, marginTop: 2 }}>
+                Queued: {telemetryQueued} · Last sync:{' '}
+                {telemetryLastSync ? new Date(telemetryLastSync).toLocaleString() : 'never'}
+              </Text>
+            ) : null}
+          </View>
+          <Switch
+            value={telemetryEnabled}
+            disabled={!isTelemetryConfigured()}
+            onValueChange={(value) => {
+              setTelemetryEnabled(value);
+              if (value) void initializeTelemetry();
+            }}
+            trackColor={{ true: colors.accent, false: colors.input }}
+            thumbColor={colors.white}
+            accessibilityLabel="Toggle install diagnostics"
+          />
+        </View>
+
         <Text variant="caption" style={{ marginTop: spacing.lg, lineHeight: 17 }}>
-          Sinc has no account and no cloud library. All recommendation algorithms, taste profiles, and
-          play statistics stay 100% on your device.
+          Sinc has no account and no cloud library. Recommendation algorithms, taste profiles and
+          play statistics stay on your device. Install diagnostics are opt-in and send only the data
+          listed above.
         </Text>
       </ScrollView>
 

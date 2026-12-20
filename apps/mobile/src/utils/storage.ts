@@ -92,4 +92,7 @@ export const STORAGE_KEYS = {
   PERSONALIZATION: 'sinc.personalization',
   ONBOARDING: 'sinc.onboarding',
   LISTENING_JOURNAL: 'sinc.listeningJournal',
+  SPOTIFY_MATCH_CACHE: 'sinc.spotifyMatchCache',
+  TELEMETRY: 'sinc.telemetry',
+  RESTORE_PROMPT_DISMISSED: 'sinc.restorePromptDismissed',
 } as const;

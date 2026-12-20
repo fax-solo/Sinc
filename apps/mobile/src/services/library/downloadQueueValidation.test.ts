@@ -17,6 +17,7 @@ const {
   findArchive,
   findJamendo,
   findFma,
+  findAudius,
   previewMock,
   downloaderMock,
   ytMock,
@@ -26,6 +27,7 @@ const {
   findArchive: vi.fn(),
   findJamendo: vi.fn(),
   findFma: vi.fn(),
+  findAudius: vi.fn(async () => null),
   previewMock: vi.fn(),
   downloaderMock: {
     download: vi.fn((..._args: unknown[]): Promise<NativeDownloadResult> =>
@@ -55,6 +57,7 @@ vi.mock('../providers/download-source', () => ({
   findArchiveSource: findArchive,
   findJamendoSource: findJamendo,
   findFmaSource: findFma,
+  findAudiusSource: findAudius,
   searchTitle: (title: string) => title,
   extensionForDownloadSource: (source: { url: string }) => {
     const match = /\.([a-z0-9]{2,5})(?:\?|$)/i.exec(source.url);

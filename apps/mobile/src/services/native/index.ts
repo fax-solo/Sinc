@@ -18,6 +18,8 @@ import type {
   NativeYtProgressEvent,
   NativeBackupModule,
   ScannedAudioFile,
+  NativeUpdateModule,
+  CustomAvatarReadResult,
 } from './types';
 
 function unavailable(method: string): () => Promise<never> {
@@ -171,7 +173,9 @@ function createYt(): NativeYtModule {
       album?: string | null,
       artworkUrl?: string | null,
       publicFileName?: string | null,
-      previewUrl?: string | null
+      previewUrl?: string | null,
+      quality?: string | null,
+      downloadFolder?: string | null
     ) =>
       module.download(
         jobId,
@@ -185,7 +189,9 @@ function createYt(): NativeYtModule {
         album ?? null,
         artworkUrl ?? null,
         publicFileName ?? null,
-        previewUrl ?? null
+        previewUrl ?? null,
+        quality ?? null,
+        downloadFolder ?? null
       ),
     // Older native builds lack `remove`; JS feature-detects before calling.
     remove:
@@ -279,6 +285,12 @@ function createBackup(): NativeBackupModule {
       getStorageStats: unavailable('backup.getStorageStats'),
       clearDownloadCache: unavailable('backup.clearDownloadCache'),
       pickImage: () => Promise.resolve(null),
+      getStoragePermissionStatus: unavailable('backup.getStoragePermissionStatus'),
+      requestStoragePermission: unavailable('backup.requestStoragePermission'),
+      pickBackupFile: unavailable('backup.pickBackupFile'),
+      saveBackupWithPicker: unavailable('backup.saveBackupWithPicker'),
+      readCustomAvatar: async () => null,
+      restoreCustomAvatar: async () => null,
     };
   }
   return {
@@ -292,6 +304,45 @@ function createBackup(): NativeBackupModule {
     getStorageStats: () => module.getStorageStats(),
     clearDownloadCache: () => module.clearDownloadCache(),
     pickImage: () => (module.pickImage ? module.pickImage() : Promise.resolve(null)),
+    getStoragePermissionStatus: () => module.getStoragePermissionStatus(),
+    requestStoragePermission: () => module.requestStoragePermission(),
+    pickBackupFile: () => module.pickBackupFile(),
+    saveBackupWithPicker: (jsonString: string) => module.saveBackupWithPicker(jsonString),
+    readCustomAvatar: async () => {
+      if (typeof module.readCustomAvatar !== 'function') return null;
+      const result = (await module.readCustomAvatar()) as CustomAvatarReadResult | null;
+      return result ?? null;
+    },
+    restoreCustomAvatar: async (base64: string) => {
+      if (typeof module.restoreCustomAvatar !== 'function') return null;
+      const result = (await module.restoreCustomAvatar(base64)) as string | null;
+      return typeof result === 'string' && result.length > 0 ? result : null;
+    },
+  };
+}
+
+function createUnavailableUpdate(): NativeUpdateModule {
+  return {
+    available: () => false,
+    downloadApk: unavailable('update.downloadApk'),
+    installApk: unavailable('update.installApk'),
+    addProgressListener: () => () => {},
+  };
+}
+
+function createUpdate(): NativeUpdateModule {
+  const module = NativeModules.SincUpdate;
+  if (!module) return createUnavailableUpdate();
+  const emitter = new NativeEventEmitter(module);
+  return {
+    available: () => true,
+    downloadApk: (url, expectedSha256, versionName) =>
+      module.downloadApk(url, expectedSha256, versionName),
+    installApk: () => module.installApk(),
+    addProgressListener: (listener) => {
+      const sub = emitter.addListener('SincUpdateProgress', listener);
+      return () => sub.remove();
+    },
   };
 }
 
@@ -307,4 +358,5 @@ export const nativeBridge: NativeBridge = {
   http: createHttp(),
   audioOutput: createAudioOutput(),
   backup: createBackup(),
+  update: createUpdate(),
 };

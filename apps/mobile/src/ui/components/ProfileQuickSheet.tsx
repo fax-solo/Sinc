@@ -1,18 +1,13 @@
 import type { ComponentProps } from 'react';
-import {
-  Modal,
-  Pressable,
-  ScrollView,
-  View,
-  Image,
-} from 'react-native';
+import { Modal, Pressable, ScrollView, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useState } from 'react';
 import { Text } from './Text';
 import { colors, radii, spacing } from '../theme';
-import { AVATAR_PRESETS, useProfileStore } from '../../features/profile/profileStore';
+import { useProfileStore } from '../../features/profile/profileStore';
+import { ProfileAvatar } from './ProfileAvatar';
 import type { RootStackParamList } from '../../app/navigation/types';
 import { LogOutModal } from './LogOutModal';
 
@@ -25,9 +20,6 @@ export function ProfileQuickSheet({ visible, onClose }: ProfileQuickSheetProps) 
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const profile = useProfileStore();
   const [logOutModalVisible, setLogOutModalVisible] = useState(false);
-
-  const selectedPreset =
-    AVATAR_PRESETS.find((p) => p.id === profile.avatarId) ?? AVATAR_PRESETS[0];
 
   const navigateTo = (
     screen: keyof RootStackParamList,
@@ -43,12 +35,7 @@ export function ProfileQuickSheet({ visible, onClose }: ProfileQuickSheetProps) 
 
   return (
     <>
-      <Modal
-        visible={visible}
-        transparent
-        animationType="slide"
-        onRequestClose={onClose}
-      >
+      <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
         <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'flex-end' }}>
           <Pressable style={{ flex: 1 }} onPress={onClose} />
 
@@ -87,16 +74,7 @@ export function ProfileQuickSheet({ visible, onClose }: ProfileQuickSheetProps) 
                 borderBottomColor: colors.borderSoft,
               }}
             >
-              <Image
-                source={{ uri: selectedPreset.url }}
-                style={{
-                  width: 52,
-                  height: 52,
-                  borderRadius: 26,
-                  backgroundColor: selectedPreset.backgroundColor,
-                  marginRight: spacing.md,
-                }}
-              />
+              <ProfileAvatar size={52} style={{ marginRight: spacing.md }} />
               <View style={{ flex: 1 }}>
                 <Text style={{ fontSize: 18, fontWeight: '800', color: colors.text }}>
                   {profile.username}
@@ -112,7 +90,10 @@ export function ProfileQuickSheet({ visible, onClose }: ProfileQuickSheetProps) 
             </Pressable>
 
             {/* Menu Items */}
-            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: spacing.xs }}>
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ gap: spacing.xs }}
+            >
               <SheetRow
                 icon="person-outline"
                 title="Profile"
@@ -226,9 +207,7 @@ function SheetRow({
       <View style={{ width: 32, alignItems: 'flex-start' }}>
         <Ionicons name={icon} size={20} color={colors.textSecondary} />
       </View>
-      <Text style={{ flex: 1, fontSize: 15, fontWeight: '600', color: colors.text }}>
-        {title}
-      </Text>
+      <Text style={{ flex: 1, fontSize: 15, fontWeight: '600', color: colors.text }}>{title}</Text>
       <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
     </Pressable>
   );

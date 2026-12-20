@@ -32,6 +32,8 @@ const WEIGHT_FAVORITE = 1.2;
 const WEIGHT_DOWNLOAD = 0.8;
 const WEIGHT_RECENT = 0.4;
 const WEIGHT_SKIP = 0.5;
+/** Onboarding picks: explicit intent, between a follow and a favorite. */
+const WEIGHT_SEED = 1.4;
 /** Neutral recency for evidence with no timestamp (follows, artist counts). */
 const NEUTRAL_RECENCY = 0.5;
 
@@ -44,6 +46,8 @@ export interface AffinityEvidence {
   favoriteArtistNames?: string[];
   /** artists the listener downloaded — intent even before the first play. */
   downloadedArtistNames?: string[];
+  /** artists picked during onboarding; durable explicit intent. */
+  seedArtistNames?: string[];
   /** tracks from the session's recent plays (fresh, recency-dated evidence). */
   recentTracks?: CanonicalTrack[];
   /** track objects seen on device, for resolving thumb targets. */
@@ -142,6 +146,9 @@ export function computeArtistAffinity(
   for (const name of evidence.downloadedArtistNames ?? []) {
     bump(buckets, name, WEIGHT_DOWNLOAD, 0, true);
   }
+  for (const name of evidence.seedArtistNames ?? []) {
+    bump(buckets, name, WEIGHT_SEED, 0, true);
+  }
   // 6) Session recency: threads of today's plays count as fresh evidence
   //    (they may be absent from playCounts until the next store flush).
   for (const t of evidence.recentTracks ?? []) {
@@ -178,8 +185,19 @@ export function hasUsefulAffinity(affinity: ArtistAffinity[] | undefined): boole
  *  heavily skipped tracks. Artist/mix feedback targets are not tracks. */
 export function blacklistedTrackIds(signals: LibrarySignals | undefined): Set<string> {
   const blocked = new Set<string>(signals?.hiddenTrackIds ?? []);
+  const startsById = new Map((signals?.playCounts ?? []).map((p) => [p.trackId, p.count]));
+  const completionsById = new Map(
+    (signals?.completedCounts ?? []).map((c) => [c.trackId, c.count])
+  );
   for (const s of signals?.skipCounts ?? []) {
-    if (s.count >= SKIP_BLACKLIST_THRESHOLD) blocked.add(s.trackId);
+    if (s.count < SKIP_BLACKLIST_THRESHOLD) continue;
+    // Forgive a song that is finished at least as often as it is abandoned, or
+    // that is started far more often than skipped: a few skips in a long
+    // relationship are not a rejection.
+    const completions = completionsById.get(s.trackId) ?? 0;
+    const starts = startsById.get(s.trackId) ?? 0;
+    if (completions >= s.count || starts >= s.count * 3) continue;
+    blocked.add(s.trackId);
   }
   for (const thumb of signals?.thumbs ?? []) {
     if (thumb.value !== 'down') continue;

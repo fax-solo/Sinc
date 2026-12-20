@@ -45,6 +45,28 @@ const FILTERS: Array<{ label: string; value: SearchType }> = [
 const PAGE_SIZE = 8;
 const SEARCH_DEBOUNCE_MS = 250;
 
+interface FeaturingItem {
+  id: string;
+  title: string;
+  subtitle?: string;
+  artworkUri?: string;
+  onPress: () => void;
+}
+
+/** Human label for the row type pill (Spotify-style "Song"/"Single"). */
+function trackTypeLabel(track: CanonicalTrack): string {
+  switch (track.album?.type) {
+    case 'single':
+      return 'Single';
+    case 'ep':
+      return 'EP';
+    case 'compilation':
+      return 'Album';
+    default:
+      return 'Song';
+  }
+}
+
 export function SearchScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const route = useRoute<RouteProp<MainTabParamList, 'Search'>>();
@@ -87,9 +109,14 @@ export function SearchScreen() {
   const recentlyPlayed = useLibraryStore((state) => state.recentlyPlayed);
   const favorites = useLibraryStore((state) => state.favoriteTracks);
   const followedArtists = useLibraryStore((state) => state.followedArtists);
+  const toggleFollowArtist = useLibraryStore((state) => state.toggleFollowArtist);
   const followedAlbums = useLibraryStore((state) => state.followedAlbums);
   const playlists = useLibraryStore((state) => state.playlists);
   const downloads = useDownloadsStore((state) => state.downloads);
+  const skipStats = useLibraryStore((state) => state.skipStats);
+  const thumbsDown = useLibraryStore((state) => state.thumbsDown);
+  const hiddenTrackIds = useLibraryStore((state) => state.hiddenTrackIds);
+  const hiddenArtistNames = useLibraryStore((state) => state.hiddenArtistNames);
   const currentTrack = usePlayerStore((state) => state.queue[state.currentIndex] ?? null);
   const playing = usePlayerStore((state) => state.status === 'playing');
 
@@ -133,39 +160,35 @@ export function SearchScreen() {
     cancelSelection();
   }, [storedQuery, type, cancelSelection]);
 
+  // Normalizing every library title on each keystroke is wasted work: build
+  // the index once per library change and filter it cheaply per keystroke.
+  const suggestionIndex = useMemo(() => {
+    const entries: Array<{ label: string; norm: string; kind: 'recent' | 'artist' | 'track' }> = [];
+    const seen = new Set<string>();
+    const push = (label: string, kind: 'recent' | 'artist' | 'track') => {
+      const key = label.toLowerCase();
+      if (!label.trim() || seen.has(key)) return;
+      seen.add(key);
+      entries.push({ label, norm: normalizeText(label), kind });
+    };
+    for (const recent of recentSearches) push(recent, 'recent');
+    for (const artist of followedArtists) push(artist.name, 'artist');
+    for (const track of [...favorites, ...downloadedTracks]) push(track.title, 'track');
+    return entries;
+  }, [recentSearches, followedArtists, favorites, downloadedTracks]);
+
   const suggestions = useMemo(() => {
     const raw = input.trim();
     if (raw.length < 2) return [];
     const norm = normalizeText(raw);
-    const seen = new Set<string>();
     const list: Array<{ label: string; kind: 'recent' | 'artist' | 'track' }> = [];
-
-    for (const recent of recentSearches) {
-      if (normalizeText(recent).includes(norm) && !seen.has(recent.toLowerCase())) {
-        seen.add(recent.toLowerCase());
-        list.push({ label: recent, kind: 'recent' });
-        if (list.length >= 5) return list;
-      }
+    for (const entry of suggestionIndex) {
+      if (!entry.norm.includes(norm)) continue;
+      list.push({ label: entry.label, kind: entry.kind });
+      if (list.length >= 5) break;
     }
-
-    for (const artist of followedArtists) {
-      if (normalizeText(artist.name).includes(norm) && !seen.has(artist.name.toLowerCase())) {
-        seen.add(artist.name.toLowerCase());
-        list.push({ label: artist.name, kind: 'artist' });
-        if (list.length >= 5) return list;
-      }
-    }
-
-    for (const track of [...favorites, ...downloadedTracks]) {
-      if (normalizeText(track.title).includes(norm) && !seen.has(track.title.toLowerCase())) {
-        seen.add(track.title.toLowerCase());
-        list.push({ label: track.title, kind: 'track' });
-        if (list.length >= 5) return list;
-      }
-    }
-
     return list;
-  }, [input, recentSearches, followedArtists, favorites, downloadedTracks]);
+  }, [input, suggestionIndex]);
 
   const local = useMemo(
     () =>
@@ -227,6 +250,13 @@ export function SearchScreen() {
     () => new Set(downloadedTracks.map((t) => t.id)),
     [downloadedTracks]
   );
+  const skippedTrackIds = useMemo(() => new Set(Object.keys(skipStats)), [skipStats]);
+  const thumbsDownTrackIds = useMemo(() => new Set(Object.keys(thumbsDown)), [thumbsDown]);
+  const hiddenTrackIdSet = useMemo(() => new Set(hiddenTrackIds), [hiddenTrackIds]);
+  const hiddenArtistNameSet = useMemo(
+    () => new Set(hiddenArtistNames.map((name) => name.toLowerCase())),
+    [hiddenArtistNames]
+  );
 
   const parsedSpotify = useMemo(() => {
     return parseSpotifyUrl(input) || parseSpotifyUrl(storedQuery);
@@ -248,6 +278,10 @@ export function SearchScreen() {
       followedArtistNames,
       favoriteArtistNames,
       downloadedTrackIds,
+      skippedTrackIds,
+      thumbsDownTrackIds,
+      hiddenTrackIds: hiddenTrackIdSet,
+      hiddenArtistNames: hiddenArtistNameSet,
       enabled: personalizationEnabled,
     }).map((r) => r.track);
   }, [
@@ -259,11 +293,24 @@ export function SearchScreen() {
     followedArtistNames,
     favoriteArtistNames,
     downloadedTrackIds,
+    skippedTrackIds,
+    thumbsDownTrackIds,
+    hiddenTrackIdSet,
+    hiddenArtistNameSet,
     personalizationEnabled,
   ]);
-  const localPlaylists = type === 'all' || type === 'playlists' ? local.playlists : [];
-  const localArtists = type === 'all' || type === 'artists' ? local.artists : [];
-  const localAlbums = type === 'all' || type === 'albums' ? local.albums : [];
+  const localPlaylists = useMemo(
+    () => (type === 'all' || type === 'playlists' ? local.playlists : []),
+    [type, local.playlists]
+  );
+  const localArtists = useMemo(
+    () => (type === 'all' || type === 'artists' ? local.artists : []),
+    [type, local.artists]
+  );
+  const localAlbums = useMemo(
+    () => (type === 'all' || type === 'albums' ? local.albums : []),
+    [type, local.albums]
+  );
   const localArtistIds = useMemo(
     () => new Set(local.artists.map((artist) => artist.id)),
     [local.artists]
@@ -276,18 +323,111 @@ export function SearchScreen() {
     () => new Set(local.playlists.map((playlist) => playlist.id)),
     [local.playlists]
   );
-  const remoteArtists =
-    type === 'all' || type === 'artists'
-      ? (data?.artists?.data ?? []).filter((artist) => !localArtistIds.has(artist.id))
-      : [];
-  const remoteAlbums =
-    type === 'all' || type === 'albums'
-      ? (data?.albums?.data ?? []).filter((album) => !localAlbumIds.has(album.id))
-      : [];
-  const remotePlaylists =
-    type === 'all' || type === 'playlists'
-      ? (data?.playlists?.data ?? []).filter((playlist) => !localPlaylistIds.has(playlist.id))
-      : [];
+  const remoteArtists = useMemo(
+    () =>
+      type === 'all' || type === 'artists'
+        ? (data?.artists?.data ?? []).filter((artist) => !localArtistIds.has(artist.id))
+        : [],
+    [type, data, localArtistIds]
+  );
+  const remoteAlbums = useMemo(
+    () =>
+      type === 'all' || type === 'albums'
+        ? (data?.albums?.data ?? []).filter((album) => !localAlbumIds.has(album.id))
+        : [],
+    [type, data, localAlbumIds]
+  );
+  const remotePlaylists = useMemo(
+    () =>
+      type === 'all' || type === 'playlists'
+        ? (data?.playlists?.data ?? []).filter((playlist) => !localPlaylistIds.has(playlist.id))
+        : [],
+    [type, data, localPlaylistIds]
+  );
+
+  // Spotify-style entity header: when the query clearly names an artist, lead
+  // with that artist instead of burying them in a rail.
+  const spotlightArtist = useMemo(() => {
+    if (type !== 'all' && type !== 'artists') return null;
+    const query = normalizeText(trimmed);
+    if (query.length < MIN_QUERY_CHARS) return null;
+    const scored = [...localArtists, ...remoteArtists]
+      .map((artist) => {
+        const name = normalizeText(artist.name);
+        const score =
+          name === query ? 3 : name.startsWith(query) ? 2 : name.includes(query) ? 1 : 0;
+        return { artist, score };
+      })
+      .filter((entry) => entry.score > 0)
+      .sort(
+        (a, b) =>
+          b.score - a.score ||
+          Number(Boolean(b.artist.artworkUrl)) - Number(Boolean(a.artist.artworkUrl))
+      );
+    const best = scored[0]?.artist;
+    if (best) return best;
+    // Providers may fail the artist entity while still returning their songs:
+    // fall back to the lead artist of the best track when it matches the query.
+    const lead = allTracks[0]?.artists[0];
+    if (!lead) return null;
+    const leadName = normalizeText(lead.name);
+    return query.startsWith(leadName) || leadName.startsWith(query) ? lead : null;
+  }, [type, trimmed, localArtists, remoteArtists, allTracks]);
+
+  const spotlightFollowed = spotlightArtist
+    ? followedArtists.some(
+        (artist) => artist.name.trim().toLowerCase() === spotlightArtist.name.trim().toLowerCase()
+      )
+    : false;
+
+  // "Featuring <artist>": albums and playlists already in the result set that
+  // belong to the spotted artist. Real provider items only, never invented.
+  const featuring = useMemo((): FeaturingItem[] => {
+    if (!spotlightArtist) return [];
+    const target = normalizeText(spotlightArtist.name);
+    const items: FeaturingItem[] = [];
+    const seen = new Set<string>();
+    const push = (item: FeaturingItem) => {
+      if (seen.has(item.id)) return;
+      seen.add(item.id);
+      items.push(item);
+    };
+    for (const album of [...localAlbums, ...remoteAlbums]) {
+      if (normalizeText(album.artist?.name ?? '') !== target) continue;
+      push({
+        id: `album:${album.id}`,
+        title: album.title,
+        subtitle: album.artist?.name,
+        artworkUri: album.artworkUrl,
+        onPress: () => navigation.navigate('Album', { id: album.id, title: album.title }),
+      });
+    }
+    for (const playlist of localPlaylists) {
+      if (!normalizeText(playlist.name).includes(target)) continue;
+      push({
+        id: `playlist:${playlist.id}`,
+        title: playlist.name,
+        subtitle: 'Playlist',
+        artworkUri:
+          playlist.coverArtworkUrl ?? playlist.tracks.find((track) => track.artworkUrl)?.artworkUrl,
+        onPress: () => navigation.navigate('LocalPlaylist', { id: playlist.id }),
+      });
+    }
+    for (const playlist of remotePlaylists) {
+      if (!normalizeText(`${playlist.name} ${playlist.owner?.name ?? ''}`).includes(target)) {
+        continue;
+      }
+      push({
+        id: `playlist:${playlist.id}`,
+        title: playlist.name,
+        subtitle: 'Playlist',
+        artworkUri: playlist.artworkUrl,
+        onPress: () => navigation.navigate('Playlist', { id: playlist.id, name: playlist.name }),
+      });
+    }
+    return items.slice(0, 10);
+  }, [spotlightArtist, localAlbums, remoteAlbums, localPlaylists, remotePlaylists, navigation]);
+
   const noResults =
     ready &&
     !search.isLoading &&
@@ -712,6 +852,121 @@ export function SearchScreen() {
                 </View>
               ) : null}
 
+              {data?.correction ? (
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    marginBottom: spacing.md,
+                  }}
+                >
+                  <Ionicons name="sparkles-outline" size={14} color={colors.textMuted} />
+                  <Text variant="small" style={{ color: colors.textSecondary, flex: 1 }}>
+                    Showing results for “{data.correction.corrected}”
+                  </Text>
+                </View>
+              ) : null}
+
+              {spotlightArtist ? (
+                <View
+                  style={{
+                    backgroundColor: colors.card,
+                    borderRadius: radii.lg,
+                    borderWidth: 1,
+                    borderColor: colors.borderSoft,
+                    padding: spacing.md,
+                    marginBottom: spacing.md,
+                  }}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.md }}>
+                    <Pressable
+                      onPress={() => openArtist(spotlightArtist)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Open ${spotlightArtist.name}`}
+                    >
+                      <Artwork uri={spotlightArtist.artworkUrl} size={64} radius={32} />
+                    </Pressable>
+                    <Pressable
+                      onPress={() => openArtist(spotlightArtist)}
+                      style={{ flex: 1 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Open ${spotlightArtist.name}`}
+                    >
+                      <Text variant="headline" numberOfLines={1}>
+                        {spotlightArtist.name}
+                      </Text>
+                      <Text variant="small" style={{ color: colors.textSecondary }}>
+                        Artist
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => toggleFollowArtist(spotlightArtist)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${
+                        spotlightFollowed ? 'Unfollow' : 'Follow'
+                      } ${spotlightArtist.name}`}
+                      style={({ pressed }) => ({
+                        paddingHorizontal: 14,
+                        paddingVertical: 6,
+                        borderRadius: 999,
+                        borderWidth: 1,
+                        borderColor: spotlightFollowed ? colors.accent : colors.borderSoft,
+                        backgroundColor: spotlightFollowed ? colors.accentSoft : 'transparent',
+                        opacity: pressed ? 0.6 : 1,
+                      })}
+                    >
+                      <Text variant="small" style={{ fontWeight: '700' }}>
+                        {spotlightFollowed ? 'Following' : 'Follow'}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => {
+                        const target = normalizeText(spotlightArtist.name);
+                        const artistTracks = allTracks.filter((track) =>
+                          track.artists.some((artist) => normalizeText(artist.name) === target)
+                        );
+                        if (artistTracks.length > 0) {
+                          void playerService.playQueue(artistTracks, 0);
+                        } else {
+                          openArtist(spotlightArtist);
+                        }
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Play ${spotlightArtist.name}`}
+                      style={({ pressed }) => ({
+                        width: 44,
+                        height: 44,
+                        borderRadius: 22,
+                        backgroundColor: colors.accent,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        opacity: pressed ? 0.75 : 1,
+                      })}
+                    >
+                      <Ionicons name="play" size={22} color={colors.onAccent} />
+                    </Pressable>
+                  </View>
+                </View>
+              ) : null}
+
+              {spotlightArtist && featuring.length > 0 ? (
+                <View style={{ marginBottom: spacing.lg }}>
+                  <SectionHeader title={`Featuring ${spotlightArtist.name}`} />
+                  <SectionRail>
+                    {featuring.map((item) => (
+                      <MediaCard
+                        key={item.id}
+                        title={item.title}
+                        subtitle={item.subtitle}
+                        artworkUri={item.artworkUri}
+                        onPress={item.onPress}
+                      />
+                    ))}
+                  </SectionRail>
+                </View>
+              ) : null}
+
               {noResults && !search.isError ? (
                 <EmptyState
                   icon="search-outline"
@@ -728,7 +983,7 @@ export function SearchScreen() {
                 />
               ) : null}
 
-              {topResult ? (
+              {topResult && !spotlightArtist ? (
                 <View style={{ marginTop: spacing.md, marginBottom: spacing.lg }}>
                   <SectionHeader title="Top result" />
                   <SongRow
@@ -816,6 +1071,8 @@ export function SearchScreen() {
                       key={track.id}
                       track={track}
                       subtitle={sourceFor(track)}
+                      showDuration={false}
+                      trailing={<Pill label={trackTypeLabel(track)} />}
                       isCurrent={currentTrack?.id === track.id}
                       isPlaying={playing}
                       selectionMode={selection.active}

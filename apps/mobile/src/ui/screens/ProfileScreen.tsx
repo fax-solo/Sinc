@@ -1,23 +1,26 @@
 import { useMemo, useState, type ComponentProps } from 'react';
-import { Image, Pressable, ScrollView, View } from 'react-native';
+import { Pressable, ScrollView, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '../components/Text';
 import { colors, radii, spacing } from '../theme';
-import {
-  AVATAR_PRESETS,
-  resolveProfileAvatarUri,
-  useProfileStore,
-} from '../../features/profile/profileStore';
+import { useProfileStore } from '../../features/profile/profileStore';
+import { ProfileAvatar } from '../components/ProfileAvatar';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import { useDownloadsStore } from '../../services/library/downloadsStore';
-import { useBackupStore, saveBackupToDevice } from '../../services/backup/backupService';
+import {
+  getBackupStorageAccess,
+  requestBackupStorageAccess,
+  saveBackupToDevice,
+  saveBackupWithPicker,
+  useBackupStore,
+} from '../../services/backup/backupService';
 import { usePersonalizationStore } from '../../services/local/personalizationStore';
 import type { RootStackParamList } from '../../app/navigation/types';
 import { ProfileQuickSheet } from '../components/ProfileQuickSheet';
-import { toast } from '../components/Overlays';
+import { ConfirmDialog, toast } from '../components/Overlays';
 
 export function ProfileScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
@@ -32,6 +35,7 @@ export function ProfileScreen() {
   const isSavingBackup = useBackupStore((state) => state.isSaving);
 
   const [sheetVisible, setSheetVisible] = useState(false);
+  const [backupPermissionVisible, setBackupPermissionVisible] = useState(false);
 
   const completedDownloads = useMemo(
     () => downloads.filter((d) => d.phase === 'completed' && (d.localUri || d.publishedName)),
@@ -67,16 +71,48 @@ export function ProfileScreen() {
     return `${totalMinutes}`;
   }, [totalMinutes]);
 
-  const selectedPreset = AVATAR_PRESETS.find((p) => p.id === profile.avatarId) ?? AVATAR_PRESETS[0];
-  const avatarUri = resolveProfileAvatarUri(profile);
   const accent = profile.accentColor || colors.accent;
 
-  const handleManualBackup = async () => {
+  const saveWithPicker = async () => {
+    const res = await saveBackupWithPicker();
+    if (res.success) {
+      toast('Backup saved to the selected file', 'success');
+      return;
+    }
+    if (!res.cancelled) {
+      toast('Could not save the backup file. Please try again.', 'error');
+    }
+  };
+
+  const saveDirect = async () => {
     const res = await saveBackupToDevice();
     if (res.success) {
       toast('Library & profile backed up to Music/Sinc', 'success');
+      return;
+    }
+    if (res.errorCode === 'STORAGE_PERMISSION_REQUIRED') {
+      await saveWithPicker();
+      return;
+    }
+    toast('Could not save backup. Check storage access and try again.', 'error');
+  };
+
+  const handleManualBackup = async () => {
+    const access = await getBackupStorageAccess();
+    if (access && !access.granted) {
+      setBackupPermissionVisible(true);
+      return;
+    }
+    await saveDirect();
+  };
+
+  const handleAllowBackupAccess = async () => {
+    setBackupPermissionVisible(false);
+    const granted = await requestBackupStorageAccess();
+    if (granted) {
+      await saveDirect();
     } else {
-      toast('Backup completed', 'default');
+      await saveWithPicker();
     }
   };
 
@@ -129,17 +165,7 @@ export function ProfileScreen() {
               accessibilityLabel="Edit profile"
               style={({ pressed }) => ({ opacity: pressed ? 0.85 : 1 })}
             >
-              <Image
-                source={{ uri: avatarUri }}
-                style={{
-                  width: 96,
-                  height: 96,
-                  borderRadius: 48,
-                  backgroundColor: selectedPreset.backgroundColor,
-                  borderWidth: 2,
-                  borderColor: accent,
-                }}
-              />
+              <ProfileAvatar size={96} borderWidth={2} borderColor={accent} />
             </Pressable>
             <Pressable
               onPress={() => navigation.navigate('EditProfile')}
@@ -458,6 +484,15 @@ export function ProfileScreen() {
 
       {/* Quick Menu / Profile Sheet */}
       <ProfileQuickSheet visible={sheetVisible} onClose={() => setSheetVisible(false)} />
+      <ConfirmDialog
+        visible={backupPermissionVisible}
+        title="Allow Sinc storage access?"
+        message="Sinc needs All files access to save backups in Music/Sinc. If you prefer not to allow it, you can still save a backup manually with the system file picker."
+        confirmLabel="Allow access"
+        cancelLabel="Not now"
+        onConfirm={() => void handleAllowBackupAccess()}
+        onCancel={() => setBackupPermissionVisible(false)}
+      />
     </View>
   );
 }

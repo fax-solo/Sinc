@@ -15,8 +15,13 @@ import {
   mapDiscoveryMode,
 } from './tasteProfile';
 import { useLibraryStore } from '../library/libraryStore';
+import { useDownloadsStore } from '../library/downloadsStore';
+import { listeningJournal } from '../history/listeningJournal';
 
 const MAX_STORED_EVENTS = 1000;
+
+/** Suppresses automatic restore-time side effects from the library listener. */
+let syncSuppressed = false;
 
 interface PersonalizationState {
   enabled: boolean;
@@ -110,6 +115,11 @@ export const usePersonalizationStore = create<PersonalizationState>()(
           initialFavoriteArtists: [],
         });
         useLibraryStore.getState().clearRecommendationFeedback();
+        // A reset must actually forget the learned history, not just the
+        // profile view: the journal and aggregated listening stats are the
+        // raw material every engine reads.
+        useLibraryStore.getState().clearListeningStats();
+        listeningJournal.clearAll();
       },
 
       clearEvents: () => {
@@ -118,6 +128,7 @@ export const usePersonalizationStore = create<PersonalizationState>()(
 
       clearAllPersonalization: () => {
         set({
+          enabled: true,
           events: [],
           initialFavoriteGenres: [],
           initialFavoriteArtists: [],
@@ -127,21 +138,30 @@ export const usePersonalizationStore = create<PersonalizationState>()(
         });
         useLibraryStore.getState().clearRecommendationFeedback();
         useLibraryStore.getState().clearHistory();
+        useLibraryStore.getState().clearListeningStats();
+        listeningJournal.clearAll();
       },
 
       getTasteProfile: () => {
         const state = get();
         const library = useLibraryStore.getState();
-        const downloads = library.favoriteTracks; // fallback array
+        const downloadedTracks = useDownloadsStore
+          .getState()
+          .downloads.filter((record) => record.phase === 'completed' && record.track)
+          .map((record) => record.track);
+        // The journal is the richer, deduplicated log (progress checkpoints,
+        // replay, seek-aware durations). Fall back to the store's own ring
+        // buffer for history recorded before the journal existed.
+        const journalEvents = listeningJournal.exportRecords().map((record) => record.event);
         return computeTasteProfile({
-          events: state.events,
+          events: journalEvents.length > 0 ? journalEvents : state.events,
           playStats: library.playStats,
           skipStats: library.skipStats,
           artistPlayStats: library.artistPlayStats,
           favoriteTracks: library.favoriteTracks,
           followedArtists: library.followedArtists,
           followedAlbums: library.followedAlbums,
-          downloadedTracks: downloads,
+          downloadedTracks,
           thumbsUp: library.thumbsUp,
           thumbsDown: library.thumbsDown,
           hiddenTrackIds: library.hiddenTrackIds,
@@ -181,8 +201,19 @@ export const usePersonalizationStore = create<PersonalizationState>()(
   )
 );
 
+export function withPersonalizationSyncSuppressed<T>(fn: () => T): T {
+  const previous = syncSuppressed;
+  syncSuppressed = true;
+  try {
+    return fn();
+  } finally {
+    syncSuppressed = previous;
+  }
+}
+
 // Synchronize explicit library actions (likes, unlikes, follows) into rich listening events
 useLibraryStore.subscribe((state, prev) => {
+  if (syncSuppressed) return;
   if (!usePersonalizationStore.getState().enabled) return;
 
   // Favorite added
@@ -243,6 +274,28 @@ useLibraryStore.subscribe((state, prev) => {
         completionRatio: 0,
       });
     }
+  } else if (state.followedArtists.length < prev.followedArtists.length) {
+    const removed = prev.followedArtists.find(
+      (a) => !state.followedArtists.some((p) => p.id === a.id)
+    );
+    if (removed) {
+      usePersonalizationStore.getState().recordEvent({
+        trackId: `art-${removed.id}`,
+        artistId: removed.id,
+        artistName: removed.name,
+        genres: removed.genres,
+        eventType: 'artist_unfollowed',
+        playbackDurationMs: 0,
+        trackDurationMs: 0,
+        completionRatio: 0,
+      });
+    }
   }
 });
 
+// Turning personalization off must also stop listening-history collection, not
+// just recommendation scoring. Existing history stays until the user resets it.
+listeningJournal.setRecordingEnabled(usePersonalizationStore.getState().enabled);
+usePersonalizationStore.subscribe((state, prev) => {
+  if (state.enabled !== prev.enabled) listeningJournal.setRecordingEnabled(state.enabled);
+});

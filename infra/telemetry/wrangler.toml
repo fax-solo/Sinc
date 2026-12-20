@@ -1,0 +1,13 @@
+name = "sinc-telemetry"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+# Create with: wrangler d1 create sinc-telemetry
+# Then paste the returned database_id here.
+[[d1_databases]]
+binding = "DB"
+database_name = "sinc-telemetry"
+database_id = "8048e41c-87ce-4aa4-b3bc-7a840332c828"
+
+# ADMIN_TOKEN is a secret, never a var:
+#   wrangler secret put ADMIN_TOKEN

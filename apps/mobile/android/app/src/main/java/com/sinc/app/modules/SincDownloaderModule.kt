@@ -93,6 +93,7 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
     artist: String?,
     album: String?,
     mimeType: String,
+    downloadFolder: String?,
   ): SincDownloads.PublishResult =
     SincDownloads.publishAudioFile(
       reactApplicationContext,
@@ -105,6 +106,7 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
       artist,
       album,
       mimeType,
+      downloadFolder,
     )
 
   /** Deletes the public MediaStore copy, preferring the exact tracked URI. */
@@ -167,6 +169,8 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
         ?.getString("artworkUrl")
         ?.trim()
         ?.takeIf { it.isNotEmpty() }
+      // Whitelisted public folder; native defaults to Music/Sinc for old callers.
+      val downloadFolder = metadata?.getString("downloadFolder")
 
       // A resume continues from an existing `.part` with an HTTP Range request;
       // a fresh start drops stale partials (their server-side source may have
@@ -186,6 +190,7 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
         metaArtworkUrl,
         expectedMs,
         previewUrl,
+        downloadFolder,
         resumePart,
         promise,
       )
@@ -215,6 +220,7 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
     metaArtworkUrl: String?,
     expectedMs: Long?,
     previewUrl: String?,
+    downloadFolder: String?,
     allowResume: Boolean,
     promise: Promise,
   ) {
@@ -297,6 +303,7 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
           metaArtworkUrl,
           expectedMs,
           previewUrl,
+          downloadFolder,
           false,
           promise,
         )
@@ -564,6 +571,7 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
                   candidate,
                   candidateName,
                   format.mimeType ?: mimeType,
+                  downloadFolder,
                 )
                 val attempt = SincDownloads.publishIfCurrent(jobId, generation) {
                   publishToPublicStorage(
@@ -575,6 +583,7 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
                     metaArtist,
                     metaAlbum,
                     format.mimeType ?: mimeType,
+                    downloadFolder,
                   )
                 }
                 when {
@@ -611,7 +620,7 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
               return
             }
             if (!outcome.published) {
-              val error = outcome.error ?: "Could not publish to Music/Sinc"
+              val error = outcome.error ?: "Could not publish the download"
               SincDownloads.end(jobId, SincDownloads.OUTCOME_FAILED, error, generation)
               promise.reject("PUBLISH_FAILED", error)
               return

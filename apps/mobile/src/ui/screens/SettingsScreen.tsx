@@ -1,17 +1,13 @@
 import type { ComponentProps } from 'react';
-import {
-  Image,
-  Pressable,
-  ScrollView,
-  View,
-} from 'react-native';
+import { Pressable, ScrollView, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '../components/Text';
 import { colors, radii, spacing } from '../theme';
-import { AVATAR_PRESETS, useProfileStore } from '../../features/profile/profileStore';
+import { useProfileStore } from '../../features/profile/profileStore';
+import { ProfileAvatar } from '../components/ProfileAvatar';
 import { APP_VERSION } from '../../services/updates/appUpdates';
 import type { RootStackParamList } from '../../app/navigation/types';
 
@@ -19,9 +15,6 @@ export function SettingsScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const insets = useSafeAreaInsets();
   const profile = useProfileStore();
-
-  const selectedPreset =
-    AVATAR_PRESETS.find((p) => p.id === profile.avatarId) ?? AVATAR_PRESETS[0];
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
@@ -51,9 +44,7 @@ export function SettingsScreen() {
         >
           <Ionicons name="chevron-back" size={20} color={colors.text} />
         </Pressable>
-        <Text style={{ fontSize: 18, fontWeight: '700', color: colors.text }}>
-          Settings
-        </Text>
+        <Text style={{ fontSize: 18, fontWeight: '700', color: colors.text }}>Settings</Text>
         <View style={{ width: 40 }} />
       </View>
 
@@ -66,7 +57,14 @@ export function SettingsScreen() {
       >
         {/* Account Section */}
         <View style={{ marginBottom: spacing.xl }}>
-          <Text style={{ fontSize: 13, fontWeight: '600', color: colors.textMuted, marginBottom: spacing.sm }}>
+          <Text
+            style={{
+              fontSize: 13,
+              fontWeight: '600',
+              color: colors.textMuted,
+              marginBottom: spacing.sm,
+            }}
+          >
             Account
           </Text>
           <Pressable
@@ -82,16 +80,7 @@ export function SettingsScreen() {
               opacity: pressed ? 0.8 : 1,
             })}
           >
-            <Image
-              source={{ uri: selectedPreset.url }}
-              style={{
-                width: 48,
-                height: 48,
-                borderRadius: 24,
-                backgroundColor: selectedPreset.backgroundColor,
-                marginRight: spacing.md,
-              }}
-            />
+            <ProfileAvatar size={48} style={{ marginRight: spacing.md }} />
             <View style={{ flex: 1 }}>
               <Text style={{ fontSize: 17, fontWeight: '700', color: colors.text }}>
                 {profile.username}
@@ -109,7 +98,14 @@ export function SettingsScreen() {
 
         {/* App Preferences */}
         <View style={{ marginBottom: spacing.xl }}>
-          <Text style={{ fontSize: 13, fontWeight: '600', color: colors.textMuted, marginBottom: spacing.sm }}>
+          <Text
+            style={{
+              fontSize: 13,
+              fontWeight: '600',
+              color: colors.textMuted,
+              marginBottom: spacing.sm,
+            }}
+          >
             App Preferences
           </Text>
           <View
@@ -152,18 +148,20 @@ export function SettingsScreen() {
               title="Privacy"
               onPress={() => navigation.navigate('Security')}
             />
-            <SettingsRow
-              icon="globe-outline"
-              title="Language"
-              value="English"
-              onPress={() => {}}
-            />
+            <SettingsRow icon="globe-outline" title="Language" value="English" onPress={() => {}} />
           </View>
         </View>
 
         {/* About Section */}
         <View style={{ marginBottom: spacing.xl }}>
-          <Text style={{ fontSize: 13, fontWeight: '600', color: colors.textMuted, marginBottom: spacing.sm }}>
+          <Text
+            style={{
+              fontSize: 13,
+              fontWeight: '600',
+              color: colors.textMuted,
+              marginBottom: spacing.sm,
+            }}
+          >
             About
           </Text>
           <View
@@ -212,10 +210,13 @@ function SettingsRow({
         opacity: pressed ? 0.7 : 1,
       })}
     >
-      <Ionicons name={icon} size={20} color={colors.textSecondary} style={{ marginRight: spacing.md }} />
-      <Text style={{ flex: 1, fontSize: 15, fontWeight: '600', color: colors.text }}>
-        {title}
-      </Text>
+      <Ionicons
+        name={icon}
+        size={20}
+        color={colors.textSecondary}
+        style={{ marginRight: spacing.md }}
+      />
+      <Text style={{ flex: 1, fontSize: 15, fontWeight: '600', color: colors.text }}>{title}</Text>
       {value ? (
         <Text style={{ fontSize: 13, color: colors.textMuted, marginRight: spacing.xs }}>
           {value}

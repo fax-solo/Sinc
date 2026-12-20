@@ -17,21 +17,34 @@ describe('isVersionOlder', () => {
   });
 });
 
+const CHECKSUM = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+function releaseAsset(name: string, url = `https://example.com/${name}`) {
+  return { name, browser_download_url: url };
+}
+
 const releasePayload = {
   tag_name: 'v1.2.3',
   name: 'sinc 1.2.3',
   body: 'Release notes',
   published_at: '2026-01-02T03:04:05Z',
-  assets: [
-    {
-      name: 'sinc-1.2.3-10203.apk',
-      browser_download_url: 'https://example.com/sinc-1.2.3-10203.apk',
-    },
-  ],
+  assets: [releaseAsset('sinc-1.2.3-10203.apk'), releaseAsset('sinc-1.2.3-10203.apk.sha256')],
 };
 
-function stubFetchOk(body: unknown) {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => body }));
+function stubFetchOk(
+  body: unknown,
+  checksumText: string | null = `${CHECKSUM}  sinc-1.2.3-10203.apk\n`
+) {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => {
+      if (String(url).endsWith('.sha256')) {
+        if (checksumText == null) return { ok: true, text: async () => '' };
+        return { ok: true, text: async () => checksumText };
+      }
+      return { ok: true, json: async () => body };
+    })
+  );
 }
 
 function stubFetchError() {
@@ -43,22 +56,41 @@ afterEach(() => {
 });
 
 describe('fetchLatestRelease', () => {
-  it('parses the version from the sinc APK asset name', async () => {
+  it('parses the version and SHA-256 checksum from the release assets', async () => {
     stubFetchOk(releasePayload);
     const latest = await fetchLatestRelease();
     expect(latest).toEqual({
       versionName: '1.2.3',
       versionCode: 10203,
       apkUrl: 'https://example.com/sinc-1.2.3-10203.apk',
+      sha256: CHECKSUM,
       notes: 'Release notes',
       publishedAt: '2026-01-02T03:04:05Z',
     });
   });
 
+  it('uppercases checksums safely to lowercase hex', async () => {
+    stubFetchOk(releasePayload, `${CHECKSUM.toUpperCase()}  sinc-1.2.3-10203.apk`);
+    expect((await fetchLatestRelease())?.sha256).toBe(CHECKSUM);
+  });
+
+  it('returns null checksum when the checksum asset is missing or malformed', async () => {
+    stubFetchOk({ ...releasePayload, assets: [releaseAsset('sinc-1.2.3-10203.apk')] });
+    const latest = await fetchLatestRelease();
+    expect(latest?.versionName).toBe('1.2.3');
+    expect(latest?.sha256).toBeNull();
+
+    stubFetchOk(releasePayload, 'not-a-checksum');
+    expect((await fetchLatestRelease())?.sha256).toBeNull();
+
+    stubFetchOk(releasePayload, null);
+    expect((await fetchLatestRelease())?.sha256).toBeNull();
+  });
+
   it('returns null when no release asset matches the sync name', async () => {
     stubFetchOk({
       ...releasePayload,
-      assets: [{ name: 'app-universal.apk', browser_download_url: 'https://example.com/x.apk' }],
+      assets: [releaseAsset('app-universal.apk', 'https://example.com/x.apk')],
     });
     expect(await fetchLatestRelease()).toBeNull();
   });
@@ -86,10 +118,8 @@ describe('checkForUpdates', () => {
     stubFetchOk({
       ...releasePayload,
       assets: [
-        {
-          name: `sinc-${APP_VERSION}-99.apk`,
-          browser_download_url: 'https://example.com/old.apk',
-        },
+        releaseAsset(`sinc-${APP_VERSION}-99.apk`, 'https://example.com/old.apk'),
+        releaseAsset(`sinc-${APP_VERSION}-99.apk.sha256`, 'https://example.com/old.apk.sha256'),
       ],
     });
     const result = await checkForUpdates();

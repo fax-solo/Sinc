@@ -1,10 +1,5 @@
 import { useMemo, useState } from 'react';
-import {
-  Image,
-  Pressable,
-  RefreshControl,
-  View,
-} from 'react-native';
+import { Pressable, RefreshControl, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation } from '@react-navigation/native';
@@ -21,12 +16,16 @@ import { useAuthStore } from '../../features/auth/authStore';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import { useDownloadsStore } from '../../services/library/downloadsStore';
 import { useUpdateStore } from '../../features/updates/updateStore';
-import { useNotificationStore, selectUnreadCount } from '../../features/notifications/notificationStore';
+import {
+  useNotificationStore,
+  selectUnreadCount,
+} from '../../features/notifications/notificationStore';
 import { selectCurrentTrack, usePlayerStore } from '../../services/player/playerStore';
 import { playerService } from '../../services/player/PlayerService';
 import { openSongMenu } from '../songMenu/songMenuStore';
 import { playlistArtworkUrl } from '../../components/PlaylistCover';
-import { AVATAR_PRESETS, useProfileStore } from '../../features/profile/profileStore';
+import { useProfileStore } from '../../features/profile/profileStore';
+import { ProfileAvatar } from '../components/ProfileAvatar';
 import { TastePickerModal } from '../components/TastePickerModal';
 import { usePersonalizationStore } from '../../services/local/personalizationStore';
 import type { RootStackParamList } from '../../app/navigation/types';
@@ -55,7 +54,6 @@ export function HomeScreen() {
   const authUsername = useAuthStore((state) => state.user.username);
   const profile = useProfileStore();
   const username = profile.username || authUsername;
-  const avatarPreset = AVATAR_PRESETS.find((p) => p.id === profile.avatarId) ?? AVATAR_PRESETS[0];
   const unread = useNotificationStore(selectUnreadCount);
   const { home, personalized, sections } = useHomeFeed();
   const recentlyPlayed = useLibraryStore((state) => state.recentlyPlayed);
@@ -71,6 +69,10 @@ export function HomeScreen() {
   const updateStatus = useUpdateStore((state) => state.softStatus);
   const bannerDismissedFor = useUpdateStore((state) => state.bannerDismissedFor);
   const dismissUpdateBanner = useUpdateStore((state) => state.dismissBanner);
+  const installStatus = useUpdateStore((state) => state.installStatus);
+  const downloadPercent = useUpdateStore((state) => state.downloadPercent);
+  const installError = useUpdateStore((state) => state.installError);
+  const startUpdate = useUpdateStore((state) => state.startUpdate);
   const onboardingCompleted = usePersonalizationStore((state) => state.onboardingCompleted);
   const [pickerDismissed, setPickerDismissed] = useState(false);
 
@@ -81,7 +83,8 @@ export function HomeScreen() {
     favoriteTracks.length === 0;
 
   const mixes = useMemo(
-    () => sections.flatMap((section) => (section.kind === 'mixes' ? section.mixes : [])).slice(0, 8),
+    () =>
+      sections.flatMap((section) => (section.kind === 'mixes' ? section.mixes : [])).slice(0, 8),
     [sections]
   );
   const downloadedIds = useMemo(
@@ -119,13 +122,9 @@ export function HomeScreen() {
   const featuredMix = mixes.find((mix) => mix.tracks.length > 0);
   const featuredTracks =
     featuredMix?.tracks ??
-    (visibleRecent.length > 0
-      ? visibleRecent.slice(0, 12)
-      : visibleFavorites.slice(0, 12));
+    (visibleRecent.length > 0 ? visibleRecent.slice(0, 12) : visibleFavorites.slice(0, 12));
   const featuredUri =
-    featuredMix?.artworkUrl ??
-    featuredTracks[0]?.artworkUrl ??
-    visibleFavorites[0]?.artworkUrl;
+    featuredMix?.artworkUrl ?? featuredTracks[0]?.artworkUrl ?? visibleFavorites[0]?.artworkUrl;
   const featuredFallback: 'recent' | 'liked' | 'empty' = featuredMix
     ? 'empty'
     : visibleRecent.length > 0
@@ -153,7 +152,10 @@ export function HomeScreen() {
     featuredTracks.some((track) => track.id === currentTrack.id);
   const featuredEmpty = featuredTracks.length === 0;
 
-  const loading = (home.isLoading || personalized.isLoading) && sections.length === 0 && recentlyPlayed.length === 0;
+  const loading =
+    (home.isLoading || personalized.isLoading) &&
+    sections.length === 0 &&
+    recentlyPlayed.length === 0;
   const errored = sections.length === 0 && recentlyPlayed.length === 0 && home.isError;
 
   const refresh = () => {
@@ -211,17 +213,31 @@ export function HomeScreen() {
       <Screen>
         <ErrorState
           title="Home could not load"
-          message={home.error instanceof Error ? home.error.message : 'Check your connection and try again.'}
+          message={
+            home.error instanceof Error
+              ? home.error.message
+              : 'Check your connection and try again.'
+          }
           onRetry={refresh}
         />
       </Screen>
     );
   }
 
-  const initials = username.slice(0, 1).toUpperCase() || 'S';
-
   return (
-    <Screen scroll padded={false} scrollProps={{ refreshControl: <RefreshControl refreshing={home.isRefetching || personalized.isRefetching} onRefresh={refresh} tintColor={colors.accent} /> }}>
+    <Screen
+      scroll
+      padded={false}
+      scrollProps={{
+        refreshControl: (
+          <RefreshControl
+            refreshing={home.isRefetching || personalized.isRefetching}
+            onRefresh={refresh}
+            tintColor={colors.accent}
+          />
+        ),
+      }}
+    >
       <View style={{ paddingHorizontal: 20 }}>
         <View
           style={{
@@ -267,7 +283,14 @@ export function HomeScreen() {
                     justifyContent: 'center',
                   }}
                 >
-                  <Text style={{ fontSize: 9, lineHeight: 12, fontWeight: '800', color: colors.onAccent }}>
+                  <Text
+                    style={{
+                      fontSize: 9,
+                      lineHeight: 12,
+                      fontWeight: '800',
+                      color: colors.onAccent,
+                    }}
+                  >
                     {unread > 9 ? '9+' : unread}
                   </Text>
                 </View>
@@ -282,22 +305,10 @@ export function HomeScreen() {
                 height: 40,
                 borderRadius: 20,
                 overflow: 'hidden',
-                backgroundColor: avatarPreset?.backgroundColor ?? colors.accent,
-                alignItems: 'center',
-                justifyContent: 'center',
                 opacity: pressed ? 0.72 : 1,
               })}
             >
-              {avatarPreset?.url ? (
-                <Image
-                  source={{ uri: avatarPreset.url }}
-                  style={{ width: 40, height: 40, borderRadius: 20 }}
-                />
-              ) : (
-                <Text variant="bodyStrong" style={{ color: colors.onAccent, fontWeight: '800' }}>
-                  {initials}
-                </Text>
-              )}
+              <ProfileAvatar size={40} />
             </Pressable>
           </View>
         </View>
@@ -332,10 +343,41 @@ export function HomeScreen() {
               <View style={{ flex: 1 }}>
                 <Text variant="bodyStrong">Sinc {latestRelease.versionName} is available</Text>
                 <Text variant="caption" numberOfLines={1}>
-                  A new release is ready to download.
+                  A new release is ready to install in place.
                 </Text>
               </View>
             </View>
+            {installStatus === 'downloading' && downloadPercent >= 0 ? (
+              <View
+                style={{
+                  height: 4,
+                  borderRadius: 2,
+                  backgroundColor: colors.input,
+                  overflow: 'hidden',
+                }}
+              >
+                <View
+                  style={{
+                    width: `${downloadPercent}%`,
+                    height: '100%',
+                    backgroundColor: colors.accent,
+                  }}
+                />
+              </View>
+            ) : null}
+            {installStatus === 'needs-permission' ? (
+              <Text variant="caption" color="textSecondary">
+                Allow installs from Sinc in Settings, then tap Install update.
+              </Text>
+            ) : installStatus === 'error' && installError ? (
+              <Text variant="caption" color="error">
+                {installError}
+              </Text>
+            ) : installStatus === 'downloaded' && installError ? (
+              <Text variant="caption" color="textSecondary">
+                {installError}
+              </Text>
+            ) : null}
             <View
               style={{
                 flexDirection: 'row',
@@ -350,8 +392,22 @@ export function HomeScreen() {
                 onPress={dismissUpdateBanner}
               />
               <TextButton
-                label="View update"
-                onPress={() => navigation.navigate('About')}
+                label={
+                  installStatus === 'downloading'
+                    ? downloadPercent >= 0
+                      ? `Updating ${downloadPercent}%`
+                      : 'Updating…'
+                    : installStatus === 'verifying'
+                      ? 'Verifying…'
+                      : installStatus === 'installing'
+                        ? 'Opening installer…'
+                        : installStatus === 'downloaded' || installStatus === 'needs-permission'
+                          ? 'Install update'
+                          : installStatus === 'error'
+                            ? 'Try again'
+                            : 'Update now'
+                }
+                onPress={() => void startUpdate()}
               />
             </View>
           </View>
@@ -391,7 +447,12 @@ export function HomeScreen() {
               title="Made for you"
               subtitle="Mixes shaped by your listening"
               actionLabel="See all"
-              onAction={() => navigation.navigate('BrowseCategory', { kind: 'made-for-you', title: 'Made for you' })}
+              onAction={() =>
+                navigation.navigate('BrowseCategory', {
+                  kind: 'made-for-you',
+                  title: 'Made for you',
+                })
+              }
             />
             <SectionRail>
               {mixes.map((mix) => (
@@ -576,15 +637,20 @@ export function HomeScreen() {
           />
         ) : null}
 
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: spacing.md }}>
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 6,
+            paddingVertical: spacing.md,
+          }}
+        >
           <Ionicons name="leaf-outline" size={13} color={colors.textMuted} />
           <Text variant="caption">Made on your device by Sinc</Text>
         </View>
       </View>
-      <TastePickerModal
-        visible={showTastePicker}
-        onDismiss={() => setPickerDismissed(true)}
-      />
+      <TastePickerModal visible={showTastePicker} onDismiss={() => setPickerDismissed(true)} />
     </Screen>
   );
 }

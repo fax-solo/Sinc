@@ -41,6 +41,8 @@ keytool -genkeypair \
   -dname "CN=Sinc, OU=Sinc, O=Sinc, L=Internet, ST=Internet, C=US"
 
 base64="$(base64 "$KEYSTORE" | tr -d '\n')"
+fingerprint="$(keytool -list -v -keystore "$KEYSTORE" -storepass "$password" -alias "$alias" \
+  | awk '/SHA256:/ {print $2; exit}')"
 
 cat <<EOF
 
@@ -49,7 +51,10 @@ SINC_KEYSTORE_BASE64=$base64
 SINC_KEYSTORE_PASSWORD=$password
 SINC_KEY_ALIAS=$alias
 
+Keystore SHA-256 fingerprint: $fingerprint
 Keystore saved to: $KEYSTORE
 Keep the file and passwords safe (e.g. in a password manager). Once the secrets
 are in GitHub you may delete $KEYSTORE; only the secrets matter for CI.
+Every future Sinc release MUST be signed with this exact keystore, otherwise
+existing installs cannot update over the app.
 EOF

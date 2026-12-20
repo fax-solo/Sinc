@@ -7,6 +7,7 @@ import { useDownloadsStore, type DownloadPhase } from '../../services/library/do
 import { useUpdateStore } from '../updates/updateStore';
 import { usePreferencesStore } from '../preferences/preferencesStore';
 import { useNotificationStore } from './notificationStore';
+import { useBackupStore } from '../../services/backup/backupService';
 
 let started = false;
 const seenDownloadPhases = new Map<string, DownloadPhase>();
@@ -65,6 +66,14 @@ export function initNotificationCenter(): void {
   syncDownloads(useDownloadsStore.getState(), false);
   syncUpdate(useUpdateStore.getState());
 
-  useDownloadsStore.subscribe((state) => syncDownloads(state, true));
+  useDownloadsStore.subscribe((state) => {
+    if (useBackupStore.getState().isRestoring) {
+      // Restoring a backup must not replay old downloads as new notifications;
+      // seed the phase cache so later subscriptions stay quiet for them.
+      syncDownloads(state, false);
+      return;
+    }
+    syncDownloads(state, true);
+  });
   useUpdateStore.subscribe((state) => syncUpdate(state));
 }

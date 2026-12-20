@@ -24,12 +24,31 @@ import { useDownloadProgressStore } from './downloadProgressStore';
 import {
   findArchiveSource,
   extensionForDownloadSource,
+  findAudiusSource,
   findFmaSource,
   findJamendoSource,
   searchTitle,
   type LocalDownloadSource,
 } from '../providers/download-source';
 import { resolvePreviewUrl } from '../providers/preview';
+import { useProfileStore } from '../../features/profile/profileStore';
+import { validateDownloadDuration } from './downloadValidation';
+export * from './downloadValidation';
+import {
+  classifyDownloadFailure,
+  downloadFailureMessage,
+  DOWNLOAD_FAILURE_CATEGORIES,
+  errorCode,
+  httpStatusFromError,
+  isAudioMismatchError,
+  isCancelledDownloadError,
+  isTransientDownloadError,
+  isTransientHttpStatus,
+  isUnreachableNetworkError,
+  isVerificationInfraError,
+  type DownloadFailureCategory,
+} from './downloadErrors';
+export * from './downloadErrors';
 
 export type DownloadPhase =
   | 'queued'
@@ -56,34 +75,6 @@ export type DownloadRequestType = 'individual' | 'bulk';
 
 /** Content verification outcome recorded on a completed download. */
 export type DownloadVerificationStatus = 'verified' | 'unverified';
-
-/**
- * Why a download attempt ended. Persisted so a restart (or the retry button)
- * can tell a transient transfer failure from a file/metadata problem instead
- * of blindly downloading the same song again.
- */
-export type DownloadFailureCategory =
-  | 'DOWNLOAD_FAILED'
-  | 'FILE_MISSING'
-  | 'FILE_EMPTY'
-  | 'FILE_UNREADABLE'
-  | 'NO_AUDIO_STREAM'
-  | 'METADATA_UNAVAILABLE'
-  | 'DURATION_MISMATCH'
-  | 'PUBLICATION_FAILED'
-  | 'VERIFICATION_FAILED';
-
-export const DOWNLOAD_FAILURE_CATEGORIES: ReadonlySet<string> = new Set([
-  'DOWNLOAD_FAILED',
-  'FILE_MISSING',
-  'FILE_EMPTY',
-  'FILE_UNREADABLE',
-  'NO_AUDIO_STREAM',
-  'METADATA_UNAVAILABLE',
-  'DURATION_MISMATCH',
-  'PUBLICATION_FAILED',
-  'VERIFICATION_FAILED',
-]);
 
 /** True while a record still owns a queue slot or a native transfer. */
 export function isDownloadInProgress(phase: DownloadPhase): boolean {
@@ -206,6 +197,8 @@ interface DownloadsState {
   ) => Promise<void>;
   setPhaseTransfer: (jobId: string) => void;
   removeDownload: (jobId: string) => Promise<void>;
+  /** Queues an arbitrary http(s) URL (audio file or supported page) as a track. */
+  importFromUrl: (url: string, title?: string) => Promise<void>;
   resumeInFlight: () => Promise<void>;
   /** Re-runs jobs parked by connection loss; called on reconnect. */
   resumeWaiting: () => Promise<void>;
@@ -609,7 +602,31 @@ export function normalizePersistedDownloads(value: unknown): DownloadRecord[] {
 }
 
 export function jobIdForTrack(track: CanonicalTrack): string {
-  return `dl-${shortHash(track.id)}-${shortHash(track.artists[0]?.name ?? '')}`;
+  // Canonical id only: an artist rename/re-tag must not fork a second job (and
+  // a second published file) for the same song.
+  return `dl-${shortHash(track.id)}`;
+}
+
+/** Builds a synthetic library track for an arbitrary import URL. */
+export function trackForImportedUrl(url: string, title?: string): CanonicalTrack {
+  const decode = (value: string): string => {
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return value;
+    }
+  };
+  const raw =
+    title?.trim() || decode(url.split('/').pop()?.split('?')[0] ?? '').trim() || 'Imported audio';
+  const display = raw.replace(/\.[a-z0-9]{2,5}$/i, '').trim() || 'Imported audio';
+  return {
+    id: `url:${shortHash(url)}`,
+    title: display,
+    artists: [{ id: 'imported', name: 'Imported', providerIds: {}, genres: [] }],
+    durationMs: 0,
+    providerIds: { url },
+    explicit: false,
+  };
 }
 
 /** Tries direct keyless/keyed sources in order (Archive -> Jamendo -> FMA). */
@@ -628,12 +645,17 @@ async function findDirectSourceUncached(
     }
   };
 
-  const archive = await attempt(() => findArchiveSource(track));
+  const archive = await attempt(() =>
+    findArchiveSource(track, useProfileStore.getState().downloadQuality)
+  );
   if (archive) return archive;
   const jamendo = await attempt(() => findJamendoSource(track, config.jamendoClientId));
   if (jamendo) return jamendo;
   const fma = await attempt(() => findFmaSource(track, config.fmaApiKey));
   if (fma) return fma;
+  // Free, artist-uploaded catalog; only probed when the track came from there.
+  const audiusSource = await attempt(() => findAudiusSource(track));
+  if (audiusSource) return audiusSource;
 
   // A provider outage is not a proven miss. Throwing keeps the 20-minute miss
   // cache clean and lets the outer retry loop try again instead of claiming
@@ -671,11 +693,14 @@ const directJobSources = new Map<string, LocalDownloadSource>();
 /** Cache-aware miss wrapper: a track with no direct source must not re-probe
  * for 20 minutes — retries and re-taps go straight to the yt-dlp engine. */
 export async function findDirectSource(track: CanonicalTrack): Promise<LocalDownloadSource | null> {
-  const missAt = directMissAt.get(track.id);
+  // Quality is part of the key: a miss for one quality tier must not hide a
+  // different tier's better container for 20 minutes.
+  const missKey = `${track.id}:${useProfileStore.getState().downloadQuality}`;
+  const missAt = directMissAt.get(missKey);
   if (missAt && Date.now() - missAt < DIRECT_MISS_TTL_MS) return null;
   const source = await findDirectSourceUncached(track);
-  if (source) directMissAt.delete(track.id);
-  else directMissAt.set(track.id, Date.now());
+  if (source) directMissAt.delete(missKey);
+  else directMissAt.set(missKey, Date.now());
   return source;
 }
 
@@ -721,9 +746,14 @@ export function formatYtSpeed(token: string | null | undefined): string | null {
 // unit tests running in Node — where react-native can't load — treat the
 // device as online instead of crashing on import.
 
+interface NetInfoStateLike {
+  isConnected: boolean | null;
+  type?: string | null;
+}
+
 interface NetInfoLike {
-  fetch(): Promise<{ isConnected: boolean | null }>;
-  addEventListener(listener: (state: { isConnected: boolean | null }) => void): () => void;
+  fetch(): Promise<NetInfoStateLike>;
+  addEventListener(listener: (state: NetInfoStateLike) => void): () => void;
 }
 
 function loadNetInfo(): NetInfoLike | null {
@@ -738,10 +768,43 @@ function loadNetInfo(): NetInfoLike | null {
   }
 }
 
-/** Jobs parked while the connection is down; resumed automatically on reconnect. */
+/** Jobs parked while the connection is down or violates the Wi-Fi policy. */
 const waitingForConnection = new Set<string>();
 let netListenerInstalled = false;
 let deviceOnline = true;
+let deviceOnWifi = true;
+
+const WIFI_CONNECTION_TYPES = new Set(['wifi', 'ethernet', 'unknown']);
+
+function applyConnectionState(state: NetInfoStateLike): void {
+  deviceOnline = state.isConnected ?? true;
+  // Unknown transport is treated as unmetered: only a known cellular/metered
+  // type may block a Wi-Fi-only download.
+  deviceOnWifi = !state.type || WIFI_CONNECTION_TYPES.has(state.type);
+}
+
+function wifiOnlyRequested(): boolean {
+  return useProfileStore.getState().downloadOnWifiOnly;
+}
+
+/** Why a download may not start right now, or null when it may. */
+function connectionParkReason(): string | null {
+  if (!deviceOnline) return 'Waiting for connection…';
+  if (!deviceOnWifi && wifiOnlyRequested()) return 'Waiting for Wi-Fi…';
+  return null;
+}
+
+async function refreshConnection(): Promise<string | null> {
+  const netInfo = loadNetInfo();
+  if (netInfo) {
+    try {
+      applyConnectionState(await netInfo.fetch());
+    } catch {
+      // Keep the last known state.
+    }
+  }
+  return connectionParkReason();
+}
 
 function ensureNetListener(): void {
   if (netListenerInstalled) return;
@@ -749,18 +812,19 @@ function ensureNetListener(): void {
   const netInfo = loadNetInfo();
   if (!netInfo) return;
   try {
-    netInfo
+    void netInfo
       .fetch()
-      .then((state) => {
-        deviceOnline = state.isConnected ?? true;
-      })
+      .then(applyConnectionState)
       .catch(() => undefined);
     netInfo.addEventListener((state) => {
-      const online = state.isConnected ?? true;
-      const was = deviceOnline;
-      deviceOnline = online;
-      if (online && !was) {
+      const wasReady = connectionParkReason() === null;
+      applyConnectionState(state);
+      const ready = connectionParkReason() === null;
+      if (ready && !wasReady) {
+        void resumePausedForPolicy();
         void useDownloadsStore.getState().resumeWaiting();
+      } else if (!ready && wasReady) {
+        void pauseActiveForPolicy();
       }
     });
   } catch {
@@ -768,466 +832,69 @@ function ensureNetListener(): void {
   }
 }
 
-async function isDeviceOnline(): Promise<boolean> {
-  const netInfo = loadNetInfo();
-  if (!netInfo) return deviceOnline;
-  try {
-    const state = await netInfo.fetch();
-    deviceOnline = state.isConnected ?? true;
-    return deviceOnline;
-  } catch {
-    return deviceOnline;
-  }
-}
+/** Jobs paused only because the network policy changed; auto-resumed later. */
+const pausedForPolicy = new Set<string>();
 
-/** Post-transfer length guards shared by both transfer paths. */
-export const MIN_FULL_TRACK_MS = 45_000;
-export const MAX_UNKNOWN_TRACK_MS = 20 * 60 * 1000;
-export const MIN_DURATION_TOLERANCE_MS = 8_000;
-export const MAX_DURATION_TOLERANCE_MS = 15_000;
-export const DURATION_TOLERANCE_RATIO = 0.04;
-export const TRUNCATED_DURATION_RATIO = 0.5;
-
-export interface ValidationDiagnostic {
-  /**
-   * `validation_unverified` means the file is readable audio but a metadata
-   * signal (usually duration) could not be read. It is NOT a failed file and
-   * must not trigger a redownload; it is published with an honest
-   * "unverified" status instead.
-   */
-  status: 'validation_passed' | 'validation_unverified' | 'validation_failed';
-  reason?:
-    | 'duration_mismatch'
-    | 'truncated_file'
-    | 'incorrect_version'
-    | 'invalid_audio'
-    | 'missing_metadata'
-    | 'metadata_unavailable'
-    | 'ffprobe_failure'
-    | 'post_processing_failure';
-  sourceDuration?: number;
-  downloadedDuration?: number;
-  difference?: number;
-  differencePercentage?: number;
-  validationPolicy: string;
-  fileReadable: boolean;
-  hasAudioStream?: boolean;
-  message?: string;
-}
-
-export function durationToleranceMs(expectedMs: number): number {
-  const calculated = Math.round(expectedMs * DURATION_TOLERANCE_RATIO);
-  return Math.min(MAX_DURATION_TOLERANCE_MS, Math.max(MIN_DURATION_TOLERANCE_MS, calculated));
-}
-
-/**
- * Validates a downloaded file's duration against the source/catalog metadata.
- * Produces structured diagnostic information to distinguish between acceptable
- * intro/outro discrepancies, truncated downloads, incorrect versions, unreadable
- * audio, or missing metadata.
- */
-export function validateDownloadDuration(
-  durationMs: number,
-  expectedDurationMs: number | null | undefined,
-  opts?: { fileReadable?: boolean; hasAudioStream?: boolean }
-): ValidationDiagnostic {
-  const fileReadable = opts?.fileReadable ?? true;
-  const hasAudioStream = opts?.hasAudioStream ?? true;
-  const actualSec = durationMs > 0 ? Math.round((durationMs / 1000) * 100) / 100 : 0;
-  const expectedSec =
-    expectedDurationMs && expectedDurationMs > 0
-      ? Math.round((expectedDurationMs / 1000) * 100) / 100
-      : undefined;
-
-  if (!fileReadable) {
-    return {
-      status: 'validation_failed',
-      reason: 'invalid_audio',
-      sourceDuration: expectedSec,
-      downloadedDuration: actualSec || undefined,
-      validationPolicy: 'duration_tolerance_v2',
-      fileReadable: false,
-      hasAudioStream: false,
-      message: 'Downloaded file is not readable audio',
-    };
-  }
-
-  if (!hasAudioStream) {
-    return {
-      status: 'validation_failed',
-      reason: 'invalid_audio',
-      sourceDuration: expectedSec,
-      downloadedDuration: actualSec,
-      validationPolicy: 'duration_tolerance_v2',
-      fileReadable: true,
-      hasAudioStream: false,
-      message: 'Downloaded file contains no audio stream',
-    };
-  }
-
-  if (!durationMs || durationMs <= 0) {
-    // The file exists, is readable and has an audio stream; only the duration
-    // metadata is missing. That is not evidence of a bad download and must
-    // never delete the file or trigger another transfer. It is published as
-    // unverified with an explicit reason.
-    return {
-      status: 'validation_unverified',
-      reason: 'metadata_unavailable',
-      sourceDuration: expectedSec,
-      downloadedDuration: 0,
-      validationPolicy: 'duration_tolerance_v2',
-      fileReadable: true,
-      hasAudioStream: true,
-      message: 'Audio duration metadata is unavailable; the file is readable audio',
-    };
-  }
-
-  // Evidence-based preview guard: a short file is only suspicious when we
-  // have no reference or the requested track is itself full-length. A
-  // legitimate 20/30/44-second track whose catalog duration agrees with the
-  // file must not be rejected. With no expected duration there is no evidence
-  // that a short file is complete, so keep the conservative floor. This is the
-  // same rule the native layer enforces; do not let one implementation drift.
-  if (
-    durationMs < MIN_FULL_TRACK_MS &&
-    (!expectedDurationMs || expectedDurationMs >= MIN_FULL_TRACK_MS)
-  ) {
-    const diff = expectedSec != null ? Math.max(0, expectedSec - actualSec) : undefined;
-    const diffPct =
-      expectedSec != null
-        ? Math.max(0, ((expectedSec - actualSec) / expectedSec) * 100)
-        : undefined;
-    return {
-      status: 'validation_failed',
-      reason: 'truncated_file',
-      sourceDuration: expectedSec,
-      downloadedDuration: actualSec,
-      difference: diff != null ? Math.round(diff * 100) / 100 : undefined,
-      differencePercentage: diffPct != null ? Math.round(diffPct * 100) / 100 : undefined,
-      validationPolicy: 'duration_tolerance_v2',
-      fileReadable: true,
-      hasAudioStream: true,
-      message: `Audio file is shorter than minimum track length (${actualSec}s < 45s)`,
-    };
-  }
-
-  if (!expectedDurationMs || expectedDurationMs <= 0) {
-    if (durationMs > MAX_UNKNOWN_TRACK_MS) {
-      return {
-        status: 'validation_failed',
-        reason: 'duration_mismatch',
-        downloadedDuration: actualSec,
-        validationPolicy: 'duration_tolerance_v2',
-        fileReadable: true,
-        hasAudioStream: true,
-        message: `Audio exceeds maximum duration for unknown length (${actualSec}s > 1200s)`,
-      };
-    }
-    return {
-      status: 'validation_passed',
-      downloadedDuration: actualSec,
-      validationPolicy: 'duration_tolerance_v2',
-      fileReadable: true,
-      hasAudioStream: true,
-    };
-  }
-
-  // Check severely truncated relative to expected (< 50%)
-  if (durationMs < expectedDurationMs * TRUNCATED_DURATION_RATIO) {
-    const diff = Math.abs(actualSec - expectedSec!);
-    const diffPct = (diff / expectedSec!) * 100;
-    return {
-      status: 'validation_failed',
-      reason: 'truncated_file',
-      sourceDuration: expectedSec,
-      downloadedDuration: actualSec,
-      difference: Math.round(diff * 100) / 100,
-      differencePercentage: Math.round(diffPct * 100) / 100,
-      validationPolicy: 'duration_tolerance_v2',
-      fileReadable: true,
-      hasAudioStream: true,
-      message: 'Downloaded audio is severely truncated (< 50% of expected duration)',
-    };
-  }
-
-  const diffMs = Math.abs(durationMs - expectedDurationMs);
-  const diffSec = Math.round((diffMs / 1000) * 100) / 100;
-  const diffPct = Math.round((diffSec / expectedSec!) * 10000) / 100;
-  const tolerance = durationToleranceMs(expectedDurationMs);
-
-  if (diffMs > tolerance) {
-    const reason = diffPct > 20 || diffSec > 30 ? 'incorrect_version' : 'duration_mismatch';
-    return {
-      status: 'validation_failed',
-      reason,
-      sourceDuration: expectedSec,
-      downloadedDuration: actualSec,
-      difference: diffSec,
-      differencePercentage: diffPct,
-      validationPolicy: 'duration_tolerance_v2',
-      fileReadable: true,
-      hasAudioStream: true,
-      message: `Duration difference (${diffSec}s, ${diffPct}%) exceeds tolerance (${tolerance / 1000}s)`,
-    };
-  }
-
-  return {
-    status: 'validation_passed',
-    sourceDuration: expectedSec,
-    downloadedDuration: actualSec,
-    difference: diffSec,
-    differencePercentage: diffPct,
-    validationPolicy: 'duration_tolerance_v2',
-    fileReadable: true,
-    hasAudioStream: true,
-  };
-}
-
-/**
- * A finished direct-source file whose probed length is this far off the
- * expected track is a preview/compilation segment or the wrong song: reject.
- * Uses the configurable validateDownloadDuration policy.
- */
-export function isBadDownloadDuration(
-  durationMs: number,
-  expectedDurationMs: number | null | undefined
-): boolean {
-  return validateDownloadDuration(durationMs, expectedDurationMs).status === 'validation_failed';
-}
-
-/**
- * "Fails to download" triage: transient errors are retried automatically;
- * definitive ones (HTTP 4xx, validation failures) are surfaced immediately.
- * The native layer throws `HTTP_<code>` for bad statuses and bare
- * IOException/socket text for connection problems; the yt-dlp path throws
- * "yt-dlp timed out" or the last stderr line.
- */
-export function isUnreachableNetworkError(err: unknown): boolean {
-  const raw = err instanceof Error ? err.message : String(err ?? '');
-  return /network unreachable|no address associated|name resolution|handshake operation|software caused connection abort|unreachable during the source lookup/i.test(
-    raw
+/** Stops running transfers when Wi-Fi-only is active and Wi-Fi went away. */
+async function pauseActiveForPolicy(): Promise<void> {
+  if (connectionParkReason() === null) return;
+  const store = useDownloadsStore.getState();
+  const targets = store.downloads.filter(
+    (record) =>
+      record.phase !== 'queued' &&
+      isDownloadInProgress(record.phase) &&
+      !store.pausedIds.has(record.jobId) &&
+      !waitingForConnection.has(record.jobId)
   );
-}
-
-/** The bridge carries structured failures in `code`, often with an empty message. */
-function errorCode(err: unknown): string {
-  return ((err as { code?: string } | null)?.code ?? '').trim();
-}
-
-/** Extracts an HTTP status from either the native code or a legacy message. */
-export function httpStatusFromError(err: unknown): number | null {
-  const message = err instanceof Error ? err.message : String(err ?? '');
-  const candidates = [errorCode(err), message.trim()];
-  for (const candidate of candidates) {
-    const match = /^HTTP_(\d{3})$/i.exec(candidate);
-    if (match) return Number(match[1]);
-    const embedded = /\bHTTP[_ ](\d{3})\b/i.exec(candidate);
-    if (embedded) return Number(embedded[1]);
-  }
-  return null;
-}
-
-/** 408/425/429/5xx are transport hiccups, not a bad file or a dead source. */
-export function isTransientHttpStatus(status: number): boolean {
-  return status === 408 || status === 425 || status === 429 || status >= 500;
-}
-
-export function isTransientDownloadError(err: unknown): boolean {
-  const raw = err instanceof Error ? err.message : String(err ?? '');
-  const message = raw.trim();
-  const code = errorCode(err);
-  if (code === 'PROVIDER_UNAVAILABLE') return true;
-  const status = httpStatusFromError(err);
-  if (status != null) return isTransientHttpStatus(status);
-  const providerStatus = (err as { status?: unknown } | null)?.status;
-  if (typeof providerStatus === 'number' && providerStatus > 0) {
-    return isTransientHttpStatus(providerStatus);
-  }
-  return /timed out|timeout|temporary|temporarily|network|connection|connect\b|socket|econn|eai_again|reset by peer|unexpected end|connection closed|broken pipe|provider request failed|provider unavailable/i.test(
-    message
-  );
-}
-
-const AUDIO_MISMATCH_CODES = new Set(['AUDIO_MISMATCH', 'DOWNLOAD_FINGERPRINT_MISMATCH']);
-
-const VERIFICATION_INFRA_CODES = new Set([
-  'PREVIEW_FETCH_FAILED',
-  'PREVIEW_DECODE_FAILED',
-  'DOWNLOAD_AUDIO_DECODE_FAILED',
-  // Older native builds used one code for all preview-layer failures.
-  'DOWNLOAD_FINGERPRINT_UNAVAILABLE',
-]);
-
-function errorMatches(err: unknown, codes: ReadonlySet<string>): boolean {
-  const code = errorCode(err);
-  if (codes.has(code)) return true;
-  const message = err instanceof Error ? err.message : String(err ?? '');
-  return [...codes].some((candidate) => message.includes(candidate));
-}
-
-/** The audio itself is the wrong recording (as opposed to a decoder failure). */
-export function isAudioMismatchError(err: unknown): boolean {
-  return errorMatches(err, AUDIO_MISMATCH_CODES);
-}
-
-interface ParsedValidationDiagnostic {
-  reason?: string;
-  fileReadable?: boolean;
-  hasAudioStream?: boolean;
-}
-
-/** Native rejects `DOWNLOAD_UNVERIFIED` with the diagnostic JSON as message. */
-function parseValidationDiagnostic(err: unknown): ParsedValidationDiagnostic {
-  const message = err instanceof Error ? err.message : String(err ?? '');
-  const start = message.indexOf('{');
-  if (start >= 0) {
+  for (const record of targets) {
+    pausedForPolicy.add(record.jobId);
     try {
-      const parsed = JSON.parse(message.slice(start)) as Record<string, unknown>;
-      return {
-        reason: typeof parsed.reason === 'string' ? parsed.reason : undefined,
-        fileReadable: typeof parsed.fileReadable === 'boolean' ? parsed.fileReadable : undefined,
-        hasAudioStream:
-          typeof parsed.hasAudioStream === 'boolean' ? parsed.hasAudioStream : undefined,
-      };
+      await store.pauseDownload(record.jobId);
     } catch {
-      // Fall through to the tolerant field scan below.
+      pausedForPolicy.delete(record.jobId);
     }
   }
-  const reason = /"reason"\s*:\s*"([^"]+)"/.exec(message)?.[1];
-  const fileReadable = /"fileReadable"\s*:\s*(true|false)/.exec(message)?.[1];
-  const hasAudioStream = /"hasAudioStream"\s*:\s*(true|false)/.exec(message)?.[1];
-  return {
-    reason,
-    fileReadable: fileReadable === undefined ? undefined : fileReadable === 'true',
-    hasAudioStream: hasAudioStream === undefined ? undefined : hasAudioStream === 'true',
-  };
 }
 
-/**
- * Turns a native/bridge rejection into a stable category. The same physical
- * failure can arrive as a code, a message, or a diagnostic JSON blob, so all
- * three shapes are understood here rather than at every call site.
- */
-export function classifyDownloadFailure(err: unknown): DownloadFailureCategory {
-  const code = errorCode(err).toUpperCase();
-  const message = err instanceof Error ? err.message : String(err ?? '');
-  const lower = message.toLowerCase();
-
-  if (code === 'PUBLISH_FAILED' || lower.includes('publish')) return 'PUBLICATION_FAILED';
-  if (AUDIO_MISMATCH_CODES.has(code) || lower.includes('audio_mismatch')) {
-    return 'VERIFICATION_FAILED';
-  }
-  if (
-    VERIFICATION_INFRA_CODES.has(code) ||
-    /preview_(fetch|decode)_failed|decode_failed/.test(lower)
-  ) {
-    return 'VERIFICATION_FAILED';
-  }
-  if (
-    code === 'DOWNLOAD_UNVERIFIED' ||
-    lower.includes('download_unverified') ||
-    lower.startsWith('{')
-  ) {
-    const diagnostic = parseValidationDiagnostic(err);
-    switch (diagnostic.reason) {
-      case 'ffprobe_failure':
-      case 'missing_metadata':
-      case 'metadata_unavailable':
-        return 'METADATA_UNAVAILABLE';
-      case 'invalid_audio':
-        if (diagnostic.fileReadable === false) return 'FILE_UNREADABLE';
-        if (diagnostic.hasAudioStream === false) return 'NO_AUDIO_STREAM';
-        return 'VERIFICATION_FAILED';
-      case 'truncated_file':
-      case 'duration_mismatch':
-      case 'incorrect_version':
-        return 'DURATION_MISMATCH';
-      default:
-        return 'VERIFICATION_FAILED';
+/** Resumes only the transfers that this policy paused. */
+async function resumePausedForPolicy(): Promise<void> {
+  if (connectionParkReason() !== null) return;
+  const ids = [...pausedForPolicy];
+  pausedForPolicy.clear();
+  for (const jobId of ids) {
+    const store = useDownloadsStore.getState();
+    // A manual resume already happened, or the row finished meanwhile.
+    if (!store.pausedIds.has(jobId)) continue;
+    const record = store.downloads.find((entry) => entry.jobId === jobId);
+    if (!record || record.phase === 'completed' || record.phase === 'failed') continue;
+    try {
+      await store.resumeDownload(jobId);
+    } catch {
+      // Left paused; the user can resume it manually.
     }
   }
-  if (/no audio stream/.test(lower)) return 'NO_AUDIO_STREAM';
-  if (/empty file|zero bytes|file is empty/.test(lower)) return 'FILE_EMPTY';
-  if (/no such file|file not found|missing file|enoent/.test(lower)) return 'FILE_MISSING';
-  if (/not readable|unreadable|invalid audio/.test(lower)) return 'FILE_UNREADABLE';
-  return 'DOWNLOAD_FAILED';
 }
 
-/**
- * Only these categories may re-run a transfer automatically. A metadata or
- * duration verdict describes the finished file; downloading the same song
- * again cannot fix it and used to create duplicate downloads.
- */
-export function isRetryableFailureCategory(category: DownloadFailureCategory): boolean {
-  return category === 'DOWNLOAD_FAILED' || category === 'VERIFICATION_FAILED';
-}
+/** Preflight free-space guard. Storage stats are best-effort: when the native
+ *  probe is unavailable the transfer proceeds and ENOSPC is classified later. */
+const MIN_FREE_SPACE_BYTES = 150 * 1024 * 1024;
 
-/** Preview fetch/decode or full-file decode failed; this is not a mismatch. */
-export function isVerificationInfraError(err: unknown): boolean {
-  return errorMatches(err, VERIFICATION_INFRA_CODES);
-}
-
-/** Any content-verification failure, regardless of the sub-reason. */
-export function isFingerprintError(err: unknown): boolean {
-  return isAudioMismatchError(err) || isVerificationInfraError(err);
-}
-
-/** A code-only bridge rejection still needs a distinct, useful message. */
-function verificationFailureMessage(err: unknown): string {
-  const code = errorCode(err);
-  if (code === 'DOWNLOAD_AUDIO_DECODE_FAILED') {
-    return 'The downloaded audio could not be decoded on this device. No content match was claimed.';
+async function ensureFreeSpace(): Promise<void> {
+  const backup = nativeBridge.backup;
+  if (!backup?.available()) return;
+  try {
+    const stats = await backup.getStorageStats();
+    if (!stats || stats.freeBytes <= 0) return;
+    if (stats.freeBytes >= MIN_FREE_SPACE_BYTES) return;
+    const error = new Error(
+      `Not enough free storage (${Math.round(stats.freeBytes / (1024 * 1024))} MB left). Free up space and retry.`
+    ) as Error & { code?: string };
+    error.code = 'STORAGE_FULL';
+    throw error;
+  } catch (error) {
+    if ((error as { code?: string } | null)?.code === 'STORAGE_FULL') throw error;
+    // Stats are an optimisation, never a reason to block a download.
   }
-  if (code === 'PREVIEW_FETCH_FAILED' || code === 'DOWNLOAD_FINGERPRINT_UNAVAILABLE') {
-    return 'Could not fetch the catalog preview needed to verify this download. Please retry.';
-  }
-  if (code === 'PREVIEW_DECODE_FAILED') {
-    return 'The catalog preview could not be decoded. The downloaded file was not marked as a mismatch.';
-  }
-  if (code === 'PREVIEW_UNAVAILABLE') {
-    return 'No usable catalog preview was available; this download is unverified.';
-  }
-  const message = err instanceof Error ? err.message.trim() : '';
-  if (message) return message;
-  return 'The downloaded audio did not match the selected song. Please try again.';
-}
-
-/** User-facing message for a classified failure (never raw diagnostic JSON). */
-function downloadFailureMessage(err: unknown, category: DownloadFailureCategory): string {
-  switch (category) {
-    case 'METADATA_UNAVAILABLE':
-      return 'The audio downloaded, but its duration metadata could not be read. It will not be downloaded again automatically.';
-    case 'DURATION_MISMATCH': {
-      const diagnostic = parseValidationDiagnostic(err);
-      const detail = diagnostic.reason?.replace(/_/g, ' ');
-      return detail
-        ? `The downloaded audio length does not match this song (${detail}).`
-        : 'The downloaded audio length does not match this song.';
-    }
-    case 'FILE_UNREADABLE':
-      return 'The downloaded file is not readable audio.';
-    case 'NO_AUDIO_STREAM':
-      return 'The downloaded file contains no audio stream.';
-    case 'FILE_EMPTY':
-      return 'The downloaded file is empty.';
-    case 'FILE_MISSING':
-      return 'The downloaded file is missing.';
-    case 'PUBLICATION_FAILED':
-      return err instanceof Error && err.message
-        ? err.message
-        : 'Could not publish the download to Music/Sinc.';
-    case 'VERIFICATION_FAILED':
-      return verificationFailureMessage(err);
-    default:
-      return err instanceof Error && err.message ? err.message : 'Download failed';
-  }
-}
-
-/** A pause/cancel can beat the native action event to JS; never mark it failed. */
-export function isCancelledDownloadError(err: unknown): boolean {
-  const code = (err as { code?: string } | null)?.code ?? '';
-  const message = err instanceof Error ? err.message : String(err ?? '');
-  return code === 'DOWNLOAD_CANCELLED' || /DOWNLOAD_CANCELLED/.test(message);
 }
 
 function sleep(ms: number): Promise<void> {
@@ -1295,8 +962,8 @@ function ensureParkPoller(): void {
       if (current != null) clearInterval(current);
       return;
     }
-    void isDeviceOnline().then((online) => {
-      if (online) void useDownloadsStore.getState().resumeWaiting();
+    void refreshConnection().then((reason) => {
+      if (reason === null) void useDownloadsStore.getState().resumeWaiting();
     });
   }, 60_000) as unknown as { unref?: () => void };
   // Vitest/Node timers keep the process alive; never let the poller block a test run.
@@ -1306,6 +973,18 @@ function ensureParkPoller(): void {
 
 ensureNetListener();
 ensureAppStateResume();
+
+// Lifting the Wi-Fi-only policy releases parked and policy-paused jobs
+// immediately instead of waiting for the 60s poller.
+useProfileStore.subscribe((state, previous) => {
+  if (previous.downloadOnWifiOnly === state.downloadOnWifiOnly) return;
+  if (state.downloadOnWifiOnly) {
+    void pauseActiveForPolicy();
+  } else {
+    void resumePausedForPolicy();
+    void useDownloadsStore.getState().resumeWaiting();
+  }
+});
 
 export const useDownloadsStore = create<DownloadsState>()(
   persist(
@@ -1335,6 +1014,17 @@ export const useDownloadsStore = create<DownloadsState>()(
         });
         useDownloadProgressStore.getState().clearProgress(jobId);
         ackNativeJob(jobId);
+      };
+
+      /** Parks a job when the connection or Wi-Fi policy forbids starting it. */
+      const parkForConnection = async (jobId: string): Promise<boolean> => {
+        const reason = await refreshConnection();
+        if (!reason) return false;
+        waitingForConnection.add(jobId);
+        upsert(jobId, { phase: 'source', error: reason, retryAt: undefined });
+        useDownloadProgressStore.getState().setSpeed(jobId, null);
+        ensureParkPoller();
+        return true;
       };
 
       /**
@@ -1427,8 +1117,10 @@ export const useDownloadsStore = create<DownloadsState>()(
         getDownload: (trackId) => get().downloads.find((d) => d.track.id === trackId),
 
         downloadTrack: async (track, opts) => {
-          const jobId = jobIdForTrack(track);
           const existing = get().getDownload(track.id);
+          // Reuse the persisted id for rows created before the id scheme was
+          // simplified, so an upgrade never forks a duplicate job.
+          const jobId = existing?.jobId ?? jobIdForTrack(track);
           // An explicit tap/resume replaces the persisted backoff timer.
           clearRetryTimer(jobId);
           // A completed row is terminal only while its file still exists. A
@@ -1458,9 +1150,9 @@ export const useDownloadsStore = create<DownloadsState>()(
           const carriedAttempts =
             existing && existing.phase !== 'failed' ? (existing.attempts ?? 0) : 0;
 
-          // Bulk imports only use licensed/direct sources. A bulk request can
-          // never be converted into an engine fallback by a retry, a queue
-          // default, or a caller passing allowEngine by mistake.
+          // Bulk requests may fall back to the engine when nothing licensed
+          // exists, but an explicit allowEngine:false is persisted and honored
+          // by retries as well (Retry All passes the stored policy).
           const priority = opts?.priority ?? 'user';
           const requestType: DownloadRequestType =
             opts?.requestType ?? (priority === 'bulk' ? 'bulk' : 'individual');
@@ -1521,6 +1213,50 @@ export const useDownloadsStore = create<DownloadsState>()(
             // A pause/cancel during a slow provider search must not start a
             // fresh native transfer afterwards.
             if (stopped()) throw new Error('Download stopped');
+            await ensureFreeSpace();
+            // Arbitrary URL imports carry the link on the synthetic track. The
+            // native engine decides whether it is a direct audio file or a
+            // supported page, and still runs tagging/validation/publication.
+            const urlImport = track.providerIds.url;
+            if (urlImport) {
+              if (!nativeBridge.yt.available()) {
+                throw new Error('The on-device media engine is not linked (yt-dlp).');
+              }
+              upsert(jobId, {
+                phase: 'source',
+                progress: 10,
+                provider: 'url',
+                error: undefined,
+              });
+              const result = await nativeBridge.yt.download(
+                jobId,
+                urlImport,
+                safeFileName(track),
+                null,
+                urlImport,
+                track.title,
+                resumeNext,
+                'Imported',
+                null,
+                null,
+                publicFileName(track),
+                null,
+                useProfileStore.getState().downloadQuality
+              );
+              if (launchToken.get(jobId) !== token) return;
+              if (!result) throw new Error('No downloadable media was found at that link');
+              waitingForConnection.delete(jobId);
+              completeRecord(jobId, {
+                localUri: result.localUri,
+                sizeBytes: result.sizeBytes ?? 0,
+                provider: 'url',
+                verificationStatus: result.verificationStatus ?? 'unverified',
+                verificationReason: result.verificationReason,
+                publishedName: result.publishedName ?? publicFileName(track),
+                publishedUri: result.publishedUri,
+              });
+              return;
+            }
             // Fast path: resolve the preview URL and direct licensed source in
             // parallel instead of blocking direct/yt-dlp resolution on a serial
             // preview lookup RTT.
@@ -1561,6 +1297,7 @@ export const useDownloadsStore = create<DownloadsState>()(
                     publicFileName: publicName,
                     expectedDurationMs: direct.expectedDurationMs,
                     previewUrl: previewUrl ?? undefined,
+                    downloadFolder: useProfileStore.getState().downloadFolder,
                   },
                   resumeDirect
                 );
@@ -1697,7 +1434,9 @@ export const useDownloadsStore = create<DownloadsState>()(
               track.album?.title ?? null,
               track.artworkUrl ?? null,
               publicFileName(track),
-              previewUrl
+              previewUrl,
+              useProfileStore.getState().downloadQuality,
+              useProfileStore.getState().downloadFolder
             );
             if (launchToken.get(jobId) !== token) return;
             if (!result) {
@@ -1721,6 +1460,7 @@ export const useDownloadsStore = create<DownloadsState>()(
             const cleanup = pendingCleanup.get(jobId);
             if (cleanup) await cleanup;
             if (stopped()) return;
+            if (await parkForConnection(jobId)) return;
             upsert(jobId, { phase: 'source', progress: 0, error: undefined });
             for (let attemptIndex = carriedAttempts; ; attemptIndex += 1) {
               try {
@@ -1803,11 +1543,12 @@ export const useDownloadsStore = create<DownloadsState>()(
                 // the job in `source` so it never shows "failed" and
                 // auto-resumes when the link is back (reconnect event, the
                 // park poller, next launch via resumeInFlight).
-                if (!(await isDeviceOnline()) || isUnreachableNetworkError(err)) {
+                const parkReason = await refreshConnection();
+                if (parkReason || isUnreachableNetworkError(err)) {
                   waitingForConnection.add(jobId);
                   upsert(jobId, {
                     phase: 'source',
-                    error: 'Waiting for connection…',
+                    error: parkReason ?? 'Waiting for connection…',
                     retryAt: undefined,
                   });
                   useDownloadProgressStore.getState().setSpeed(jobId, null);
@@ -2008,6 +1749,18 @@ export const useDownloadsStore = create<DownloadsState>()(
           useDownloadProgressStore.getState().setIndeterminate(jobId, true);
         },
 
+        importFromUrl: async (url, title) => {
+          const trimmed = url.trim();
+          if (!/^https?:\/\//i.test(trimmed)) {
+            throw new Error('Enter a valid http(s) link');
+          }
+          await get().downloadTrack(trackForImportedUrl(trimmed, title), {
+            priority: 'user',
+            allowEngine: true,
+            requestType: 'individual',
+          });
+        },
+
         resumeInFlight: async () => {
           const inFlight = get()
             .downloads.filter((d) => isDownloadInProgress(d.phase))
@@ -2056,6 +1809,8 @@ export const useDownloadsStore = create<DownloadsState>()(
 
         resumeWaiting: async () => {
           if (waitingForConnection.size === 0) return;
+          // Parked jobs stay parked while offline or on a disallowed network.
+          if ((await refreshConnection()) !== null) return;
           const ids = [...waitingForConnection];
           waitingForConnection.clear();
           const records: DownloadRecord[] = [];

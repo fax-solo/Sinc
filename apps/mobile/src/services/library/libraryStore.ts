@@ -79,6 +79,7 @@ interface LibraryState {
   unhideArtist: (name: string) => void;
   /** Clears thumbs and hidden items, not listening history. */
   clearRecommendationFeedback: () => void;
+  clearListeningStats: () => void;
   setDiscoveryPreference: (value: number) => void;
 }
 
@@ -514,7 +515,14 @@ export const useLibraryStore = create<LibraryState>()(
           delete thumbsDown[targetId];
           if (value === 'up') thumbsUp[targetId] = Date.now();
           else if (value === 'down') thumbsDown[targetId] = Date.now();
-          return { thumbsUp, thumbsDown };
+          // An explicit "more like this" wipes the accumulated skip strikes so
+          // the song can come back instead of staying blacklisted.
+          let skipStats = state.skipStats;
+          if (value === 'up' && skipStats[targetId] !== undefined) {
+            skipStats = { ...skipStats };
+            delete skipStats[targetId];
+          }
+          return { thumbsUp, thumbsDown, skipStats };
         });
       },
 
@@ -530,13 +538,16 @@ export const useLibraryStore = create<LibraryState>()(
 
       unhideTrack: (trackId) =>
         set((state) => {
-          // Leaving a stale thumbs-down would keep the song filtered even
-          // after the listener explicitly asks to see it again.
+          // Leaving a stale thumbs-down or skip count would keep the song
+          // filtered even after the listener explicitly asks to see it again.
           const thumbsDown = { ...state.thumbsDown };
           delete thumbsDown[trackId];
+          const skipStats = { ...state.skipStats };
+          delete skipStats[trackId];
           return {
             hiddenTrackIds: state.hiddenTrackIds.filter((id) => id !== trackId),
             thumbsDown,
+            skipStats,
           };
         }),
 
@@ -551,6 +562,13 @@ export const useLibraryStore = create<LibraryState>()(
           thumbsDown: {},
           hiddenTrackIds: [],
           hiddenArtistNames: [],
+        }),
+
+      clearListeningStats: () =>
+        set({
+          playStats: {},
+          skipStats: {},
+          artistPlayStats: {},
         }),
 
       setDiscoveryPreference: (value) => set({ discoveryPreference: clamp(value, 0, 1) }),

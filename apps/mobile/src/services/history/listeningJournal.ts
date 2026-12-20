@@ -9,11 +9,7 @@
  * - Recomputes deterministic user taste profile on demand.
  */
 
-import type {
-  DiscoveryMode,
-  ListeningEvent,
-  MusicTasteProfile,
-} from '@sinc/shared';
+import type { DiscoveryMode, ListeningEvent, MusicTasteProfile } from '@sinc/shared';
 import { computeUserTasteProfile } from '@sinc/shared';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
 import { useLibraryStore } from '../library/libraryStore';
@@ -30,9 +26,55 @@ interface StoredJournal {
   records: JournalRecord[];
 }
 
+function isJournalRecord(value: unknown): value is JournalRecord {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Partial<JournalRecord>;
+  if (!record.event || typeof record.event !== 'object') return false;
+  return (
+    typeof record.event.id === 'string' &&
+    typeof record.event.trackId === 'string' &&
+    typeof record.event.eventType === 'string' &&
+    typeof record.synced === 'boolean' &&
+    typeof record.loggedAt === 'number'
+  );
+}
+
 export class ListeningJournalService {
   private inMemoryRecords: JournalRecord[] | null = null;
   private seenIdempotency = new Set<string>();
+  private listeners = new Set<() => void>();
+  /**
+   * When personalization is disabled the journal stops collecting new events.
+   * Existing records stay readable (and restorable); only writes are gated.
+   */
+  private recordingEnabled = true;
+
+  /** Enables or disables collection of new listening events. */
+  setRecordingEnabled(enabled: boolean): void {
+    this.recordingEnabled = enabled;
+  }
+
+  isRecordingEnabled(): boolean {
+    return this.recordingEnabled;
+  }
+
+  /** Notifies subscribers (e.g. auto-backup) after journal data changes. */
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notify(): void {
+    for (const listener of this.listeners) {
+      try {
+        listener();
+      } catch {
+        // Subscriber failures must never break event recording.
+      }
+    }
+  }
 
   private load(): JournalRecord[] {
     if (this.inMemoryRecords !== null) {
@@ -61,9 +103,38 @@ export class ListeningJournalService {
           : records;
       this.inMemoryRecords = trimmed;
       storage.setObject<StoredJournal>(STORAGE_KEYS.LISTENING_JOURNAL, { records: trimmed });
+      this.notify();
     } catch (err) {
       console.warn('Failed to persist listening journal:', err);
     }
+  }
+
+  /** Returns a shallow copy of the persisted journal records for backup. */
+  exportRecords(): JournalRecord[] {
+    return this.load().map((record) => ({
+      ...record,
+      event: { ...record.event },
+    }));
+  }
+
+  /**
+   * Replaces the entire journal from a backup, rebuilding the in-memory cache
+   * and idempotency index so restored events are immediately durable.
+   */
+  replaceAll(records: unknown): void {
+    const valid = Array.isArray(records) ? records.filter(isJournalRecord) : [];
+    const trimmed =
+      valid.length > MAX_JOURNAL_EVENTS ? valid.slice(valid.length - MAX_JOURNAL_EVENTS) : valid;
+    this.inMemoryRecords = trimmed;
+    this.seenIdempotency = new Set(
+      trimmed.map((record) => record.event.idempotencyId || record.event.id)
+    );
+    try {
+      storage.setObject<StoredJournal>(STORAGE_KEYS.LISTENING_JOURNAL, { records: trimmed });
+    } catch (err) {
+      console.warn('Failed to persist restored listening journal:', err);
+    }
+    this.notify();
   }
 
   /**
@@ -71,6 +142,7 @@ export class ListeningJournalService {
    * If an event with the same idempotencyId was already recorded, it is safely ignored.
    */
   append(event: ListeningEvent): boolean {
+    if (!this.recordingEnabled) return false;
     const key = event.idempotencyId || event.id;
     const records = this.load();
 
@@ -162,6 +234,7 @@ export class ListeningJournalService {
     } catch {
       // ignore
     }
+    this.notify();
   }
 
   /**

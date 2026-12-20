@@ -114,7 +114,7 @@ export interface ProfileStore extends UserProfileData {
   resetProfile: () => void;
 }
 
-const DEFAULT_PROFILE: UserProfileData = {
+export const DEFAULT_PROFILE: UserProfileData = {
   username: 'Solo',
   bio: 'Music Lover 🎵',
   avatarId: 'avatar-1',

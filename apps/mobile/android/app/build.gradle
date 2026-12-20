@@ -119,14 +119,26 @@ android {
         // store and the private key. Do not add a separate key password here:
         // keytool silently ignores -keypass for PKCS12, which makes Gradle fail
         // with "Given final block not properly padded" at packageRelease.
+        def releaseKeystoreFile = System.getenv('SINC_KEYSTORE_FILE')
         def releaseStorePassword = System.getenv('SINC_KEYSTORE_PASSWORD')
-        if (releaseStorePassword != null && !releaseStorePassword.isEmpty()) {
+        def releaseKeyAlias = System.getenv('SINC_KEY_ALIAS')
+        if (releaseKeystoreFile && releaseStorePassword && releaseKeyAlias) {
             release {
-                storeFile file(System.getenv('SINC_KEYSTORE_FILE') ?: 'release.keystore')
+                storeFile file(releaseKeystoreFile)
                 storePassword releaseStorePassword
-                keyAlias System.getenv('SINC_KEY_ALIAS') ?: 'sinc'
+                keyAlias releaseKeyAlias
                 keyPassword releaseStorePassword
             }
+        }
+        // Release CI passes -PrequireReleaseSigning=true so a missing secret
+        // fails the build instead of silently publishing a debug-signed APK
+        // that existing installs cannot update over.
+        def requireReleaseSigning =
+            (project.findProperty('requireReleaseSigning') ?: 'false').toString().toBoolean()
+        if (requireReleaseSigning && signingConfigs.findByName('release') == null) {
+            throw new GradleException(
+                'Release signing is required: set SINC_KEYSTORE_FILE, SINC_KEYSTORE_PASSWORD and SINC_KEY_ALIAS.'
+            )
         }
     }
     buildTypes {

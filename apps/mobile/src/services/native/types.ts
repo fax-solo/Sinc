@@ -114,6 +114,8 @@ export interface NativeDownloadMetadata {
   expectedDurationMs?: number;
   /** Trusted catalog preview used for content-level fingerprint verification. */
   previewUrl?: string;
+  /** Public folder for the published copy: Music/Sinc, Downloads/Sinc or Documents/Sinc. */
+  downloadFolder?: string;
 }
 
 export interface NativeDownloaderModule {
@@ -203,7 +205,11 @@ export interface NativeYtModule {
     artworkUrl?: string | null,
     publicFileName?: string | null,
     /** Trusted catalog preview used for content-level fingerprint verification. */
-    previewUrl?: string | null
+    previewUrl?: string | null,
+    /** Profile download-quality preference ('standard' | 'high' | 'lossless'). */
+    quality?: string | null,
+    /** Public folder for the published copy. */
+    downloadFolder?: string | null
   ): Promise<NativeYtDownload | null>;
   /** Deletes a finished download from the yt output dir; optional on old builds. */
   remove?(fileName: string, publicFileName?: string, publishedUri?: string): Promise<void>;
@@ -305,6 +311,39 @@ export interface CacheClearResult {
   freedBytes: number;
 }
 
+export interface BackupStoragePermissionStatus {
+  granted: boolean;
+  /** `all-files` on Android 11+ (MANAGE_EXTERNAL_STORAGE), `legacy` below. */
+  scope: 'all-files' | 'legacy';
+  apiLevel: number;
+}
+
+export interface BackupStoragePermissionResult {
+  granted: boolean;
+}
+
+export interface BackupPickResult {
+  selected: boolean;
+  data?: string;
+  path?: string;
+  sizeBytes?: number;
+}
+
+export interface BackupSavePickerResult {
+  success: boolean;
+  cancelled?: boolean;
+  path: string;
+  timestamp: number;
+  sizeBytes: number;
+}
+
+export interface CustomAvatarReadResult {
+  base64: string;
+  mimeType?: string;
+  fileName?: string;
+  sizeBytes?: number;
+}
+
 export interface NativeBackupModule {
   available(): boolean;
   saveBackup(jsonString: string): Promise<BackupSaveResult>;
@@ -313,6 +352,51 @@ export interface NativeBackupModule {
   getStorageStats(): Promise<StorageStatsResult>;
   clearDownloadCache(): Promise<CacheClearResult>;
   pickImage?(): Promise<string | null>;
+  /** Backup/restore storage access state (All files access on Android 11+). */
+  getStoragePermissionStatus(): Promise<BackupStoragePermissionStatus>;
+  /** Requests the platform storage permission; resolves with the final grant state. */
+  requestStoragePermission(): Promise<BackupStoragePermissionResult>;
+  /** SAF fallback: lets the user pick a backup JSON file when storage access is denied. */
+  pickBackupFile(): Promise<BackupPickResult>;
+  /** SAF fallback: saves the backup through Android's document picker. */
+  saveBackupWithPicker(jsonString: string): Promise<BackupSavePickerResult>;
+  /** Reads custom profile avatar bytes from app-private storage as base64. */
+  readCustomAvatar(): Promise<CustomAvatarReadResult | null>;
+  /** Writes backed-up avatar bytes into app-private storage and returns its file URI. */
+  restoreCustomAvatar(base64: string): Promise<string | null>;
+}
+
+export interface NativeUpdateProgressEvent {
+  phase: 'downloading' | 'verifying' | 'ready';
+  bytesDownloaded: number;
+  bytesTotal: number;
+  /** 0..100, or -1 when Content-Length is unknown. */
+  percent: number;
+}
+
+export interface NativeUpdateDownloadResult {
+  success: boolean;
+  path: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
+export interface NativeUpdateInstallResult {
+  started: boolean;
+  needsPermission: boolean;
+}
+
+export interface NativeUpdateModule {
+  available(): boolean;
+  /** Downloads to app cache and verifies the SHA-256 before resolving. */
+  downloadApk(
+    url: string,
+    expectedSha256: string,
+    versionName: string
+  ): Promise<NativeUpdateDownloadResult>;
+  /** Opens Android's package installer for the verified APK. */
+  installApk(): Promise<NativeUpdateInstallResult>;
+  addProgressListener(listener: (event: NativeUpdateProgressEvent) => void): () => void;
 }
 
 export interface NativeBridge {
@@ -323,6 +407,7 @@ export interface NativeBridge {
   http: NativeHttpModule;
   audioOutput: NativeAudioOutputModule;
   backup: NativeBackupModule;
+  update: NativeUpdateModule;
 }
 
 /** One physical output (speaker, headphones, Bluetooth…) visible to Android. */

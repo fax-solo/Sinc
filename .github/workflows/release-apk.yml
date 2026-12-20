@@ -90,8 +90,8 @@ jobs:
       - name: Verify APP_VERSION in code
         run: |
           if ! grep -q "APP_VERSION = '${VERSION_NAME}'" apps/mobile/src/services/updates/appUpdates.ts; then
-            echo "::warning::Updating APP_VERSION in appUpdates.ts to match ${VERSION_NAME}..."
-            sed -i -E "s/APP_VERSION = '[^']+'/APP_VERSION = '${VERSION_NAME}'/" apps/mobile/src/services/updates/appUpdates.ts
+            echo "::error::APP_VERSION in appUpdates.ts does not match ${VERSION_NAME}. Bump APP_VERSION and commit before releasing."
+            exit 1
           fi
 
       - name: Ensure git tag exists
@@ -109,35 +109,23 @@ jobs:
 
       - name: Prepare release keystore
         run: |
+          for secret in SINC_KEYSTORE_BASE64 SINC_KEYSTORE_PASSWORD SINC_KEY_ALIAS; do
+            if [ -z "${!secret}" ]; then
+              echo "::error::${secret} is not set. Add the release signing secrets (see docs/RELEASING.md); refusing to publish an APK that cannot update over existing installs."
+              exit 1
+            fi
+          done
+
           KEYSTORE_PATH="$GITHUB_WORKSPACE/apps/mobile/android/app/release.keystore"
-          if [ -n "$SINC_KEYSTORE_BASE64" ]; then
-            echo "Decoding repository release keystore secret..."
-            echo "$SINC_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
-            keytool -list \
-              -keystore "$KEYSTORE_PATH" \
-              -storepass "$SINC_KEYSTORE_PASSWORD" \
-              -alias "$SINC_KEY_ALIAS" > /dev/null
-            echo "SINC_KEYSTORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
-            echo "SINC_KEYSTORE_PASSWORD=$SINC_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "SINC_KEY_ALIAS=$SINC_KEY_ALIAS" >> "$GITHUB_ENV"
-          else
-            echo "::warning::SINC_KEYSTORE_BASE64 secret was not set in GitHub Secrets. Generating a release signing key for this build..."
-            TEMP_PASS="sinc-release-ci-build"
-            TEMP_ALIAS="sinc"
-            keytool -genkeypair \
-              -keystore "$KEYSTORE_PATH" \
-              -storetype PKCS12 \
-              -alias "$TEMP_ALIAS" \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -storepass "$TEMP_PASS" \
-              -keypass "$TEMP_PASS" \
-              -dname "CN=Sinc, OU=Sinc, O=Sinc, L=Internet, ST=Internet, C=US"
-            echo "SINC_KEYSTORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
-            echo "SINC_KEYSTORE_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
-            echo "SINC_KEY_ALIAS=$TEMP_ALIAS" >> "$GITHUB_ENV"
-          fi
+          echo "Decoding repository release keystore secret..."
+          echo "$SINC_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+          keytool -list \
+            -keystore "$KEYSTORE_PATH" \
+            -storepass "$SINC_KEYSTORE_PASSWORD" \
+            -alias "$SINC_KEY_ALIAS" > /dev/null
+          echo "SINC_KEYSTORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "SINC_KEYSTORE_PASSWORD=$SINC_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "SINC_KEY_ALIAS=$SINC_KEY_ALIAS" >> "$GITHUB_ENV"
 
       - name: Build release APK
         working-directory: apps/mobile/android
@@ -145,7 +133,33 @@ jobs:
           chmod +x ./gradlew
           ./gradlew :app:assembleRelease \
             -PversionCode="${VERSION_CODE}" \
-            -PversionName="${VERSION_NAME}"
+            -PversionName="${VERSION_NAME}" \
+            -PrequireReleaseSigning=true
+
+      - name: Verify release APK signature
+        run: |
+          APK_SRC="apps/mobile/android/app/build/outputs/apk/release/app-release.apk"
+          KEYSTORE_PATH="$GITHUB_WORKSPACE/apps/mobile/android/app/release.keystore"
+          EXPECTED_CERT=$(keytool -list -v \
+            -keystore "$KEYSTORE_PATH" \
+            -storepass "$SINC_KEYSTORE_PASSWORD" \
+            -alias "$SINC_KEY_ALIAS" \
+            | awk '/SHA256:/ {print $2; exit}' \
+            | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER=$(find "$SDK_ROOT" -path '*/build-tools/*/apksigner' -type f 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner was not found in the Android SDK build-tools."
+            exit 1
+          fi
+          ACTUAL_CERT=$("$APKSIGNER" verify --print-certs "$APK_SRC" \
+            | awk -F': ' '/certificate SHA-256 digest/ {print $2; exit}' \
+            | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          if [ -z "$EXPECTED_CERT" ] || [ "$EXPECTED_CERT" != "$ACTUAL_CERT" ]; then
+            echo "::error::The built APK is not signed with the configured release keystore (expected ${EXPECTED_CERT:-unknown}, got ${ACTUAL_CERT:-unknown}). Refusing to publish."
+            exit 1
+          fi
+          echo "Verified APK signing certificate: $ACTUAL_CERT"
 
       - name: Prepare APK and Checksum
         run: |

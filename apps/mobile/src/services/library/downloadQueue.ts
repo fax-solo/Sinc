@@ -49,8 +49,6 @@ export async function queueTracksForDownload(
     }
     void store.downloadTrack(track, { priority, allowEngine, requestType }).catch(() => undefined);
     queued += 1;
-    // Start jobs at a short cadence so source resolution does not stampede.
-    await new Promise((resolve) => setTimeout(resolve, 350));
   }
   return { queued, skipped };
 }

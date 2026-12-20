@@ -87,7 +87,11 @@ interface EntityAccumulator {
   lastPlayedAt: number;
 }
 
-function getOrInit(map: Map<string, EntityAccumulator>, key: string, name: string): EntityAccumulator {
+function getOrInit(
+  map: Map<string, EntityAccumulator>,
+  key: string,
+  name: string
+): EntityAccumulator {
   const normKey = key.trim().toLowerCase();
   let existing = map.get(normKey);
   if (!existing) {
@@ -385,7 +389,9 @@ export function computeListeningInsights(
       const art = ev.artistName.trim();
       const current = artistMinutes.get(art) ?? { minutes: 0, playCount: 0 };
       current.minutes += durMin;
-      if (ev.eventType === 'track_started' || ev.eventType === 'track_completed') {
+      // Count each play once: a completion also has a start event, so
+      // incrementing on both double-counted every finished song.
+      if (ev.eventType === 'track_started' || ev.eventType === 'track_replayed') {
         current.playCount += 1;
       }
       artistMinutes.set(art, current);
@@ -402,7 +408,7 @@ export function computeListeningInsights(
         if (!gen) continue;
         const current = genreMinutes.get(gen) ?? { minutes: 0, playCount: 0 };
         current.minutes += durMin;
-        if (ev.eventType === 'track_started' || ev.eventType === 'track_completed') {
+        if (ev.eventType === 'track_started' || ev.eventType === 'track_replayed') {
           current.playCount += 1;
         }
         genreMinutes.set(gen, current);
@@ -415,7 +421,7 @@ export function computeListeningInsights(
         artistName: ev.artistName ?? 'Unknown Artist',
         playCount: 0,
       };
-      if (ev.eventType === 'track_started' || ev.eventType === 'track_completed') {
+      if (ev.eventType === 'track_started' || ev.eventType === 'track_replayed') {
         t.playCount += 1;
       }
       trackPlays.set(ev.trackId, t);

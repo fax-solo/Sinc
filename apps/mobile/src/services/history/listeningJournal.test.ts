@@ -2,7 +2,11 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { ListeningEvent } from '@sinc/shared';
 import { listeningJournal } from './listeningJournal';
 
-function makeEvent(id: string, trackId: string, eventType: ListeningEvent['eventType']): ListeningEvent {
+function makeEvent(
+  id: string,
+  trackId: string,
+  eventType: ListeningEvent['eventType']
+): ListeningEvent {
   return {
     id,
     sessionId: `sess-${trackId}`,
@@ -86,5 +90,16 @@ describe('ListeningJournal', () => {
       listeningJournal.append(makeEvent(`e-${i}`, `t-${i}`, 'track_started'));
     }
     expect(listeningJournal.getRecordCount()).toBe(5);
+  });
+
+  it('stops collecting new events when recording is disabled', () => {
+    listeningJournal.setRecordingEnabled(false);
+    try {
+      expect(listeningJournal.append(makeEvent('e-off', 't1', 'track_started'))).toBe(false);
+      expect(listeningJournal.getRecordCount()).toBe(0);
+    } finally {
+      listeningJournal.setRecordingEnabled(true);
+    }
+    expect(listeningJournal.append(makeEvent('e-on', 't1', 'track_started'))).toBe(true);
   });
 });

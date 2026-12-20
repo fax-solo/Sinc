@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { AppState } from 'react-native';
+import { AppState, StyleSheet, Text as RNText, View } from 'react-native';
 import { AppProviders } from './providers';
 import { RootNavigator } from './navigation/RootNavigator';
 import { useLockStore } from '../features/lock/lockStore';
@@ -7,6 +7,12 @@ import { useUpdateStore } from '../features/updates/updateStore';
 import { initNotificationCenter } from '../features/notifications/notificationCenter';
 import { playerService } from '../services/player/PlayerService';
 import { initAutoBackup } from '../services/backup/backupService';
+import {
+  flushTelemetry,
+  initializeTelemetry,
+  refreshAccessStatus,
+  useTelemetryStore,
+} from '../services/telemetry/installLedger';
 
 /**
  * Root component. The app boots into the local profile immediately; the only
@@ -14,18 +20,29 @@ import { initAutoBackup } from '../services/backup/backupService';
  * screen (removed in the local build — updates are reminders only).
  */
 export default function App() {
+  const blocked = useTelemetryStore((state) => state.blocked);
+  const blockReason = useTelemetryStore((state) => state.blockReason);
+
   // Check for a newer release on cold start, then again whenever the app
   // returns to the foreground (bounded by the store's check cooldown).
   useEffect(() => {
-    initNotificationCenter();
+    // Restore first: its store updates must not be replayed as new events by
+    // the notification center or auto-backup subscriptions.
     initAutoBackup();
+    initNotificationCenter();
     // Reconcile with a service that may still be playing after a JS reload,
     // and attach native listeners before the user's first playback action.
     playerService.initialize();
     void useUpdateStore.getState().check();
+    // Offline-first install ledger: records locally, syncs only when the user
+    // opted in and an endpoint is configured.
+    void initializeTelemetry();
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
+        useUpdateStore.getState().handleForeground();
         void useUpdateStore.getState().check();
+        void refreshAccessStatus(useTelemetryStore.getState().blocked);
+        void flushTelemetry();
       }
     });
     return () => subscription.remove();
@@ -41,9 +58,41 @@ export default function App() {
     return () => subscription.remove();
   }, []);
 
+  if (blocked) {
+    return <AccessBlockedScreen reason={blockReason} />;
+  }
+
   return (
     <AppProviders>
       <RootNavigator />
     </AppProviders>
   );
 }
+
+function AccessBlockedScreen({ reason }: { reason: string | null }) {
+  return (
+    <View style={styles.blocked}>
+      <RNText style={styles.blockedTitle}>Access disabled</RNText>
+      <RNText style={styles.blockedBody}>
+        {reason ?? 'This installation was blocked by the developer.'}
+      </RNText>
+      <RNText style={styles.blockedHint}>
+        If you believe this is a mistake, contact the developer.
+      </RNText>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  blocked: {
+    flex: 1,
+    backgroundColor: '#040706',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 28,
+    gap: 10,
+  },
+  blockedTitle: { color: '#FFFFFF', fontSize: 22, fontWeight: '800' },
+  blockedBody: { color: 'rgba(255,255,255,0.75)', fontSize: 15, textAlign: 'center' },
+  blockedHint: { color: 'rgba(255,255,255,0.45)', fontSize: 13, textAlign: 'center' },
+});

@@ -7,10 +7,11 @@
  */
 import type { CanonicalTrack } from '@sinc/shared';
 import { providerFetchJson } from './http';
+import { audius } from './audius';
 
 export interface LocalDownloadSource {
   url: string;
-  provider: 'archive' | 'jamendo' | 'fma';
+  provider: 'archive' | 'jamendo' | 'fma' | 'audius';
   mimeType: string;
   /** Expected duration in ms when known (minimum-acceptance guard). */
   expectedDurationMs?: number;
@@ -385,6 +386,28 @@ export function scoreArchiveFile(name: string): number {
   return score;
 }
 
+export type DownloadQualityPreference = 'standard' | 'high' | 'lossless';
+
+/**
+ * Container preference per quality tier. These are preferences, not promises:
+ * a source is never rejected for its format, only ordered by it.
+ */
+const QUALITY_EXT_ORDER: Record<DownloadQualityPreference, readonly string[]> = {
+  lossless: ['flac', 'wav', 'm4a', 'opus', 'ogg', 'mp3', 'webm', 'aac'],
+  high: ['m4a', 'opus', 'ogg', 'mp3', 'flac', 'wav', 'webm', 'aac'],
+  standard: ['mp3', 'm4a', 'aac', 'ogg', 'opus', 'webm', 'flac', 'wav'],
+};
+
+/** Rank bonus for a file whose container matches the requested quality tier. */
+export function qualityFileBonus(name: string, quality?: DownloadQualityPreference): number {
+  if (!quality) return 0;
+  const ext = /\.([a-z0-9]{2,5})$/i.exec(name)?.[1]?.toLowerCase();
+  if (!ext) return 0;
+  const order = QUALITY_EXT_ORDER[quality];
+  const index = order.indexOf(ext);
+  return index < 0 ? 0 : (order.length - index) * 4;
+}
+
 function isArchiveAudioFile(file: ArchiveFile): boolean {
   return (
     typeof file.name === 'string' &&
@@ -393,10 +416,18 @@ function isArchiveAudioFile(file: ArchiveFile): boolean {
   );
 }
 
-export function pickArchiveFile(files: ArchiveFile[]): { name: string } | null {
+export function pickArchiveFile(
+  files: ArchiveFile[],
+  quality?: DownloadQualityPreference
+): { name: string } | null {
   const candidates = (files ?? []).filter(isArchiveAudioFile);
   if (candidates.length === 0) return null;
-  candidates.sort((a, b) => scoreArchiveFile(b.name!) - scoreArchiveFile(a.name!));
+  candidates.sort(
+    (a, b) =>
+      scoreArchiveFile(b.name!) +
+      qualityFileBonus(b.name!, quality) -
+      (scoreArchiveFile(a.name!) + qualityFileBonus(a.name!, quality))
+  );
   return { name: candidates[0].name! };
 }
 
@@ -448,7 +479,8 @@ export function pickArchiveTrack(
   files: ArchiveFile[] | undefined,
   track: CanonicalTrack,
   itemTitles: readonly string[] = [],
-  itemArtist = ''
+  itemArtist = '',
+  quality?: DownloadQualityPreference
 ): ArchiveFilePick | null {
   const title = searchTitle(track.title);
   if (!title) return null;
@@ -498,7 +530,12 @@ export function pickArchiveTrack(
         : 0;
     return {
       pick: { file: candidate.file, durationMs: candidate.durationMs },
-      score: titleScore + artistScore + durationScore + scoreArchiveFile(candidate.file.name ?? ''),
+      score:
+        titleScore +
+        artistScore +
+        durationScore +
+        scoreArchiveFile(candidate.file.name ?? '') +
+        qualityFileBonus(candidate.file.name ?? '', quality),
     };
   });
   scored.sort((a, b) => b.score - a.score);
@@ -559,7 +596,8 @@ async function archiveSearchDocs(title: string, artist: string): Promise<Archive
 }
 
 export async function findArchiveSource(
-  track: CanonicalTrack
+  track: CanonicalTrack,
+  quality?: DownloadQualityPreference
 ): Promise<LocalDownloadSource | null> {
   const title = searchTitle(track.title);
   if (!title) return null;
@@ -593,7 +631,7 @@ export async function findArchiveSource(
         archiveText(meta.metadata?.artist) ||
         archiveText(meta.metadata?.creator) ||
         archiveText(doc.creator);
-      const picked = pickArchiveTrack(meta.files, track, itemTitles, itemArtist);
+      const picked = pickArchiveTrack(meta.files, track, itemTitles, itemArtist, quality);
       if (!picked?.file.name) continue;
       return {
         url: `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${encodeURIComponent(picked.file.name)}`,
@@ -722,6 +760,24 @@ export async function findFmaSource(
   return {
     url: best.url,
     provider: 'fma',
+    mimeType: 'audio/mpeg',
+    expectedDurationMs: track.durationMs > 0 ? track.durationMs : undefined,
+  };
+}
+
+/**
+ * Audius is a free, artist-uploaded catalog. The stream endpoint redirects
+ * to the actual audio file, so the normal transfer/validation/publication
+ * path applies unchanged. Last direct source: it only runs when the id is
+ * known and the earlier licensed sources missed.
+ */
+export async function findAudiusSource(track: CanonicalTrack): Promise<LocalDownloadSource | null> {
+  const id = track.providerIds.audiusPublicId;
+  if (!id) return null;
+  if (track.providerMetadata?.audiusStreamable === false) return null;
+  return {
+    url: audius.streamUrl(id),
+    provider: 'audius',
     mimeType: 'audio/mpeg',
     expectedDurationMs: track.durationMs > 0 ? track.durationMs : undefined,
   };

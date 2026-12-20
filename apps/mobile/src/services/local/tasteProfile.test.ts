@@ -289,6 +289,9 @@ describe('tasteProfile', () => {
     expect(insights7d.totalMinutes).toBe(3); // 180000 ms = 3 min
     expect(insights7d.playCount).toBe(1);
     expect(insights7d.topArtists[0].name).toBe('Artist 1');
+    // A completed song is one play, not a start + a completion.
+    expect(insights7d.topArtists[0].playCount).toBe(1);
+    expect(insights7d.topTracks[0]?.playCount).toBe(1);
     expect(insights7d.topGenres[0].name).toBe('Rock');
 
     // 30-day range: should include both Song A and Song B

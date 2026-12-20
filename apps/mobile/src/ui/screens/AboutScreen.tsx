@@ -4,17 +4,29 @@ import Ionicons from '@react-native-vector-icons/ionicons';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '../components/Text';
+import { AppButton } from '../../components/AppButton';
 import { toast } from '../components/Overlays';
 import { colors, radii, spacing } from '../theme';
 import { APP_VERSION } from '../../services/updates/appUpdates';
 import { useUpdateStore } from '../../features/updates/updateStore';
+import { updateActionLabel, updateProgressMessage } from '../../features/updates/AboutUpdatesView';
 
 export function AboutScreen() {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const softStatus = useUpdateStore((state) => state.softStatus);
   const checkSoft = useUpdateStore((state) => state.checkSoft);
+  const latest = useUpdateStore((state) => state.latest);
+  const installStatus = useUpdateStore((state) => state.installStatus);
+  const downloadPercent = useUpdateStore((state) => state.downloadPercent);
+  const installError = useUpdateStore((state) => state.installError);
+  const startUpdate = useUpdateStore((state) => state.startUpdate);
   const checking = softStatus === 'checking';
+  const updateBusy =
+    installStatus === 'downloading' ||
+    installStatus === 'verifying' ||
+    installStatus === 'installing';
+  const updateMessage = updateProgressMessage(installStatus, installError);
 
   const openLink = (url: string) => {
     void Linking.openURL(url).catch(() => toast('Could not open link', 'error'));
@@ -48,9 +60,7 @@ export function AboutScreen() {
         >
           <Ionicons name="chevron-back" size={20} color={colors.text} />
         </Pressable>
-        <Text style={{ fontSize: 18, fontWeight: '700', color: colors.text }}>
-          About
-        </Text>
+        <Text style={{ fontSize: 18, fontWeight: '700', color: colors.text }}>About</Text>
         <View style={{ width: 40 }} />
       </View>
 
@@ -84,9 +94,7 @@ export function AboutScreen() {
             <Ionicons name="musical-notes" size={40} color={colors.accent} />
           </View>
 
-          <Text style={{ fontSize: 24, fontWeight: '800', color: colors.text }}>
-            Sinc Music
-          </Text>
+          <Text style={{ fontSize: 24, fontWeight: '800', color: colors.text }}>Sinc Music</Text>
           <Text style={{ fontSize: 13, color: colors.textMuted, marginTop: 4 }}>
             Version {APP_VERSION}
           </Text>
@@ -129,10 +137,70 @@ export function AboutScreen() {
           <AboutRow
             icon="star-outline"
             title="Check for Updates"
-            detail={checking ? 'Checking…' : softStatus === 'available' ? 'Update available!' : 'Up to date'}
+            detail={
+              checking
+                ? 'Checking…'
+                : softStatus === 'available'
+                  ? 'Update available!'
+                  : 'Up to date'
+            }
             onPress={() => void checkSoft()}
           />
         </View>
+
+        {/* Available update card */}
+        {latest && softStatus === 'available' ? (
+          <View
+            style={{
+              backgroundColor: colors.card,
+              borderRadius: radii.lg,
+              borderWidth: 1,
+              borderColor: 'rgba(30,215,96,0.24)',
+              padding: spacing.md,
+              marginBottom: spacing.xl,
+              gap: spacing.sm,
+            }}
+          >
+            <Text style={{ fontSize: 15, fontWeight: '700', color: colors.text }}>
+              Update available: {latest.versionName}
+            </Text>
+            {latest.notes ? (
+              <Text style={{ fontSize: 13, color: colors.textSecondary }} numberOfLines={5}>
+                {latest.notes}
+              </Text>
+            ) : null}
+            {installStatus === 'downloading' ? (
+              <View
+                style={{
+                  height: 6,
+                  borderRadius: 3,
+                  backgroundColor: colors.input,
+                  overflow: 'hidden',
+                }}
+              >
+                <View
+                  style={{
+                    width: `${downloadPercent >= 0 ? downloadPercent : 35}%`,
+                    height: '100%',
+                    backgroundColor: colors.accent,
+                  }}
+                />
+              </View>
+            ) : null}
+            {updateMessage ? (
+              <Text style={{ fontSize: 12, color: colors.textSecondary }}>{updateMessage}</Text>
+            ) : (
+              <Text style={{ fontSize: 12, color: colors.textMuted }}>
+                Installs in place over the current app and keeps your data.
+              </Text>
+            )}
+            <AppButton
+              label={updateActionLabel(installStatus, downloadPercent, latest.versionName)}
+              onPress={() => void startUpdate()}
+              disabled={updateBusy}
+            />
+          </View>
+        ) : null}
 
         {/* Made with love footer */}
         <View style={{ alignItems: 'center', marginTop: spacing.md }}>
@@ -175,10 +243,13 @@ function AboutRow({
         opacity: pressed ? 0.7 : 1,
       })}
     >
-      <Ionicons name={icon} size={20} color={colors.textSecondary} style={{ marginRight: spacing.md }} />
-      <Text style={{ flex: 1, fontSize: 15, fontWeight: '600', color: colors.text }}>
-        {title}
-      </Text>
+      <Ionicons
+        name={icon}
+        size={20}
+        color={colors.textSecondary}
+        style={{ marginRight: spacing.md }}
+      />
+      <Text style={{ flex: 1, fontSize: 15, fontWeight: '600', color: colors.text }}>{title}</Text>
       {detail ? (
         <Text style={{ fontSize: 13, color: colors.accent, marginRight: spacing.xs }}>
           {detail}

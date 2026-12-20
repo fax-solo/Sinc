@@ -48,7 +48,7 @@ export const lastFm = {
     apiKeyOverride?: string,
     timeoutMs = 5000
   ): Promise<LastFmArtistInfo | null> {
-    const key = apiKeyOverride ?? (config as Record<string, unknown>).lastFmApiKey;
+    const key = apiKeyOverride ?? config.lastFmApiKey;
     if (typeof key !== 'string' || !key.trim()) {
       return null;
     }
@@ -95,9 +95,7 @@ export const lastFm = {
         : art.tags?.tag
           ? [art.tags.tag]
           : [];
-      const tags = rawTags
-        .map((t) => t.name?.trim())
-        .filter((n): n is string => Boolean(n));
+      const tags = rawTags.map((t) => t.name?.trim()).filter((n): n is string => Boolean(n));
 
       const rawSimilar = Array.isArray(art.similar?.artist)
         ? art.similar.artist

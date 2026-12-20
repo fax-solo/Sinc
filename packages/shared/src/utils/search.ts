@@ -1353,6 +1353,12 @@ export interface PersonalizationSearchSignals {
   followedArtistNames?: ReadonlySet<string>;
   favoriteArtistNames?: ReadonlySet<string>;
   downloadedTrackIds?: ReadonlySet<string>;
+  /** Songs the listener skips a lot; downranked, never hidden. */
+  skippedTrackIds?: ReadonlySet<string>;
+  thumbsDownTrackIds?: ReadonlySet<string>;
+  hiddenTrackIds?: ReadonlySet<string>;
+  /** Lower-cased artist names the listener hid. */
+  hiddenArtistNames?: ReadonlySet<string>;
   enabled?: boolean;
 }
 
@@ -1414,8 +1420,14 @@ export function rankPersonalizedTracks(
         if (leadArtist) {
           if (signals.favoriteArtistNames?.has(leadArtist)) boost += 10;
           else if (signals.followedArtistNames?.has(leadArtist)) boost += 8;
+          if (signals.hiddenArtistNames?.has(leadArtist)) boost -= 15;
         }
-        boost = Math.min(25, boost);
+        // Negative feedback lowers a result but never removes it: search must
+        // still be able to find a song the listener asked to stop recommending.
+        if (signals.thumbsDownTrackIds?.has(track.id)) boost -= 20;
+        if (signals.skippedTrackIds?.has(track.id)) boost -= 8;
+        if (signals.hiddenTrackIds?.has(track.id)) boost -= 10;
+        boost = Math.max(-30, Math.min(25, boost));
       }
     }
 

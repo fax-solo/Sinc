@@ -49,6 +49,40 @@ export function trackSimilarity(a: CanonicalTrack, b: CanonicalTrack): number {
   return sim;
 }
 
+export interface TrackQualitySignals {
+  /** trackId -> number of starts. */
+  playCounts?: ReadonlyMap<string, number>;
+  /** trackId -> number of full completions. */
+  completedCounts?: ReadonlyMap<string, number>;
+  /** trackId -> number of skips. */
+  skipCounts?: ReadonlyMap<string, number>;
+  /** trackId -> last played timestamp. */
+  lastPlayedAt?: ReadonlyMap<string, number>;
+  nowMs: number;
+  /** Recency half-life; matches the affinity engine by default. */
+  halfLifeDays?: number;
+}
+
+/**
+ * Track-level quality adjustment for mix ranking. Complements artist affinity:
+ * a song that is actually finished ranks above a same-artist song that is
+ * repeatedly abandoned, and a stale favorite ranks below a fresh one. Kept
+ * small so artist/text relevance still dominates.
+ */
+export function trackQualityScore(trackId: string, signals: TrackQualitySignals): number {
+  const starts = signals.playCounts?.get(trackId) ?? 0;
+  const completions = signals.completedCounts?.get(trackId) ?? 0;
+  const skips = signals.skipCounts?.get(trackId) ?? 0;
+  const lastPlayedAt = signals.lastPlayedAt?.get(trackId) ?? 0;
+  const halfLifeMs = (signals.halfLifeDays ?? 14) * 24 * 60 * 60 * 1000;
+  const recency = lastPlayedAt
+    ? Math.pow(0.5, Math.max(0, signals.nowMs - lastPlayedAt) / halfLifeMs)
+    : 0;
+  const completionRatio = starts > 0 ? Math.min(1, completions / starts) : completions > 0 ? 1 : 0;
+  const skipPenalty = Math.min(1.2, skips * 0.3);
+  return 0.45 * completionRatio + 0.2 * recency - skipPenalty;
+}
+
 /**
  * MMR selection with an artist cap. `scoreOf` drives affinity ranking;
  * similarity spreads out same-artist/same-album tracks; ties are broken by
@@ -119,9 +153,7 @@ export function selectFreshAwareMixTracks(
   options: FreshAwareMixOptions
 ): CanonicalTrack[] {
   if (pool.length === 0 || size <= 0) return [];
-  const knownLower = new Set(
-    [...options.knownArtistNames].map((name) => name.toLowerCase())
-  );
+  const knownLower = new Set([...options.knownArtistNames].map((name) => name.toLowerCase()));
   const fresh: CanonicalTrack[] = [];
   const known: CanonicalTrack[] = [];
   const seen = new Set(options.excludeTrackIds ?? []);
@@ -140,12 +172,7 @@ export function selectFreshAwareMixTracks(
     options.scoreOf,
     options.maxPerArtist
   );
-  let freshPicked = selectMixTracks(
-    fresh,
-    freshSlots,
-    options.scoreOf,
-    options.maxPerArtist
-  );
+  let freshPicked = selectMixTracks(fresh, freshSlots, options.scoreOf, options.maxPerArtist);
 
   // A thin side should not leave holes in the mix.
   const artistCountsFor = (tracks: CanonicalTrack[]): Map<string, number> => {

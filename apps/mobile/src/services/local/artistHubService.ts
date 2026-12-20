@@ -343,7 +343,20 @@ async function aggregateArtistDetail(
       : itunesTracks;
 
   // 12. Similar artists (deduplicated, never blindly merged by name alone).
-  const relatedArtists = deduplicateArtists([...(deezerDetail?.relatedArtists ?? [])]).slice(0, 20);
+  // Last.fm's community similarity fills in when Deezer has no related list;
+  // synthetic ids still resolve by name in the artist hub.
+  const lastFmRelated: CanonicalArtist[] = (lastFmResult?.similarArtists ?? [])
+    .map((name): CanonicalArtist => ({
+      id: `lastfm:${encodeURIComponent(name.trim().toLowerCase())}`,
+      name: name.trim(),
+      providerIds: {},
+      genres: [],
+    }))
+    .filter((artist) => artist.name.length > 0);
+  const relatedArtists = deduplicateArtists([
+    ...(deezerDetail?.relatedArtists ?? []),
+    ...lastFmRelated,
+  ]).slice(0, 20);
 
   // 13. Playlists: Deezer editorial playlists featuring the artist plus the
   // user's own playlists that contain the artist. Neither is claimed to be

@@ -109,7 +109,7 @@ function mockSupportingProviders() {
     playCount: 210_000_000,
     bioSummary: 'Daft Punk were a French electronic music duo formed in 1993 in Paris.',
     tags: ['electronic', 'dance'],
-    similarArtists: ['Justice'],
+    similarArtists: ['Justice', 'Kavinsky'],
   });
   vi.spyOn(audius, 'searchArtistProfiles').mockResolvedValue([
     {
@@ -179,9 +179,13 @@ describe('artistHubService', () => {
     expect(detail.discography.albums[0]?.title).toBe('Discovery');
     expect(detail.discography.singles).toHaveLength(1);
 
-    // Similar artists and playlists
-    expect(detail.relatedArtists).toHaveLength(1);
-    expect(detail.relatedArtists[0]?.name).toBe('Justice');
+    // Similar artists and playlists. Last.fm's Kavinsky is new; Justice is
+    // returned by both Deezer and Last.fm and must appear only once.
+    expect(detail.relatedArtists).toHaveLength(2);
+    expect(detail.relatedArtists.map((artist) => artist.name)).toEqual(
+      expect.arrayContaining(['Justice', 'Kavinsky'])
+    );
+    expect(detail.relatedArtists.filter((artist) => artist.name === 'Justice')).toHaveLength(1);
     expect(detail.playlists.some((p) => p.name === '100% Daft Punk')).toBe(true);
   });
 

@@ -154,6 +154,17 @@ describe('computeArtistAffinity', () => {
     expect(byName.get('Liked Artist')!.familiar).toBe(true);
   });
 
+  it('uses onboarding picks as familiar seeds before any play', () => {
+    const affinity = computeArtistAffinity(
+      undefined,
+      evidence({ seedArtistNames: ['Onboarding Artist'] })
+    );
+    const seed = affinity.find((a) => a.name === 'Onboarding Artist');
+    expect(seed).toBeDefined();
+    expect(seed!.familiar).toBe(true);
+    expect(seed!.score).toBeGreaterThan(0);
+  });
+
   it('resolves thumbs through known tracks', () => {
     const knownTracks = new Map<
       string,
@@ -205,6 +216,32 @@ describe('blacklistedTrackIds', () => {
     expect(blocked.has('h1')).toBe(true);
     expect(blocked.has('d1')).toBe(true);
     expect(blocked.has('artist:Some Artist')).toBe(false);
+  });
+
+  it('forgives skips when the song is mostly finished or started', () => {
+    const base: LibrarySignals = {
+      playCounts: [],
+      artistPlayCounts: [],
+      skipCounts: [
+        { trackId: 'forgiven', count: 3 },
+        { trackId: 'abandoned', count: 3 },
+      ],
+      completedCounts: [{ trackId: 'forgiven', count: 3 }],
+      thumbs: [],
+      hiddenTrackIds: [],
+      hiddenArtistNames: [],
+      discoveryPreference: 0.5,
+    };
+    const blocked = blacklistedTrackIds(base);
+    expect(blocked.has('forgiven')).toBe(false); // finished as often as skipped
+    expect(blocked.has('abandoned')).toBe(true);
+
+    const wellPlayed = blacklistedTrackIds({
+      ...base,
+      playCounts: [{ trackId: 'started', count: 10, lastPlayedAt: NOW }],
+      skipCounts: [{ trackId: 'started', count: 3 }],
+    });
+    expect(wellPlayed.has('started')).toBe(false); // many starts, few skips
   });
 });
 

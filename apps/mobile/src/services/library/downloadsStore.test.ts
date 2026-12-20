@@ -25,6 +25,7 @@ const {
   findArchive,
   findJamendo,
   findFma,
+  findAudius,
   previewMock,
   downloaderMock,
   ytMock,
@@ -34,6 +35,7 @@ const {
   findArchive: vi.fn(),
   findJamendo: vi.fn(),
   findFma: vi.fn(),
+  findAudius: vi.fn(async () => null),
   previewMock: vi.fn(),
   downloaderMock: {
     download: vi.fn((..._args: unknown[]): Promise<NativeDownloadResult> =>
@@ -66,6 +68,7 @@ vi.mock('../providers/download-source', () => ({
   findArchiveSource: findArchive,
   findJamendoSource: findJamendo,
   findFmaSource: findFma,
+  findAudiusSource: findAudius,
   searchTitle: (title: string) => title,
   extensionForDownloadSource: (source: { url: string }) => {
     const match = /\.([a-z0-9]{2,5})(?:\?|$)/i.exec(source.url);
@@ -1803,6 +1806,30 @@ describe('downloadsStore (local)', () => {
     expect(useDownloadsStore.getState().getDownload(t.id)?.phase).toBe('completed');
   });
 
+  it('imports an arbitrary URL through the engine as a library track', async () => {
+    await useDownloadsStore
+      .getState()
+      .importFromUrl('https://example.com/watch?v=abc', 'My Import');
+
+    expect(ytMock.download).toHaveBeenCalledTimes(1);
+    const args = ytMock.download.mock.calls[0] as unknown[];
+    expect(args[1]).toBe('https://example.com/watch?v=abc');
+    // mediaUrl is set, so the engine downloads exactly this link.
+    expect(args[4]).toBe('https://example.com/watch?v=abc');
+    const record = useDownloadsStore
+      .getState()
+      .downloads.find((entry) => entry.track.title === 'My Import');
+    expect(record?.phase).toBe('completed');
+    expect(record?.track.providerIds.url).toBe('https://example.com/watch?v=abc');
+  });
+
+  it('rejects a non-http import link before queueing', async () => {
+    await expect(
+      useDownloadsStore.getState().importFromUrl('ftp://example.com/a.mp3')
+    ).rejects.toThrow(/http/i);
+    expect(ytMock.download).not.toHaveBeenCalled();
+  });
+
   it('classifies failures and only retries categories a retry can fix', () => {
     expect(classifyDownloadFailure(Object.assign(new Error(''), { code: 'PUBLISH_FAILED' }))).toBe(
       'PUBLICATION_FAILED'
@@ -1834,9 +1861,16 @@ describe('downloadsStore (local)', () => {
     expect(classifyDownloadFailure(Object.assign(new Error(''), { code: 'HTTP_503' }))).toBe(
       'DOWNLOAD_FAILED'
     );
+    expect(classifyDownloadFailure(new Error('write failed: No space left on device'))).toBe(
+      'STORAGE_FULL'
+    );
+    expect(classifyDownloadFailure(Object.assign(new Error(''), { code: 'STORAGE_FULL' }))).toBe(
+      'STORAGE_FULL'
+    );
     expect(isRetryableFailureCategory('DOWNLOAD_FAILED')).toBe(true);
     expect(isRetryableFailureCategory('METADATA_UNAVAILABLE')).toBe(false);
     expect(isRetryableFailureCategory('DURATION_MISMATCH')).toBe(false);
     expect(isRetryableFailureCategory('PUBLICATION_FAILED')).toBe(false);
+    expect(isRetryableFailureCategory('STORAGE_FULL')).toBe(false);
   });
 });

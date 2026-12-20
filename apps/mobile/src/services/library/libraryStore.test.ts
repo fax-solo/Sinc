@@ -100,6 +100,30 @@ describe('libraryStore signals (v3)', () => {
     expect(useLibraryStore.getState().hiddenArtistNames).toEqual([]);
   });
 
+  it('unhiding or thumbing up a song clears its skip strikes', () => {
+    useLibraryStore.setState({ skipStats: { t1: 4, t2: 2 } });
+    useLibraryStore.getState().unhideTrack('t1');
+    expect(useLibraryStore.getState().skipStats).toEqual({ t2: 2 });
+
+    useLibraryStore.getState().setThumb('t2', 'up');
+    expect(useLibraryStore.getState().skipStats).toEqual({});
+  });
+
+  it('clearListeningStats wipes play, skip and artist counters', () => {
+    useLibraryStore.setState({
+      playStats: { t1: { count: 3, completedCount: 1, lastPlayedAt: 5 } },
+      skipStats: { t1: 1 },
+      artistPlayStats: { A: 3 },
+    });
+
+    useLibraryStore.getState().clearListeningStats();
+
+    const state = useLibraryStore.getState();
+    expect(state.playStats).toEqual({});
+    expect(state.skipStats).toEqual({});
+    expect(state.artistPlayStats).toEqual({});
+  });
+
   it('keeps hiddenTrackIds capped at 200', () => {
     for (let i = 0; i < 210; i++) useLibraryStore.getState().hideTrack(`h${i}`);
     expect(useLibraryStore.getState().hiddenTrackIds.length).toBe(200);
@@ -176,12 +200,18 @@ describe('libraryStore playlist management', () => {
     expect(useLibraryStore.getState().addTracksToPlaylist(id, [t1, t2, t2, t3])).toBe(3);
     expect(useLibraryStore.getState().addTracksToPlaylist(id, [t2])).toBe(0);
     expect(
-      useLibraryStore.getState().playlists.find((p) => p.id === id)?.tracks.map((t) => t.id)
+      useLibraryStore
+        .getState()
+        .playlists.find((p) => p.id === id)
+        ?.tracks.map((t) => t.id)
     ).toEqual(['p1', 'p2', 'p3']);
 
     expect(useLibraryStore.getState().reorderPlaylistTracks(id, 2, 0)).toBe(true);
     expect(
-      useLibraryStore.getState().playlists.find((p) => p.id === id)?.tracks.map((t) => t.id)
+      useLibraryStore
+        .getState()
+        .playlists.find((p) => p.id === id)
+        ?.tracks.map((t) => t.id)
     ).toEqual(['p3', 'p1', 'p2']);
     expect(useLibraryStore.getState().reorderPlaylistTracks(id, 4, 0)).toBe(false);
   });
@@ -196,7 +226,10 @@ describe('libraryStore playlist management', () => {
     expect(copy?.tracks.map((t) => t.id)).toEqual(['a']);
     copy?.tracks.push(track('b'));
     expect(
-      useLibraryStore.getState().playlists.find((p) => p.id === id)?.tracks.map((t) => t.id)
+      useLibraryStore
+        .getState()
+        .playlists.find((p) => p.id === id)
+        ?.tracks.map((t) => t.id)
     ).toEqual(['a']);
   });
 });

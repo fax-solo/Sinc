@@ -7,7 +7,7 @@
  */
 import { config } from '../../app/config';
 
-export const APP_VERSION = '0.4.11';
+export const APP_VERSION = '0.4.12';
 
 /** Compares dotted numeric versions. Returns true when a is older than b. */
 export function isVersionOlder(a: string, b: string): boolean {
@@ -34,11 +34,28 @@ export interface LatestRelease {
   versionName: string;
   versionCode: number;
   apkUrl: string;
+  /** Expected SHA-256 of the APK, published alongside it as a `.sha256` asset. */
+  sha256: string | null;
   notes: string | null;
   publishedAt: string | null;
 }
 
 const APK_ASSET_PATTERN = /^sinc-(\d+)\.(\d+)\.(\d+)-(\d+)\.apk$/i;
+const SHA256_PATTERN = /^([a-f0-9]{64})(?:\s|$)/i;
+
+/** Reads `<64hex>  <filename>` (sha256sum output) from a release checksum asset. */
+async function fetchChecksum(url: string): Promise<string | null> {
+  try {
+    const res = await fetch(url, { headers: { Accept: 'text/plain' } });
+    if (!res.ok) return null;
+    if (typeof res.text !== 'function') return null;
+    const text = (await res.text()).trim();
+    const match = SHA256_PATTERN.exec(text);
+    return match ? match[1]!.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Fetches the newest published release of Sinc from the public GitHub repo. The
@@ -58,10 +75,15 @@ export async function fetchLatestRelease(): Promise<LatestRelease | null> {
     if (!asset) return null;
     const match = APK_ASSET_PATTERN.exec(asset.name);
     if (!match) return null;
+    const checksumAsset = data.assets.find(
+      (a) => a.name.toLowerCase() === `${asset.name}.sha256`.toLowerCase()
+    );
+    const sha256 = checksumAsset ? await fetchChecksum(checksumAsset.browser_download_url) : null;
     return {
       versionName: `${match[1]}.${match[2]}.${match[3]}`,
       versionCode: parseInt(match[4], 10),
       apkUrl: asset.browser_download_url,
+      sha256,
       notes: data.body ?? null,
       publishedAt: data.published_at ?? null,
     };

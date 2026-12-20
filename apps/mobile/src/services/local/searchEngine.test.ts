@@ -152,6 +152,22 @@ describe('searchEngine', () => {
     expect(itunesMock).toHaveBeenCalledTimes(2);
     expect(itunesMock.mock.calls[1]?.[0]).toBe('mamazota');
     expect(results.tracks?.data[0]?.track.title).toBe('Mamazota');
+    expect(results.correction).toEqual({ original: 'mamasota', corrected: 'mamazota' });
+  });
+
+  it('skips the speculative fallback when a provider failed', async () => {
+    const itunesMock = vi.spyOn(itunes, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(deezer, 'searchTracks').mockRejectedValue(
+      new ProviderError('down', 503, 'unavailable')
+    );
+    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+
+    const results = await searchCatalog('After Dark Extra', 'tracks');
+
+    // Deezer failed: it might have had the only results, so guessing a second
+    // query would only add latency.
+    expect(itunesMock).toHaveBeenCalledTimes(1);
+    expect(results.partial).toBe(true);
   });
 
   it('uses the structured half of an empty Artist - Title query', async () => {

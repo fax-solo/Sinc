@@ -15,6 +15,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
@@ -68,6 +69,15 @@ class PlaybackService : MediaSessionService() {
       return ExoPlayer.Builder(context)
         .setAudioAttributes(AudioAttributes.DEFAULT, true)
         .setHandleAudioBecomingNoisy(true)
+        // Start sooner: the defaults wait for 2.5s of buffered audio before
+        // playback begins (5s after a rebuffer). Audio needs far less than
+        // that to be stable, so a song starts noticeably faster while the
+        // 30-60s forward buffer still rides out weak networks.
+        .setLoadControl(
+          DefaultLoadControl.Builder()
+            .setBufferDurationsMs(30_000, 60_000, 1_000, 2_500)
+            .build()
+        )
         // Audio-only background playback: keep a partial wake lock (and the
         // Wi-Fi lock for streaming) while the player is actually playing, so
         // Doze/deep sleep cannot starve the renderer when the screen is off.

@@ -16,9 +16,7 @@ import type {
   CanonicalArtist,
   CanonicalPlaylist,
   CanonicalTrack,
-  MusicProviderId,
   ProviderOutcome,
-  ProviderOutcomeStatus,
 } from '@sinc/shared';
 import {
   allProvidersFailed,
@@ -28,30 +26,29 @@ import {
   deriveQueryCorrection,
   hasPartialFailure,
   isNonLatin,
-  isSearchStopword,
   isSuccessStatus,
   normalizeText,
-  parseQuery,
   rankNamedEntities,
-  rankTracksForQuery,
   scorePlaylist,
   trackPopularitySignals,
-  type ScoredTrack,
-  type CorrectionCandidate,
   type QueryCorrection,
 } from '@sinc/shared';
-import { PROVIDER_CACHE_TTL_MS, getProviderCache, setProviderCache } from '../providers/cache';
 import { audius } from '../providers/audius';
 import { deezer } from '../providers/deezer';
 import { itunes } from '../providers/itunes';
-import { ProviderError } from '../providers/http';
 import { deduplicateArtists } from './artistIdentity';
-import type {
-  ProviderStatusSummary,
-  SearchPageMeta,
-  SearchResults,
-  SearchType,
-} from './searchTypes';
+import type { SearchResults, SearchType } from './searchTypes';
+import { callList, resetSearchProviderInFlight, summarizeOutcomes } from './searchProviders';
+import {
+  correctionCandidates,
+  fallbackSearchQuery,
+  hasMoreFor,
+  metaFor,
+  poolFromOutcomes,
+  rankTracks,
+  respondedEmpty,
+  uniqueById,
+} from './searchHeuristics';
 
 const DEFAULT_LIMIT = 25;
 const MIN_FETCH_LIMIT = 25;
@@ -69,316 +66,8 @@ export interface SearchEngineOptions {
   popularityWeight?: number;
 }
 
-/**
- * The single alternative query a search may try when the literal one produced
- * nothing. A structured "Artist - Title" query falls back to its strongest
- * half; a multi-word query falls back to its longest distinctive token (the
- * one most likely to survive a provider's literal matching). A single
- * misspelled token has no safe generic expansion: guessing arbitrary edits
- * would spam providers with unrelated queries.
- */
-export function fallbackSearchQuery(query: string): string | null {
-  const parsed = parseQuery(query);
-  if (parsed.hasArtistSeparator) {
-    for (const hint of [parsed.titleHint, parsed.artistHint]) {
-      if (hint && hint.length >= 2) return hint;
-    }
-    return null;
-  }
-  const tokens = parsed.tokens.filter((token) => token.length >= 3 && !isSearchStopword(token));
-  if (tokens.length < 2) return null;
-  return [...tokens].sort((a, b) => b.length - a.length)[0] ?? null;
-}
-
-/** At least one provider answered, and every answer was empty. */
-function respondedEmpty<T>(outcomes: ReadonlyArray<ProviderOutcome<T[]>>): boolean {
-  const successes = outcomes.filter((outcome) => isSuccessStatus(outcome.status));
-  return successes.length > 0 && successes.every((outcome) => outcome.data.length === 0);
-}
-
-/**
- * Flattens provider pages into correction candidates while keeping each
- * item's position in its provider's own relevance order (a legitimate
- * tie-breaker between equally close spellings).
- */
-function correctionCandidates<T>(
-  outcomes: ReadonlyArray<ProviderOutcome<T[]>>,
-  textsOf: (item: T) => string[],
-  popularityOf?: (item: T) => number
-): CorrectionCandidate[] {
-  const candidates: CorrectionCandidate[] = [];
-  for (const outcome of outcomes) {
-    if (!isSuccessStatus(outcome.status)) continue;
-    outcome.data.forEach((item, index) => {
-      candidates.push({
-        texts: textsOf(item),
-        popularity: popularityOf?.(item),
-        providerPosition: index,
-      });
-    });
-  }
-  return candidates;
-}
-
-const inFlight = new Map<string, Promise<unknown>>();
-
-function shared<T>(key: string, task: () => Promise<T>): Promise<T> {
-  const existing = inFlight.get(key) as Promise<T> | undefined;
-  if (existing) return existing;
-  const promise = task().finally(() => {
-    if (inFlight.get(key) === promise) inFlight.delete(key);
-  });
-  inFlight.set(key, promise);
-  return promise;
-}
-
-/**
- * Races a shared promise against the caller's signal. Aborting one caller
- * rejects only that caller; the shared request keeps running and still fills
- * the cache for the next query.
- */
-function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return promise;
-  if (signal.aborted) {
-    return Promise.reject(new ProviderError('Provider request aborted', 0, 'aborted'));
-  }
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = (): void => reject(new ProviderError('Provider request aborted', 0, 'aborted'));
-    signal.addEventListener('abort', onAbort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(value);
-      },
-      (error: unknown) => {
-        signal.removeEventListener('abort', onAbort);
-        reject(error);
-      }
-    );
-  });
-}
-
-async function cachedCall<T>(
-  provider: MusicProviderId,
-  key: string,
-  task: () => Promise<T>,
-  signal?: AbortSignal
-): Promise<{ data: T; fromCache: boolean }> {
-  const cached = getProviderCache<T>(provider, key);
-  if (cached) return { data: cached.data, fromCache: true };
-  const data = await abortable(shared(`${provider}:${key}`, task), signal);
-  setProviderCache(provider, key, data, PROVIDER_CACHE_TTL_MS[provider]);
-  return { data, fromCache: false };
-}
-
-function statusFor(error: ProviderError): ProviderOutcomeStatus {
-  switch (error.kind) {
-    case 'rate_limited':
-      return 'RATE_LIMITED';
-    case 'timeout':
-    case 'aborted':
-      return 'TIMEOUT';
-    case 'auth_required':
-      return 'AUTH_REQUIRED';
-    case 'invalid_response':
-      return 'INVALID_RESPONSE';
-    case 'unavailable':
-      return 'UNAVAILABLE';
-    default:
-      return 'NETWORK_ERROR';
-  }
-}
-
-function callList<T>(
-  provider: MusicProviderId,
-  key: string,
-  task: () => Promise<T[]>,
-  signal?: AbortSignal
-): Promise<ProviderOutcome<T[]>> {
-  const started = Date.now();
-  return cachedCall(provider, key, task, signal)
-    .then<ProviderOutcome<T[]>>(({ data, fromCache }) => ({
-      provider,
-      status: data.length > 0 ? 'SUCCESS_WITH_RESULTS' : 'SUCCESS_EMPTY',
-      data,
-      fromCache,
-      latencyMs: Date.now() - started,
-    }))
-    .catch<ProviderOutcome<T[]>>((error: unknown) => {
-      const err =
-        error instanceof ProviderError
-          ? error
-          : new ProviderError(
-              error instanceof Error ? error.message : 'Provider request failed',
-              0,
-              'network'
-            );
-      return {
-        provider,
-        status: statusFor(err),
-        data: [],
-        error: {
-          message: err.message,
-          retryable: err.retryable,
-          status: err.status,
-          retryAfterMs: err.retryAfterMs,
-        },
-        latencyMs: Date.now() - started,
-      };
-    });
-}
-
-const STATUS_SEVERITY: ProviderOutcomeStatus[] = [
-  'AUTH_REQUIRED',
-  'RATE_LIMITED',
-  'TIMEOUT',
-  'NETWORK_ERROR',
-  'UNAVAILABLE',
-  'INVALID_RESPONSE',
-];
-
-function summarizeOutcomes(
-  outcomes: ReadonlyArray<ProviderOutcome<unknown>>
-): Record<string, ProviderStatusSummary> {
-  const byProvider = new Map<MusicProviderId, ProviderOutcome<unknown>[]>();
-  for (const outcome of outcomes) {
-    const list = byProvider.get(outcome.provider) ?? [];
-    list.push(outcome);
-    byProvider.set(outcome.provider, list);
-  }
-
-  const summary: Record<string, ProviderStatusSummary> = {};
-  for (const [provider, list] of byProvider) {
-    const successes = list.filter((outcome) => isSuccessStatus(outcome.status));
-    const failures = list.filter((outcome) => !isSuccessStatus(outcome.status));
-    if (successes.length > 0) {
-      const hasResults = successes.some((outcome) => outcome.status === 'SUCCESS_WITH_RESULTS');
-      summary[provider] = {
-        status: hasResults ? 'SUCCESS_WITH_RESULTS' : 'SUCCESS_EMPTY',
-        error: failures[0]?.error?.message,
-        fromCache: successes.every((outcome) => outcome.fromCache),
-      };
-    } else {
-      const status =
-        [...failures]
-          .map((outcome) => outcome.status)
-          .sort((a, b) => STATUS_SEVERITY.indexOf(a) - STATUS_SEVERITY.indexOf(b))[0] ??
-        'UNAVAILABLE';
-      summary[provider] = { status, error: failures[0]?.error?.message };
-    }
-  }
-  return summary;
-}
-
-function poolFromOutcomes<T>(
-  outcomes: ReadonlyArray<ProviderOutcome<T[]>>,
-  nonLatin: boolean
-): T[] {
-  const order: MusicProviderId[] = nonLatin
-    ? ['deezer', 'audius', 'itunes']
-    : ['itunes', 'deezer', 'audius'];
-  const pool: T[] = [];
-  for (const provider of order) {
-    // A search may have a literal outcome and a relaxed fallback outcome for
-    // the same provider; both are candidates, not just the first one.
-    for (const outcome of outcomes) {
-      if (outcome.provider === provider && isSuccessStatus(outcome.status)) {
-        pool.push(...outcome.data);
-      }
-    }
-  }
-  return pool;
-}
-
-function primaryProvider(track: CanonicalTrack): string {
-  return Object.keys(track.providerIds)[0] ?? '';
-}
-
-/**
- * Provider diversity is a tie-breaker only: entries with different scores
- * keep their ranking; equal-score groups are round-robined by provider.
- */
-function diversifyByProvider<T extends { track: CanonicalTrack; score: number }>(
-  entries: T[]
-): T[] {
-  const result: T[] = [];
-  let index = 0;
-  while (index < entries.length) {
-    let end = index + 1;
-    while (end < entries.length && entries[end]?.score === entries[index]?.score) end += 1;
-    const group = entries.slice(index, end);
-    const buckets = new Map<string, T[]>();
-    for (const entry of group) {
-      const provider = primaryProvider(entry.track);
-      const bucket = buckets.get(provider) ?? [];
-      bucket.push(entry);
-      buckets.set(provider, bucket);
-    }
-    const queues = [...buckets.values()];
-    let added = true;
-    while (added) {
-      added = false;
-      for (const queue of queues) {
-        const next = queue.shift();
-        if (next) {
-          result.push(next);
-          added = true;
-        }
-      }
-    }
-    index = end;
-  }
-  return result;
-}
-
-function rankTracks(
-  tracks: CanonicalTrack[],
-  query: string,
-  correctedQuery?: string,
-  popularityWeight?: number,
-  correctionConfidence?: number
-): Array<{
-  track: CanonicalTrack;
-  score: number;
-  confidence: ScoredTrack['confidence'];
-  matchReasons: string[];
-}> {
-  // The shared pipeline owns dedupe, typo re-scoring and the bounded
-  // popularity lift; provider order only breaks remaining ties.
-  return diversifyByProvider(
-    rankTracksForQuery(tracks, query, {
-      correctedQuery,
-      popularityWeight,
-      correctionConfidence,
-    })
-  );
-}
-
-/** Keeps the first occurrence of each id, preserving provider order. */
-function uniqueById<T extends { id: string }>(items: T[]): T[] {
-  const seen = new Set<string>();
-  return items.filter((item) => {
-    if (seen.has(item.id)) return false;
-    seen.add(item.id);
-    return true;
-  });
-}
-
-function metaFor(page: number, limit: number, count: number, hasMore: boolean): SearchPageMeta {
-  return {
-    page,
-    limit,
-    total: count,
-    totalPages: hasMore ? page + 1 : page,
-    hasMore,
-  };
-}
-
-function hasMoreFor<T>(outcomes: ReadonlyArray<ProviderOutcome<T[]>>, fetchLimit: number): boolean {
-  return outcomes.some(
-    (outcome) => isSuccessStatus(outcome.status) && outcome.data.length >= fetchLimit
-  );
-}
+export * from './searchProviders';
+export * from './searchHeuristics';
 
 export async function searchCatalog(
   query: string,
@@ -508,6 +197,15 @@ export async function searchCatalog(
 
   if (signal?.aborted) return {};
 
+  // A failed provider may have had the only results; speculating with a second
+  // round in that case doubles latency for no reliable gain.
+  const anyProviderFailed = [
+    ...trackOutcomes,
+    ...artistOutcomes,
+    ...albumOutcomes,
+    ...playlistOutcomes,
+  ].some((outcome) => !isSuccessStatus(outcome.status));
+
   const trackPool = poolFromOutcomes(trackOutcomes, nonLatin);
   const artistPool = poolFromOutcomes(artistOutcomes, nonLatin);
   const albumPool = poolFromOutcomes(albumOutcomes, nonLatin);
@@ -579,7 +277,7 @@ export async function searchCatalog(
           trackPool.flatMap((t) => [t.title, ...t.artists.map((a) => a.name)])
         )
         ? trackCorrection.corrected
-        : respondedEmpty(trackOutcomes)
+        : !anyProviderFailed && respondedEmpty(trackOutcomes)
           ? fallbackSearchQuery(trimmed)
           : null
       : null;
@@ -591,7 +289,7 @@ export async function searchCatalog(
           artistPool.map((a) => a.name)
         )
         ? artistCorrection.corrected
-        : respondedEmpty(artistOutcomes)
+        : !anyProviderFailed && respondedEmpty(artistOutcomes)
           ? fallbackSearchQuery(trimmed)
           : null
       : null;
@@ -603,7 +301,7 @@ export async function searchCatalog(
           albumPool.map((a) => a.title)
         )
         ? albumCorrection.corrected
-        : respondedEmpty(albumOutcomes)
+        : !anyProviderFailed && respondedEmpty(albumOutcomes)
           ? fallbackSearchQuery(trimmed)
           : null
       : null;
@@ -615,7 +313,7 @@ export async function searchCatalog(
           playlistPool.map((p) => p.name)
         )
         ? playlistCorrection.corrected
-        : respondedEmpty(playlistOutcomes)
+        : !anyProviderFailed && respondedEmpty(playlistOutcomes)
           ? fallbackSearchQuery(trimmed)
           : null
       : null;
@@ -786,6 +484,15 @@ export async function searchCatalog(
     allProvidersFailed: allProvidersFailed(allOutcomes),
   };
 
+  const appliedCorrection =
+    trackCorrection ?? artistCorrection ?? albumCorrection ?? playlistCorrection;
+  if (appliedCorrection) {
+    results.correction = {
+      original: trimmed,
+      corrected: appliedCorrection.corrected,
+    };
+  }
+
   if (needTracks) {
     results.tracks = {
       data: rankedTracks,
@@ -816,5 +523,5 @@ export async function searchCatalog(
 
 /** Clears the in-flight map; used by tests. */
 export function resetSearchEngineState(): void {
-  inFlight.clear();
+  resetSearchProviderInFlight();
 }

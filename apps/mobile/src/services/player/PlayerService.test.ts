@@ -556,6 +556,41 @@ describe('playerService', () => {
     expect(vi.mocked(fakePlayer.load)).toHaveBeenCalledTimes(1);
   });
 
+  it('does not wait for a superseded resolve when skipping', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => makeResponse({ message: 'not found' }, 404))
+    );
+    resolvePlayback.mockReset();
+    resolvePlayback.mockImplementation(
+      (t: CanonicalTrack, signal?: AbortSignal) =>
+        new Promise((resolve, reject) => {
+          if (t.id === 'itunes:2') {
+            resolve({
+              uri: 'https://example.com/itunes:2.m3u8',
+              mimeType: 'application/vnd.apple.mpegurl',
+              quality: 'high',
+              provider: 'ytdlp',
+            });
+            return;
+          }
+          // The first track's resolve hangs until the skip aborts it.
+          signal?.addEventListener('abort', () => reject(new Error('aborted')), {
+            once: true,
+          });
+        })
+    );
+
+    const first = playerService.playQueue([track('itunes:1'), track('itunes:2')]);
+    await flush();
+    const skip = playerService.next();
+    await Promise.all([first, skip]);
+
+    expect(vi.mocked(fakePlayer.load)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fakePlayer.load).mock.calls[0][0]).toBe('itunes:2');
+    expect(usePlayerStore.getState().status).toBe('playing');
+  });
+
   it('pauses even while a track is still resolving', async () => {
     stubResolvePlayback([track('itunes:1')]);
     usePlayerStore.setState({

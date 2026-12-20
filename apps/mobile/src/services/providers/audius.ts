@@ -287,6 +287,11 @@ export const audius = {
     return listData(data).map(toTrack);
   },
 
+  /** Public stream URL; the endpoint redirects to the actual audio file. */
+  streamUrl(trackId: string): string {
+    return `${BASE_URL}/tracks/${encodeURIComponent(trackId)}/stream?app_name=Sinc`;
+  },
+
   async getTrack(id: string, options?: AudiusRequestOptions): Promise<CanonicalTrack | null> {
     const data = await request<{ data?: AudiusTrack }>(
       `/tracks/${encodeURIComponent(id)}`,

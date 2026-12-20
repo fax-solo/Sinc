@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ComponentProps } from 'react';
 import { Image, Pressable, ScrollView, TextInput, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import { useNavigation } from '@react-navigation/native';
@@ -13,12 +13,17 @@ import {
   MAX_BADGE_LENGTH,
   MAX_BIO_LENGTH,
   MAX_USERNAME_LENGTH,
-  resolveProfileAvatarUri,
   useProfileStore,
 } from '../../features/profile/profileStore';
+import { ProfileAvatar } from '../components/ProfileAvatar';
 import { nativeBridge } from '../../services/native';
-import { saveBackupToDevice } from '../../services/backup/backupService';
-import { toast } from '../components/Overlays';
+import {
+  getBackupStorageAccess,
+  requestBackupStorageAccess,
+  saveBackupToDevice,
+  saveBackupWithPicker,
+} from '../../services/backup/backupService';
+import { ConfirmDialog, toast } from '../components/Overlays';
 
 export function EditProfileScreen() {
   const navigation = useNavigation();
@@ -32,12 +37,9 @@ export function EditProfileScreen() {
   const [selectedAvatarId, setSelectedAvatarId] = useState(profile.avatarId);
   const [customAvatarUrl, setCustomAvatarUrl] = useState(profile.customAvatarUri ?? '');
   const [showCustomAvatar, setShowCustomAvatar] = useState(Boolean(profile.customAvatarUri));
+  const [backupPromptVisible, setBackupPromptVisible] = useState(false);
+  const [saveInProgress, setSaveInProgress] = useState(false);
 
-  const selectedPreset = AVATAR_PRESETS.find((p) => p.id === selectedAvatarId) ?? AVATAR_PRESETS[0];
-  const previewUri = resolveProfileAvatarUri({
-    avatarId: selectedAvatarId,
-    customAvatarUri: customAvatarUrl,
-  });
   const trimmedCustomUrl = customAvatarUrl.trim();
   const customUrlInvalid = trimmedCustomUrl.length > 0 && !isValidAvatarUrl(trimmedCustomUrl);
 
@@ -48,18 +50,40 @@ export function EditProfileScreen() {
         setCustomAvatarUrl(picked);
         setShowCustomAvatar(true);
       } else if (!nativeBridge.backup.available()) {
-        setShowCustomAvatar((prev) => !prev);
+        setShowCustomAvatar(true);
+        toast('Photo picker is unavailable here; paste an image URL instead', 'default');
       }
     } catch {
       toast('Could not open photo picker', 'error');
     }
   };
 
+  const finishAfterBackup = (message: string, tone: 'success' | 'default' | 'error') => {
+    setSaveInProgress(false);
+    setBackupPromptVisible(false);
+    toast(message, tone);
+    navigation.goBack();
+  };
+
+  const saveBackupAndFinish = async () => {
+    const res = await saveBackupToDevice();
+    if (res.success) {
+      finishAfterBackup('Profile updated and backed up', 'success');
+    } else if (res.errorCode === 'STORAGE_PERMISSION_REQUIRED') {
+      setSaveInProgress(false);
+      setBackupPromptVisible(true);
+    } else {
+      finishAfterBackup('Profile updated, but the backup could not be saved', 'error');
+    }
+  };
+
   const handleSave = async () => {
+    if (saveInProgress) return;
     if (customUrlInvalid) {
       toast('Enter a valid http://, https://, or file:// image URI', 'error');
       return;
     }
+    setSaveInProgress(true);
     profile.updateProfile({
       username: (username.trim() || 'Solo').slice(0, MAX_USERNAME_LENGTH),
       bio: (bio.trim() || 'Music Lover 🎵').slice(0, MAX_BIO_LENGTH),
@@ -68,10 +92,38 @@ export function EditProfileScreen() {
       avatarId: selectedAvatarId,
       customAvatarUri: trimmedCustomUrl || undefined,
     });
-    // Persist to phone storage backup automatically
-    void saveBackupToDevice();
-    toast('Profile updated successfully', 'success');
-    navigation.goBack();
+    const access = await getBackupStorageAccess();
+    if (access && !access.granted) {
+      setSaveInProgress(false);
+      setBackupPromptVisible(true);
+      return;
+    }
+    await saveBackupAndFinish();
+  };
+
+  const handleAllowBackupAccess = async () => {
+    setBackupPromptVisible(false);
+    setSaveInProgress(true);
+    const granted = await requestBackupStorageAccess();
+    if (granted) {
+      await saveBackupAndFinish();
+      return;
+    }
+    const res = await saveBackupWithPicker();
+    if (res.success) {
+      finishAfterBackup('Profile updated and backup saved to the selected file', 'success');
+    } else if (res.cancelled) {
+      finishAfterBackup('Profile updated. Recovery backup was not saved.', 'default');
+    } else {
+      finishAfterBackup('Profile updated, but the backup could not be saved', 'error');
+    }
+  };
+
+  const handleSkipBackupPrompt = () => {
+    finishAfterBackup(
+      'Profile updated. Save a backup from Storage & Downloads to protect it.',
+      'default'
+    );
   };
 
   const handleReset = () => {
@@ -129,16 +181,12 @@ export function EditProfileScreen() {
         {/* Avatar Display with Camera Button */}
         <View style={{ alignItems: 'center', marginVertical: spacing.lg }}>
           <View style={{ position: 'relative' }}>
-            <Image
-              source={{ uri: previewUri }}
-              style={{
-                width: 108,
-                height: 108,
-                borderRadius: 54,
-                backgroundColor: selectedPreset.backgroundColor,
-                borderWidth: 3,
-                borderColor: accentColor,
-              }}
+            <ProfileAvatar
+              size={108}
+              borderWidth={3}
+              borderColor={accentColor}
+              avatarId={selectedAvatarId}
+              customAvatarUri={customAvatarUrl}
             />
             <Pressable
               onPress={() => void handlePickPhoto()}
@@ -163,6 +211,43 @@ export function EditProfileScreen() {
               <Ionicons name="camera" size={16} color={colors.onAccent} />
             </Pressable>
           </View>
+          <View
+            style={{
+              flexDirection: 'row',
+              flexWrap: 'wrap',
+              gap: spacing.sm,
+              justifyContent: 'center',
+              marginTop: spacing.md,
+            }}
+          >
+            <AvatarAction
+              icon="image-outline"
+              label="Upload photo"
+              onPress={() => void handlePickPhoto()}
+            />
+            <AvatarAction
+              icon="link-outline"
+              label="Image URL"
+              onPress={() => setShowCustomAvatar(true)}
+            />
+            {trimmedCustomUrl ? (
+              <AvatarAction
+                icon="trash-outline"
+                label="Remove"
+                onPress={() => {
+                  setCustomAvatarUrl('');
+                  setShowCustomAvatar(false);
+                }}
+              />
+            ) : null}
+          </View>
+          <Text
+            variant="caption"
+            align="center"
+            style={{ color: colors.textMuted, marginTop: spacing.sm }}
+          >
+            A photo from your device, an image link, or a preset below.
+          </Text>
         </View>
 
         {/* Username Field */}
@@ -475,18 +560,19 @@ export function EditProfileScreen() {
         {/* Buttons */}
         <View style={{ gap: spacing.md, marginTop: spacing.md }}>
           <Pressable
-            onPress={handleSave}
+            onPress={() => void handleSave()}
+            disabled={saveInProgress}
             style={({ pressed }) => ({
               backgroundColor: accentColor,
               borderRadius: radii.full,
               paddingVertical: 16,
               alignItems: 'center',
               justifyContent: 'center',
-              opacity: pressed ? 0.85 : 1,
+              opacity: pressed || saveInProgress ? 0.85 : 1,
             })}
           >
             <Text style={{ color: colors.onAccent, fontSize: 16, fontWeight: '700' }}>
-              Save Changes
+              {saveInProgress ? 'Saving…' : 'Save Changes'}
             </Text>
           </Pressable>
 
@@ -519,6 +605,51 @@ export function EditProfileScreen() {
           </Pressable>
         </View>
       </ScrollView>
+
+      <ConfirmDialog
+        visible={backupPromptVisible}
+        title="Allow Sinc storage access?"
+        message="Sinc needs All files access to save your profile backup in Music/Sinc so it survives reinstalling the app. If you prefer not to allow it, you can still save a backup file manually with the system picker."
+        confirmLabel="Allow access"
+        cancelLabel="Not now"
+        onConfirm={() => void handleAllowBackupAccess()}
+        onCancel={handleSkipBackupPrompt}
+      />
     </View>
+  );
+}
+
+function AvatarAction({
+  icon,
+  label,
+  onPress,
+}: {
+  icon: ComponentProps<typeof Ionicons>['name'];
+  label: string;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      style={({ pressed }) => ({
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        paddingHorizontal: 12,
+        paddingVertical: 8,
+        borderRadius: 999,
+        backgroundColor: colors.card,
+        borderWidth: 1,
+        borderColor: colors.borderSoft,
+        opacity: pressed ? 0.7 : 1,
+      })}
+    >
+      <Ionicons name={icon} size={14} color={colors.textSecondary} />
+      <Text variant="small" style={{ fontWeight: '600' }}>
+        {label}
+      </Text>
+    </Pressable>
   );
 }

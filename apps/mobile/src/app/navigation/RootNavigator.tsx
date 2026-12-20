@@ -8,7 +8,11 @@ import { MainTabs } from './MainTabs';
 import { PlayerScreen } from '../../ui/screens/PlayerScreen';
 import { LyricsScreen } from '../../ui/screens/LyricsScreen';
 import { QueueScreen } from '../../ui/screens/QueueScreen';
-import { AlbumScreen, ArtistScreen, LocalPlaylistScreen, MixScreen, PlaylistScreen } from '../../ui/screens/CollectionScreens';
+import { AlbumScreen } from '../../ui/screens/AlbumScreen';
+import { ArtistHubScreen } from '../../ui/screens/ArtistHubScreen';
+import { LocalPlaylistScreen } from '../../ui/screens/LocalPlaylistScreen';
+import { MixScreen } from '../../ui/screens/MixScreen';
+import { PlaylistScreen } from '../../ui/screens/PlaylistScreen';
 import { ProfileScreen } from '../../ui/screens/ProfileScreen';
 import { EditProfileScreen } from '../../ui/screens/EditProfileScreen';
 import { AppearanceScreen } from '../../ui/screens/AppearanceScreen';
@@ -25,6 +29,7 @@ import { PlaylistEditorScreen } from '../../ui/screens/PlaylistEditorScreen';
 import { AddSongsScreen } from '../../ui/screens/AddSongsScreen';
 import { SongMenuHost } from '../../ui/songMenu/SongMenuHost';
 import { ToastHost } from '../../ui/components/Overlays';
+import { RestorePromptHost } from '../../ui/components/RestorePromptHost';
 import { navigationRef } from '../../ui/navigation/navigation';
 import { linking } from './linking';
 import { navigationTheme } from './navigationTheme';
@@ -45,6 +50,7 @@ function LockGate({ children }: { children: ReactNode }) {
     <View style={{ flex: 1 }}>
       <View style={{ flex: 1 }}>{children}</View>
       <ToastHost />
+      <RestorePromptHost />
       {needsLock ? (
         <View pointerEvents="auto" style={styles.overlay}>
           <LockScreen />
@@ -81,7 +87,7 @@ export function RootNavigator() {
           <Stack.Screen name="Lyrics" component={LyricsScreen} />
           <Stack.Screen name="Queue" component={QueueScreen} />
           <Stack.Screen name="Album" component={AlbumScreen} />
-          <Stack.Screen name="Artist" component={ArtistScreen} />
+          <Stack.Screen name="Artist" component={ArtistHubScreen} />
           <Stack.Screen name="Playlist" component={PlaylistScreen} />
           <Stack.Screen name="LocalPlaylist" component={LocalPlaylistScreen} />
           <Stack.Screen name="Mix" component={MixScreen} />

@@ -1,8 +1,21 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UpdateCheckResult, LatestRelease } from '../../services/updates/appUpdates';
+import type { NativeUpdateProgressEvent } from '../../services/native/types';
+import { nativeBridge } from '../../services/native';
 import { useUpdateStore } from './updateStore';
 import { usePreferencesStore } from '../preferences/preferencesStore';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
+
+const CHECKSUM = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+let capturedProgressListener: ((event: NativeUpdateProgressEvent) => void) | null = null;
+const mockedUpdateAvailable = vi.fn(() => true);
+const mockedDownloadApk = vi.fn();
+const mockedInstallApk = vi.fn();
+const mockedAddProgressListener = vi.fn((listener: (event: NativeUpdateProgressEvent) => void) => {
+  capturedProgressListener = listener;
+  return () => {};
+});
+const originalUpdateBridge = { ...nativeBridge.update };
 
 const { mockedCheckUpdates, mockedNotify } = vi.hoisted(() => ({
   mockedCheckUpdates: vi.fn(),
@@ -29,6 +42,7 @@ function release(overrides: Partial<LatestRelease> = {}): LatestRelease {
     versionName: '1.2.3',
     versionCode: 10203,
     apkUrl: 'https://example.com/sinc-1.2.3-10203.apk',
+    sha256: CHECKSUM,
     notes: null,
     publishedAt: null,
     ...overrides,
@@ -46,6 +60,15 @@ function softResult(overrides: Partial<UpdateCheckResult> = {}): UpdateCheckResu
 beforeEach(() => {
   mockedCheckUpdates.mockReset();
   mockedNotify.mockReset();
+  mockedUpdateAvailable.mockReset().mockReturnValue(true);
+  mockedDownloadApk.mockReset();
+  mockedInstallApk.mockReset();
+  Object.assign(nativeBridge.update, {
+    available: mockedUpdateAvailable,
+    downloadApk: mockedDownloadApk,
+    installApk: mockedInstallApk,
+    addProgressListener: mockedAddProgressListener,
+  });
   storage.clear();
   usePreferencesStore.setState({
     notifications: { updates: true, downloads: true, imports: true },
@@ -57,7 +80,14 @@ beforeEach(() => {
     remindedFor: null,
     bannerDismissedFor: null,
     lastCheckAt: null,
+    installStatus: 'idle',
+    downloadPercent: 0,
+    installError: null,
   });
+});
+
+afterAll(() => {
+  Object.assign(nativeBridge.update, originalUpdateBridge);
 });
 
 describe('updateStore.check (cooldown)', () => {
@@ -208,5 +238,187 @@ describe('updateStore.dismissBanner', () => {
   it('does nothing when no release is known', () => {
     useUpdateStore.getState().dismissBanner();
     expect(useUpdateStore.getState().bannerDismissedFor).toBeNull();
+  });
+});
+
+describe('updateStore in-app install', () => {
+  it('downloads with progress, verifies, and opens the system installer', async () => {
+    useUpdateStore.setState({ latest: release(), softStatus: 'available' });
+    let resolveDownload!: (value: {
+      success: boolean;
+      path: string;
+      sizeBytes: number;
+      sha256: string;
+    }) => void;
+    mockedDownloadApk.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveDownload = resolve;
+        })
+    );
+    mockedInstallApk.mockResolvedValue({ started: true, needsPermission: false });
+
+    const pending = useUpdateStore.getState().startUpdate();
+
+    expect(useUpdateStore.getState().installStatus).toBe('downloading');
+    expect(mockedDownloadApk).toHaveBeenCalledWith(
+      'https://example.com/sinc-1.2.3-10203.apk',
+      CHECKSUM,
+      '1.2.3'
+    );
+    expect(capturedProgressListener).not.toBeNull();
+
+    capturedProgressListener?.({
+      phase: 'downloading',
+      bytesDownloaded: 512,
+      bytesTotal: 1024,
+      percent: 50,
+    });
+    expect(useUpdateStore.getState().downloadPercent).toBe(50);
+
+    capturedProgressListener?.({
+      phase: 'verifying',
+      bytesDownloaded: 1024,
+      bytesTotal: 1024,
+      percent: 100,
+    });
+    expect(useUpdateStore.getState().installStatus).toBe('verifying');
+
+    resolveDownload({
+      success: true,
+      path: '/cache/updates/sinc-1.2.3.apk',
+      sizeBytes: 1024,
+      sha256: CHECKSUM,
+    });
+    await pending;
+
+    expect(mockedInstallApk).toHaveBeenCalledTimes(1);
+    expect(useUpdateStore.getState().installStatus).toBe('installing');
+    expect(useUpdateStore.getState().installError).toBeNull();
+  });
+
+  it('handles the unknown-sources permission step without re-downloading', async () => {
+    useUpdateStore.setState({ latest: release(), softStatus: 'available' });
+    mockedDownloadApk.mockResolvedValue({
+      success: true,
+      path: '/cache/updates/sinc-1.2.3.apk',
+      sizeBytes: 1024,
+      sha256: CHECKSUM,
+    });
+    mockedInstallApk
+      .mockResolvedValueOnce({ started: false, needsPermission: true })
+      .mockResolvedValueOnce({ started: true, needsPermission: false });
+
+    await useUpdateStore.getState().startUpdate();
+
+    expect(useUpdateStore.getState().installStatus).toBe('needs-permission');
+    expect(mockedDownloadApk).toHaveBeenCalledTimes(1);
+
+    await useUpdateStore.getState().startUpdate();
+
+    expect(mockedDownloadApk).toHaveBeenCalledTimes(1);
+    expect(mockedInstallApk).toHaveBeenCalledTimes(2);
+    expect(useUpdateStore.getState().installStatus).toBe('installing');
+  });
+
+  it('reports a checksum mismatch and does not open the installer', async () => {
+    useUpdateStore.setState({ latest: release(), softStatus: 'available' });
+    mockedDownloadApk.mockRejectedValue(
+      Object.assign(new Error('checksum mismatch'), { code: 'CHECKSUM_MISMATCH' })
+    );
+
+    await useUpdateStore.getState().startUpdate();
+
+    expect(mockedInstallApk).not.toHaveBeenCalled();
+    expect(useUpdateStore.getState().installStatus).toBe('error');
+    expect(useUpdateStore.getState().installError).toMatch(/SHA-256 verification/i);
+  });
+
+  it('refuses to install a release without a published checksum', async () => {
+    useUpdateStore.setState({ latest: release({ sha256: null }), softStatus: 'available' });
+
+    await useUpdateStore.getState().startUpdate();
+
+    expect(mockedDownloadApk).not.toHaveBeenCalled();
+    expect(useUpdateStore.getState().installStatus).toBe('error');
+    expect(useUpdateStore.getState().installError).toMatch(/verification checksum/i);
+  });
+
+  it('keeps the verified download when the installer fails to open', async () => {
+    useUpdateStore.setState({ latest: release(), softStatus: 'available' });
+    mockedDownloadApk.mockResolvedValue({
+      success: true,
+      path: '/cache/updates/sinc-1.2.3.apk',
+      sizeBytes: 1024,
+      sha256: CHECKSUM,
+    });
+    mockedInstallApk.mockRejectedValue(new Error('No activity available'));
+
+    await useUpdateStore.getState().startUpdate();
+
+    expect(useUpdateStore.getState().installStatus).toBe('downloaded');
+    expect(useUpdateStore.getState().installError).toBe('No activity available');
+
+    mockedInstallApk.mockResolvedValueOnce({ started: true, needsPermission: false });
+    await useUpdateStore.getState().installUpdate();
+    expect(useUpdateStore.getState().installStatus).toBe('installing');
+    expect(useUpdateStore.getState().installError).toBeNull();
+  });
+
+  it('reports when the native updater is unavailable', async () => {
+    useUpdateStore.setState({ latest: release(), softStatus: 'available' });
+    mockedUpdateAvailable.mockReturnValue(false);
+
+    await useUpdateStore.getState().startUpdate();
+
+    expect(useUpdateStore.getState().installStatus).toBe('error');
+    expect(useUpdateStore.getState().installError).toMatch(/unavailable/i);
+  });
+
+  it('returns to a retryable state when the cached APK is gone', async () => {
+    useUpdateStore.setState({
+      latest: release(),
+      softStatus: 'available',
+      installStatus: 'downloaded',
+    });
+    mockedInstallApk.mockRejectedValue(
+      Object.assign(new Error('No downloaded update is ready. Download the update again.'), {
+        code: 'NO_UPDATE_FILE',
+      })
+    );
+
+    await useUpdateStore.getState().installUpdate();
+
+    expect(useUpdateStore.getState().installStatus).toBe('error');
+    expect(useUpdateStore.getState().installError).toMatch(/Download the update again/);
+
+    // "Try again" starts a fresh download instead of reopening an empty installer.
+    mockedDownloadApk.mockResolvedValue({
+      success: true,
+      path: '/cache/updates/sinc-1.2.3.apk',
+      sizeBytes: 1024,
+      sha256: CHECKSUM,
+    });
+    mockedInstallApk.mockResolvedValueOnce({ started: true, needsPermission: false });
+    await useUpdateStore.getState().startUpdate();
+    expect(mockedDownloadApk).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the transient installing state when returning from the installer', () => {
+    useUpdateStore.setState({ installStatus: 'installing' });
+
+    useUpdateStore.getState().handleForeground();
+
+    expect(useUpdateStore.getState().installStatus).toBe('downloaded');
+    expect(useUpdateStore.getState().installError).toBeNull();
+  });
+
+  it('leaves other states untouched when returning to the foreground', () => {
+    useUpdateStore.setState({ installStatus: 'downloading', downloadPercent: 42 });
+
+    useUpdateStore.getState().handleForeground();
+
+    expect(useUpdateStore.getState().installStatus).toBe('downloading');
+    expect(useUpdateStore.getState().downloadPercent).toBe(42);
   });
 });

@@ -58,6 +58,8 @@ internal data class RecoveryEntry(
    * a missing field means true.
    */
   val published: Boolean = true,
+  /** Public folder this publication went to; legacy entries default to Music/Sinc. */
+  val relativeDir: String? = null,
 ) {
   /**
    * The surviving artifact for recovery: the private file when it still
@@ -83,6 +85,7 @@ internal data class RecoveryEntry(
       put("mimeType", mimeType ?: "")
       put("createdAt", createdAt)
       put("published", published)
+      put("relativeDir", relativeDir ?: "")
     }
 
   companion object {
@@ -101,6 +104,7 @@ internal data class RecoveryEntry(
         mimeType = json.optString("mimeType").takeIf { it.isNotBlank() },
         createdAt = json.optLong("createdAt", 0L),
         published = if (json.has("published")) json.optBoolean("published", true) else true,
+        relativeDir = json.optString("relativeDir").takeIf { it.isNotBlank() },
       )
     }
   }
@@ -627,6 +631,7 @@ object SincDownloads {
     source: File,
     publication: PublishResult,
     mimeType: String,
+    relativeDir: String? = null,
   ) {
     if (jobId.isBlank()) return
     val entry = RecoveryEntry(
@@ -638,6 +643,7 @@ object SincDownloads {
       mimeType = mimeType,
       createdAt = System.currentTimeMillis(),
       published = true,
+      relativeDir = SincStorageFolders.relativeDir(relativeDir),
     )
     if (!journal(context).write(entry)) {
       Log.w(LOG_TAG, "could not write download journal for $jobId")
@@ -656,6 +662,7 @@ object SincDownloads {
     source: File,
     displayName: String,
     mimeType: String,
+    relativeDir: String? = null,
   ) {
     if (jobId.isBlank()) return
     val entry = RecoveryEntry(
@@ -667,6 +674,7 @@ object SincDownloads {
       mimeType = mimeType,
       createdAt = System.currentTimeMillis(),
       published = false,
+      relativeDir = SincStorageFolders.relativeDir(relativeDir),
     )
     if (!journal(context).write(entry)) {
       Log.w(LOG_TAG, "could not write pending download journal for $jobId")
@@ -718,6 +726,7 @@ object SincDownloads {
       null,
       null,
       mime,
+      entry.relativeDir,
     )
     if (!publication.success) {
       Log.w(LOG_TAG, "republish failed for $jobId: ${publication.error}")
@@ -809,31 +818,38 @@ object SincDownloads {
       } else {
         MediaStore.Files.getContentUri("external")
       }
-    val selection = StringBuilder("${MediaStore.MediaColumns.DISPLAY_NAME}=?")
-    val args = mutableListOf(displayName)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      selection.append(" AND ${MediaStore.MediaColumns.RELATIVE_PATH}=?")
-      args.add("${Environment.DIRECTORY_MUSIC}/Sinc")
-    }
-    return try {
-      context.contentResolver
-        .query(
-          collection,
-          arrayOf(MediaStore.MediaColumns._ID),
-          selection.toString(),
-          args.toTypedArray(),
-          "${MediaStore.MediaColumns.DATE_ADDED} DESC",
-        )
-        ?.use { cursor ->
-          if (cursor.moveToFirst()) {
-            android.content.ContentUris.withAppendedId(collection, cursor.getLong(0))
-          } else {
-            null
+    val folders: List<String?> =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) SincStorageFolders.ALLOWED
+      else listOf(null)
+    for (folder in folders) {
+      val selection = StringBuilder("${MediaStore.MediaColumns.DISPLAY_NAME}=?")
+      val args = mutableListOf(displayName)
+      if (folder != null) {
+        selection.append(" AND ${MediaStore.MediaColumns.RELATIVE_PATH}=?")
+        args.add(folder)
+      }
+      try {
+        val uri = context.contentResolver
+          .query(
+            collection,
+            arrayOf(MediaStore.MediaColumns._ID),
+            selection.toString(),
+            args.toTypedArray(),
+            "${MediaStore.MediaColumns.DATE_ADDED} DESC",
+          )
+          ?.use { cursor ->
+            if (cursor.moveToFirst()) {
+              android.content.ContentUris.withAppendedId(collection, cursor.getLong(0))
+            } else {
+              null
+            }
           }
-        }
-    } catch (_: Exception) {
-      null
+        if (uri != null) return uri
+      } catch (_: Exception) {
+        // Try the next folder.
+      }
     }
+    return null
   }
 
   /** Removes the public copy recorded for a cancelled/abandoned attempt. */
@@ -877,8 +893,10 @@ object SincDownloads {
     artist: String?,
     album: String?,
     mimeType: String? = null,
+    relativeDir: String? = null,
   ): PublishResult {
     val safeName = File(displayName).name.takeIf { it.isNotBlank() } ?: "song.mp3"
+    val folder = SincStorageFolders.relativeDir(relativeDir)
     if (!source.isFile || source.length() == 0L) {
       val message = "source missing or empty: ${source.path}"
       Log.w(LOG_TAG, "publish refused: $message")
@@ -909,7 +927,7 @@ object SincDownloads {
         if (!artist.isNullOrBlank()) put(MediaStore.Audio.Media.ARTIST, artist)
         if (!album.isNullOrBlank()) put(MediaStore.Audio.Media.ALBUM, album)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-          put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/Sinc")
+          put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
           put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
       }
@@ -948,7 +966,7 @@ object SincDownloads {
           MediaScannerConnection.scanFile(context, arrayOf(storedPath), arrayOf(mime), null)
         }
         val publication = PublishResult(true, uri, uniqueName)
-        writeJournal(context, jobId, generation, source, publication, mime)
+        writeJournal(context, jobId, generation, source, publication, mime, folder)
         Log.d(LOG_TAG, "published '$uniqueName' ($mime, ${source.length()}B) -> $storedPath")
         return publication
       } catch (e: Exception) {
@@ -1031,23 +1049,30 @@ object SincDownloads {
     collection: Uri,
     displayName: String,
   ): Boolean {
-    val selection = StringBuilder("${MediaStore.MediaColumns.DISPLAY_NAME}=?")
-    val args = mutableListOf(displayName)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      selection.append(" AND ${MediaStore.MediaColumns.RELATIVE_PATH}=?")
-      args.add("${Environment.DIRECTORY_MUSIC}/Sinc")
+    val folders: List<String?> =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) SincStorageFolders.ALLOWED
+      else listOf(null)
+    for (folder in folders) {
+      val selection = StringBuilder("${MediaStore.MediaColumns.DISPLAY_NAME}=?")
+      val args = mutableListOf(displayName)
+      if (folder != null) {
+        selection.append(" AND ${MediaStore.MediaColumns.RELATIVE_PATH}=?")
+        args.add(folder)
+      }
+      try {
+        val exists = resolver.query(
+          collection,
+          arrayOf(MediaStore.MediaColumns._ID),
+          selection.toString(),
+          args.toTypedArray(),
+          null,
+        )?.use { it.count > 0 } ?: false
+        if (exists) return true
+      } catch (_: Exception) {
+        // Try the next folder.
+      }
     }
-    return try {
-      resolver.query(
-        collection,
-        arrayOf(MediaStore.MediaColumns._ID),
-        selection.toString(),
-        args.toTypedArray(),
-        null,
-      )?.use { it.count > 0 } ?: false
-    } catch (_: Exception) {
-      false
-    }
+    return false
   }
 
   /**
@@ -1077,10 +1102,7 @@ object SincDownloads {
       } else {
         MediaStore.Files.getContentUri("external")
       }
-    for (relativePath in arrayOf(
-      "${Environment.DIRECTORY_MUSIC}/Sinc",
-      "${Environment.DIRECTORY_DOWNLOADS}/Sinc",
-    )) {
+    for (relativePath in SincStorageFolders.ALLOWED) {
       try {
         val args = mutableListOf(displayName)
         val selection = StringBuilder("${MediaStore.MediaColumns.DISPLAY_NAME}=?")
@@ -1443,7 +1465,7 @@ object SincDownloads {
   ): Notification {
     ensureChannel(context)
     val text = when (outcome) {
-      OUTCOME_COMPLETED -> "Download complete · saved to Music/Sinc"
+      OUTCOME_COMPLETED -> "Download complete · saved to your library"
       OUTCOME_CANCELLED -> "Download cancelled"
       else ->
         if (message.isNullOrBlank()) "Download failed"
