@@ -153,8 +153,11 @@ jobs:
             exit 1
           fi
           ACTUAL_CERT=$("$APKSIGNER" verify --print-certs "$APK_SRC" \
-            | awk -F': ' '/certificate SHA-256 digest/ {print $2; exit}' \
-            | tr -d ':' | tr '[:upper:]' '[:lower:]')
+            | grep -i 'certificate SHA-256 digest' \
+            | awk '{print $NF}' \
+            | head -n 1 \
+            | tr -d ':' \
+            | tr '[:upper:]' '[:lower:]')
           if [ -z "$EXPECTED_CERT" ] || [ "$EXPECTED_CERT" != "$ACTUAL_CERT" ]; then
             echo "::error::The built APK is not signed with the configured release keystore (expected ${EXPECTED_CERT:-unknown}, got ${ACTUAL_CERT:-unknown}). Refusing to publish."
             exit 1
