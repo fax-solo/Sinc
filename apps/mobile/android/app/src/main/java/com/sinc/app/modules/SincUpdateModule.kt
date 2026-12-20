@@ -128,7 +128,7 @@ class SincUpdateModule(reactContext: ReactApplicationContext) :
           if (!response.isSuccessful) {
             throw IOException("Update server returned HTTP ${response.code}")
           }
-          val body = response.body
+          val body = response.body ?: throw IOException("Update server returned an empty response")
           val total = body.contentLength()
           val digest = MessageDigest.getInstance("SHA-256")
           var downloaded = 0L
