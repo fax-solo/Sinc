@@ -21,12 +21,6 @@ import {
   setAnalyticsPreference,
 } from '../../services/analytics/analytics';
 import { usePersonalizationStore } from '../../services/local/personalizationStore';
-import {
-  initializeTelemetry,
-  isTelemetryConfigured,
-  setTelemetryEnabled,
-  useTelemetryStore,
-} from '../../services/telemetry/installLedger';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import type { RootStackParamList } from '../../app/navigation/types';
 
@@ -46,9 +40,6 @@ export function SecurityScreen() {
   const [bioEnabled, setBioEnabled] = useState(false);
   const [bioBusy, setBioBusy] = useState(false);
   const [analyticsOn, setAnalyticsOn] = useState(false);
-  const telemetryEnabled = useTelemetryStore((state) => state.enabled);
-  const telemetryQueued = useTelemetryStore((state) => state.queued);
-  const telemetryLastSync = useTelemetryStore((state) => state.lastSyncAt);
 
   // Personalization settings
   const personalizationEnabled = usePersonalizationStore((state) => state.enabled);
@@ -442,52 +433,9 @@ export function SecurityScreen() {
           />
         </View>
 
-        <View
-          style={{
-            marginTop: spacing.md,
-            backgroundColor: colors.card,
-            borderRadius: radii.lg,
-            padding: spacing.md,
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: spacing.md,
-          }}
-        >
-          <Ionicons name="shield-half-outline" size={22} color={colors.textSecondary} />
-          <View style={{ flex: 1 }}>
-            <Text variant="bodyStrong">Install diagnostics</Text>
-            <Text variant="caption">
-              Optional. Shares a random install id, app version and your profile name with the
-              developer. No listening history, search text or files.
-            </Text>
-            {!isTelemetryConfigured() ? (
-              <Text variant="caption" style={{ color: colors.textMuted, marginTop: 2 }}>
-                Not configured in this build.
-              </Text>
-            ) : telemetryEnabled ? (
-              <Text variant="caption" style={{ color: colors.textMuted, marginTop: 2 }}>
-                Queued: {telemetryQueued} · Last sync:{' '}
-                {telemetryLastSync ? new Date(telemetryLastSync).toLocaleString() : 'never'}
-              </Text>
-            ) : null}
-          </View>
-          <Switch
-            value={telemetryEnabled}
-            disabled={!isTelemetryConfigured()}
-            onValueChange={(value) => {
-              setTelemetryEnabled(value);
-              if (value) void initializeTelemetry();
-            }}
-            trackColor={{ true: colors.accent, false: colors.input }}
-            thumbColor={colors.white}
-            accessibilityLabel="Toggle install diagnostics"
-          />
-        </View>
-
         <Text variant="caption" style={{ marginTop: spacing.lg, lineHeight: 17 }}>
-          Sinc has no account and no cloud library. Recommendation algorithms, taste profiles and
-          play statistics stay on your device. Install diagnostics are opt-in and send only the data
-          listed above.
+          Sinc has no account and no cloud library. Your music, playlists and downloads stay on your
+          device.
         </Text>
       </ScrollView>
 

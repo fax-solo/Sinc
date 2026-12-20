@@ -1,10 +1,10 @@
 /**
- * Opt-in, offline-first install diagnostics.
+ * Offline-first install diagnostics.
  *
  * Keeps a random installation id, app version changes and daily opens in a
- * local queue. Nothing leaves the device unless the user enables the toggle
- * AND a telemetry endpoint is configured. The queue is flushed when online;
- * failed batches stay queued for the next attempt.
+ * local queue, then syncs them to the developer's endpoint when one is
+ * configured. The queue survives offline periods; failed batches stay queued
+ * for the next attempt.
  *
  * Never collected: listening history, search text, file names, location,
  * contacts or playback content. Only the install id, app version, the
@@ -32,7 +32,6 @@ interface PersistedTelemetry {
   lastVersion?: string;
   lastOpenDay?: string;
   installedReported?: boolean;
-  enabled: boolean;
   queue: TelemetryEvent[];
   lastSyncAt?: number;
   lastStatusAt?: number;
@@ -41,7 +40,6 @@ interface PersistedTelemetry {
 }
 
 interface TelemetryUiState {
-  enabled: boolean;
   blocked: boolean;
   blockReason: string | null;
   installId: string;
@@ -93,7 +91,6 @@ function read(): PersistedTelemetry | null {
     lastVersion: typeof stored.lastVersion === 'string' ? stored.lastVersion : undefined,
     lastOpenDay: typeof stored.lastOpenDay === 'string' ? stored.lastOpenDay : undefined,
     installedReported: stored.installedReported === true,
-    enabled: stored.enabled === true,
     queue: Array.isArray(stored.queue) ? (stored.queue as TelemetryEvent[]) : [],
     lastSyncAt: typeof stored.lastSyncAt === 'number' ? stored.lastSyncAt : undefined,
     lastStatusAt: typeof stored.lastStatusAt === 'number' ? stored.lastStatusAt : undefined,
@@ -113,7 +110,6 @@ function ensure(): PersistedTelemetry {
   const created: PersistedTelemetry = {
     installId: randomId(),
     createdAt: Date.now(),
-    enabled: false,
     queue: [],
   };
   persist(created);
@@ -123,7 +119,6 @@ function ensure(): PersistedTelemetry {
 const initial = ensure();
 
 export const useTelemetryStore = create<TelemetryUiState>()(() => ({
-  enabled: initial.enabled,
   blocked: initial.blocked === true,
   blockReason: initial.blockReason ?? null,
   installId: initial.installId,
@@ -133,7 +128,6 @@ export const useTelemetryStore = create<TelemetryUiState>()(() => ({
 
 function syncUi(state: PersistedTelemetry): void {
   useTelemetryStore.setState({
-    enabled: state.enabled,
     blocked: state.blocked === true,
     blockReason: state.blockReason ?? null,
     installId: state.installId,
@@ -143,7 +137,6 @@ function syncUi(state: PersistedTelemetry): void {
 }
 
 function record(state: PersistedTelemetry, kind: TelemetryEventKind): void {
-  if (!state.enabled) return;
   state.queue.push({ id: eventId(), kind, appVersion: APP_VERSION, at: Date.now() });
 }
 
@@ -158,11 +151,13 @@ async function fetchWithTimeout(url: string, init: RequestInit = {}): Promise<Re
 }
 
 /**
- * Records install/update/open markers and, when enabled, syncs the queue and
- * refreshes the access status. Safe to call on every launch and foreground.
+ * Records install/update/open markers and syncs the queue and access status
+ * whenever a telemetry endpoint is configured. Safe to call on every launch
+ * and foreground.
  */
 export async function initializeTelemetry(): Promise<void> {
   const state = ensure();
+  const configured = isTelemetryConfigured();
   const firstRun = state.installedAt === undefined;
   if (firstRun) state.installedAt = Date.now();
   const previousVersion = state.lastVersion;
@@ -172,7 +167,7 @@ export async function initializeTelemetry(): Promise<void> {
   const newDay = state.lastOpenDay !== today;
   state.lastOpenDay = today;
 
-  if (state.enabled) {
+  if (configured) {
     if (!state.installedReported) {
       record(state, 'install');
       state.installedReported = true;
@@ -185,37 +180,16 @@ export async function initializeTelemetry(): Promise<void> {
   persist(state);
   syncUi(state);
 
-  if (!state.enabled || !isTelemetryConfigured()) return;
+  if (!configured) return;
   // A blocked install re-checks every launch so unblocking takes effect fast.
   await refreshAccessStatus(state.blocked === true);
   await flushTelemetry();
 }
 
-/** Toggles consent. Opting out deletes queued data and any cached block. */
-export function setTelemetryEnabled(enabled: boolean): void {
-  const state = ensure();
-  state.enabled = enabled;
-  if (!enabled) {
-    state.queue = [];
-    state.blocked = false;
-    state.blockReason = undefined;
-    state.lastStatusAt = undefined;
-    // A later opt-in re-reports the install (the server upserts by id).
-    state.installedReported = false;
-  } else {
-    if (!state.installedReported) {
-      record(state, 'install');
-      state.installedReported = true;
-    }
-  }
-  persist(state);
-  syncUi(state);
-}
-
 /** Sends the next batch. Returns true only when the server acknowledged it. */
 export async function flushTelemetry(): Promise<boolean> {
   const state = ensure();
-  if (!state.enabled || !isTelemetryConfigured() || state.queue.length === 0) return false;
+  if (!isTelemetryConfigured() || state.queue.length === 0) return false;
 
   const batch = state.queue.slice(0, BATCH_SIZE);
   try {
@@ -245,7 +219,7 @@ export async function flushTelemetry(): Promise<boolean> {
 /** Fetches the developer blocklist (cached for 12 hours unless forced). */
 export async function refreshAccessStatus(force = false): Promise<void> {
   const state = ensure();
-  if (!state.enabled || !isTelemetryConfigured()) return;
+  if (!isTelemetryConfigured()) return;
   if (!force && state.lastStatusAt && Date.now() - state.lastStatusAt < STATUS_TTL_MS) {
     syncUi(state);
     return;
@@ -270,7 +244,6 @@ export async function refreshAccessStatus(force = false): Promise<void> {
 export function resetTelemetryForTests(): void {
   storage.remove(STORAGE_KEYS.TELEMETRY);
   useTelemetryStore.setState({
-    enabled: false,
     blocked: false,
     blockReason: null,
     installId: '',

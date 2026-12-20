@@ -8,7 +8,6 @@ import {
   isTelemetryConfigured,
   refreshAccessStatus,
   resetTelemetryForTests,
-  setTelemetryEnabled,
   useTelemetryStore,
 } from './installLedger';
 
@@ -46,7 +45,6 @@ afterEach(() => {
 describe('install ledger', () => {
   it('creates and reuses a random installation id', async () => {
     fetchMock();
-    setTelemetryEnabled(true);
     await initializeTelemetry();
 
     const id = useTelemetryStore.getState().installId;
@@ -59,7 +57,6 @@ describe('install ledger', () => {
 
   it('sends only the minimal payload and clears acknowledged events', async () => {
     const mock = fetchMock();
-    setTelemetryEnabled(true);
     await initializeTelemetry();
 
     const eventsCall = mock.mock.calls.find(([url]) => String(url).endsWith('/events'));
@@ -81,34 +78,18 @@ describe('install ledger', () => {
     expect(useTelemetryStore.getState().queued).toBe(0);
   });
 
-  it('never sends when disabled or when no endpoint is configured', async () => {
-    const mock = fetchMock();
-    await initializeTelemetry();
-    expect(mock).not.toHaveBeenCalled();
-
+  it('never sends when no endpoint is configured', async () => {
     setEndpoint('');
-    setTelemetryEnabled(true);
+    const mock = fetchMock();
+
     await initializeTelemetry();
+
     expect(mock).not.toHaveBeenCalled();
     expect(isTelemetryConfigured()).toBe(false);
   });
 
-  it('clears queued data when the user opts out', async () => {
-    fetchMock({ ok: false });
-    setTelemetryEnabled(true);
-    await initializeTelemetry();
-    expect(useTelemetryStore.getState().queued).toBeGreaterThan(0);
-
-    setTelemetryEnabled(false);
-
-    expect(useTelemetryStore.getState().queued).toBe(0);
-    expect(useTelemetryStore.getState().blocked).toBe(false);
-    expect(storage.getObject<{ queue: unknown[] }>(STORAGE_KEYS.TELEMETRY)?.queue).toEqual([]);
-  });
-
   it('keeps events after a failed sync and sends them on the next attempt', async () => {
     const mock = fetchMock({ ok: false });
-    setTelemetryEnabled(true);
     await initializeTelemetry();
     expect(useTelemetryStore.getState().queued).toBeGreaterThan(0);
 
@@ -121,7 +102,6 @@ describe('install ledger', () => {
     const mock = fetchMock({
       json: async () => ({ blocked: true, reason: 'abuse' }),
     });
-    setTelemetryEnabled(true);
 
     await refreshAccessStatus(true);
 

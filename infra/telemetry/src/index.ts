@@ -141,6 +141,72 @@ async function handleInstalls(request: Request, env: Env): Promise<Response> {
   return json({ installs: rows.results ?? [] });
 }
 
+interface DayCountRow {
+  day: string;
+  count: number;
+}
+
+interface DayKindRow {
+  day: string;
+  kind: string;
+  count: number;
+}
+
+interface VersionRow {
+  version: string;
+  count: number;
+}
+
+async function handleStats(request: Request, env: Env): Promise<Response> {
+  if (!authorized(request, env)) return json({ error: 'Unauthorized' }, 401);
+  const now = Date.now();
+  const since = now - 30 * 24 * 60 * 60 * 1000;
+  const activeSince = now - 7 * 24 * 60 * 60 * 1000;
+
+  const [totals, installsByDay, eventsByDay, versions, kinds] = await Promise.all([
+    env.DB.prepare(
+      `SELECT COUNT(*) AS installs,
+              COALESCE(SUM(CASE WHEN blocked = 1 THEN 1 ELSE 0 END), 0) AS blocked,
+              COALESCE(SUM(CASE WHEN last_seen >= ? THEN 1 ELSE 0 END), 0) AS active
+       FROM installs`
+    )
+      .bind(activeSince)
+      .first<{ installs: number; blocked: number; active: number }>(),
+    env.DB.prepare(
+      `SELECT date(first_seen / 1000, 'unixepoch') AS day, COUNT(*) AS count
+       FROM installs WHERE first_seen >= ? GROUP BY day ORDER BY day`
+    )
+      .bind(since)
+      .all<DayCountRow>(),
+    env.DB.prepare(
+      `SELECT date(at / 1000, 'unixepoch') AS day, kind, COUNT(*) AS count
+       FROM events WHERE at >= ? GROUP BY day, kind ORDER BY day`
+    )
+      .bind(since)
+      .all<DayKindRow>(),
+    env.DB.prepare(
+      `SELECT COALESCE(app_version, 'unknown') AS version, COUNT(*) AS count
+       FROM installs GROUP BY version ORDER BY count DESC LIMIT 8`
+    ).all<VersionRow>(),
+    env.DB.prepare(`SELECT kind, COUNT(*) AS count FROM events GROUP BY kind`).all<{
+      kind: string;
+      count: number;
+    }>(),
+  ]);
+
+  return json({
+    totals: {
+      installs: totals?.installs ?? 0,
+      blocked: totals?.blocked ?? 0,
+      active: totals?.active ?? 0,
+    },
+    installsByDay: installsByDay.results ?? [],
+    eventsByDay: eventsByDay.results ?? [],
+    versions: versions.results ?? [],
+    kinds: kinds.results ?? [],
+  });
+}
+
 async function handleBlock(request: Request, env: Env): Promise<Response> {
   if (!authorized(request, env)) return json({ error: 'Unauthorized' }, 401);
   const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
@@ -171,6 +237,9 @@ export default {
       }
       if (request.method === 'GET' && url.pathname === '/admin/installs') {
         return await handleInstalls(request, env);
+      }
+      if (request.method === 'GET' && url.pathname === '/admin/stats') {
+        return await handleStats(request, env);
       }
       if (request.method === 'POST' && url.pathname === '/admin/block') {
         return await handleBlock(request, env);

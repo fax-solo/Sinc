@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
   Image,
   Pressable,
   ScrollView,
@@ -28,7 +30,6 @@ import { useReduceMotion } from '../../hooks/useReduceMotion';
 import type { RootStackParamList } from '../../app/navigation/types';
 
 const MANUAL_SCROLL_TIMEOUT = 4500;
-const SUNG = '#FFFFFF';
 
 /** Lines wrapped in brackets/parentheses are backing vocals in most LRC files. */
 function isBackingVocal(text: string): boolean {
@@ -48,21 +49,43 @@ function fadeFor(distance: number): number {
   return distance < 0 ? base * 0.82 : base;
 }
 
+/** Index of the line that is currently being sung (linear scan, cheap). */
+function lineIndexAt(
+  positionMs: number,
+  lines: ReadonlyArray<{ timeMs: number }>,
+  offset: number
+): number {
+  const effective = positionMs + offset;
+  let index = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i].timeMs <= effective) index = i;
+    else break;
+  }
+  return index;
+}
+
 /**
- * The active line with word-level karaoke fill. Progress is 0..1 across the
- * line; each word lights up as the estimated sung position passes it. Word
- * timing is interpolated from character length because LRC has no per-word
- * timestamps.
+ * The active line with a smoothly animated karaoke fill. It subscribes to the
+ * progress store itself, so a 500 ms progress tick re-renders this one line
+ * instead of the whole lyric list. Word timing is interpolated from character
+ * length because LRC has no per-word timestamps.
  */
-function ActiveLine({
+function KaraokeLine({
   text,
-  progress,
   fontSize,
+  startMs,
+  nextMs,
+  offset,
 }: {
   text: string;
-  progress: number;
   fontSize: number;
+  startMs: number;
+  nextMs?: number;
+  offset: number;
 }) {
+  const positionMs = usePlayerProgressStore((state) => state.positionMs);
+  const fill = useMemo(() => new Animated.Value(0), []);
+
   const words = useMemo(() => {
     const tokens = text.split(/(\s+)/);
     const lettersOf = (token: string) => token.replace(/\s+/g, '').length;
@@ -75,32 +98,108 @@ function ActiveLine({
     });
   }, [text]);
 
+  const target = useMemo(() => {
+    const nextStart = nextMs ?? startMs + 4000;
+    const estimated = Math.min(8000, Math.max(1200, 600 + text.replace(/\s+/g, '').length * 70));
+    const span = Math.min(Math.max(400, nextStart - startMs), estimated);
+    return Math.min(1, Math.max(0, (positionMs + offset - startMs) / span));
+  }, [positionMs, offset, startMs, nextMs, text]);
+
+  useEffect(() => {
+    Animated.timing(fill, {
+      toValue: target,
+      duration: 480,
+      easing: Easing.linear,
+      useNativeDriver: false,
+    }).start();
+  }, [fill, target]);
+
   return (
-    <Text
+    <Animated.Text
       style={{
         fontSize,
         lineHeight: Math.round(fontSize * 1.28),
         fontWeight: '800',
-        color: SUNG,
         textShadowColor: 'rgba(255,255,255,0.22)',
         textShadowOffset: { width: 0, height: 0 },
         textShadowRadius: 16,
       }}
     >
       {words.map(({ token, start, end }, index) => {
-        const wordProgress =
-          end > start ? Math.min(1, Math.max(0, (progress - start) / (end - start))) : 1;
-        const alpha = 0.28 + 0.72 * wordProgress;
+        const color = fill.interpolate({
+          inputRange: [start, Math.max(start + 0.001, end)],
+          outputRange: ['rgba(255,255,255,0.28)', 'rgba(255,255,255,1)'],
+          extrapolate: 'clamp',
+        });
         return (
-          <Text
-            key={`${index}-${token}`}
-            style={{ color: `rgba(255,255,255,${alpha.toFixed(3)})` }}
-          >
+          <Animated.Text key={`${index}-${token}`} style={{ color }}>
             {token}
-          </Text>
+          </Animated.Text>
         );
       })}
-    </Text>
+    </Animated.Text>
+  );
+}
+
+/**
+ * A non-active lyric row. Memoized: progress ticks no longer re-render it, only
+ * a change of active line (distance) does.
+ */
+const LyricRow = memo(function LyricRow({
+  index,
+  text,
+  timeMs,
+  distance,
+  backing,
+  onSeek,
+  onLayout,
+}: {
+  index: number;
+  text: string;
+  timeMs: number;
+  distance: number;
+  backing: boolean;
+  onSeek: (timeMs: number) => void;
+  onLayout: (index: number, y: number) => void;
+}) {
+  const fontSize = backing ? 17 : 23;
+  const opacity = fadeFor(distance) * (backing ? 0.7 : 1);
+  return (
+    <Pressable
+      onPress={() => onSeek(timeMs)}
+      onLayout={(event) => onLayout(index, event.nativeEvent.layout.y)}
+      accessibilityRole="button"
+      accessibilityLabel={`Seek to ${text}`}
+      style={({ pressed }) => ({ paddingVertical: 6, opacity: pressed ? 0.55 : 1 })}
+    >
+      <Text
+        style={{
+          fontSize,
+          lineHeight: Math.round(fontSize * 1.28),
+          fontWeight: '700',
+          color: `rgba(255,255,255,${opacity.toFixed(3)})`,
+        }}
+      >
+        {text}
+      </Text>
+    </Pressable>
+  );
+});
+
+/** Elapsed/total labels; isolated so the screen doesn't re-render every tick. */
+function TimeLabels({ fallbackDurationMs }: { fallbackDurationMs: number }) {
+  const positionMs = usePlayerProgressStore((state) => state.positionMs);
+  const durationMs = usePlayerProgressStore((state) => state.durationMs);
+  const total = durationMs > 0 ? durationMs : fallbackDurationMs;
+  return (
+    <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: -6 }}>
+      <Text variant="caption" style={{ color: 'rgba(255,255,255,0.55)' }}>
+        {formatDuration(positionMs)}
+      </Text>
+      <Text variant="caption" style={{ color: 'rgba(255,255,255,0.55)' }}>
+        {total > 0 ? formatDuration(total) : '--:--'}
+      </Text>
+    </View>
   );
 }
 
@@ -111,8 +210,6 @@ export function LyricsScreen() {
   const isLandscape = width > height;
   const track = usePlayerStore(selectCurrentTrack);
   const status = usePlayerStore((state) => state.status);
-  const positionMs = usePlayerProgressStore((state) => state.positionMs);
-  const durationMs = usePlayerProgressStore((state) => state.durationMs);
   const lyrics = useLyricsStore((state) => (track ? (state.cache[track.id] ?? null) : null));
   const loading = useLyricsStore((state) => (track ? Boolean(state.loading[track.id]) : false));
   const offset = useLyricsStore((state) => (track ? (state.offsets[track.id] ?? 0) : 0));
@@ -153,32 +250,24 @@ export function LyricsScreen() {
   );
 
   const synced = lyrics?.synced === true && lyrics.lines.length > 0;
-  const effectivePosition = positionMs + offset;
-  const activeIndex = useMemo(() => {
-    if (!synced || !lyrics) return -1;
-    let index = -1;
-    for (let i = 0; i < lyrics.lines.length; i += 1) {
-      if (lyrics.lines[i].timeMs <= effectivePosition) index = i;
-      else break;
-    }
-    return index;
-  }, [synced, lyrics, effectivePosition]);
+  // Subscribe to the *derived* active index, not the raw position: the screen
+  // re-renders once per line instead of every 500 ms progress tick.
+  const activeIndex = usePlayerProgressStore((state) =>
+    synced && lyrics ? lineIndexAt(state.positionMs, lyrics.lines, offset) : -1
+  );
 
-  // Word fill for the active line. The expected sung duration is estimated
-  // from the line length so a long instrumental gap does not leave the line
-  // half-lit while waiting for the next one.
-  const activeProgress = useMemo(() => {
-    if (!lyrics || activeIndex < 0) return 0;
-    const line = lyrics.lines[activeIndex];
-    if (!line) return 0;
-    const nextStart = lyrics.lines[activeIndex + 1]?.timeMs ?? line.timeMs + 4000;
-    const estimated = Math.min(
-      8000,
-      Math.max(1200, 600 + line.text.replace(/\s+/g, '').length * 70)
-    );
-    const span = Math.min(Math.max(400, nextStart - line.timeMs), estimated);
-    return Math.min(1, Math.max(0, (effectivePosition - line.timeMs) / span));
-  }, [lyrics, activeIndex, effectivePosition]);
+  const handleLineLayout = useCallback((index: number, y: number) => {
+    linePositions.current[index] = y;
+  }, []);
+
+  const handleSeekLine = useCallback(
+    (timeMs: number) => {
+      manualUntil.current = 0;
+      setManual(false);
+      void playerService.seekTo(Math.max(0, timeMs - offset));
+    },
+    [offset]
+  );
 
   const activeIndexRef = useRef(activeIndex);
   useEffect(() => {
@@ -267,18 +356,7 @@ export function LyricsScreen() {
   const renderControls = (withTrackInfo: boolean) => (
     <>
       <SeekBar onSeek={(value) => void playerService.seekTo(value)} />
-      <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: -6 }}>
-        <Text variant="caption" style={{ color: 'rgba(255,255,255,0.55)' }}>
-          {formatDuration(positionMs)}
-        </Text>
-        <Text variant="caption" style={{ color: 'rgba(255,255,255,0.55)' }}>
-          {durationMs > 0
-            ? formatDuration(durationMs)
-            : track.durationMs > 0
-              ? formatDuration(track.durationMs)
-              : '--:--'}
-        </Text>
-      </View>
+      <TimeLabels fallbackDurationMs={track.durationMs} />
       {withTrackInfo ? (
         <View style={{ alignItems: 'center', marginTop: 6, marginBottom: 2 }}>
           <Text variant="headline" numberOfLines={1}>
@@ -467,6 +545,16 @@ export function LyricsScreen() {
         )}
 
         <View style={{ flex: 1 }}>
+          {/* Soft edge fades keep the lyric spotlight from cutting off hard. */}
+          <View pointerEvents="none" style={styles.topFade}>
+            <LinearGradient colors={['rgba(4,7,6,0.92)', 'rgba(4,7,6,0)']} style={{ flex: 1 }} />
+          </View>
+          <View
+            pointerEvents="none"
+            style={[styles.bottomFade, { height: isLandscape ? 80 : 220 }]}
+          >
+            <LinearGradient colors={['rgba(4,7,6,0)', 'rgba(4,7,6,0.95)']} style={{ flex: 1 }} />
+          </View>
           <ScrollView
             ref={scrollRef}
             style={{ flex: 1 }}
@@ -526,49 +614,39 @@ export function LyricsScreen() {
             {synced ? (
               <View>
                 {lyrics?.lines.map((line, index) => {
-                  const active = index === activeIndex;
                   const distance = activeIndex >= 0 ? index - activeIndex : 0;
                   const backing = isBackingVocal(line.text);
-                  const fontSize = backing ? 17 : active ? 26 : 23;
-                  const lineHeight = Math.round(fontSize * 1.28);
-                  const opacity = active ? 1 : fadeFor(distance) * (backing ? 0.7 : 1);
-                  return (
-                    <Pressable
-                      key={`${line.timeMs}-${index}`}
-                      onPress={() => {
-                        manualUntil.current = 0;
-                        setManual(false);
-                        void playerService.seekTo(Math.max(0, line.timeMs - offset));
-                      }}
-                      onLayout={(event) => {
-                        linePositions.current[index] = event.nativeEvent.layout.y;
-                      }}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Seek to ${line.text}`}
-                      style={({ pressed }) => ({
-                        paddingVertical: active ? 9 : 6,
-                        opacity: pressed ? 0.55 : 1,
-                      })}
-                    >
-                      {active ? (
-                        <ActiveLine
+                  if (index === activeIndex) {
+                    return (
+                      <Pressable
+                        key={`${line.timeMs}-${index}`}
+                        onPress={() => handleSeekLine(line.timeMs)}
+                        onLayout={(event) => handleLineLayout(index, event.nativeEvent.layout.y)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Seek to ${line.text}`}
+                        style={{ paddingVertical: 9 }}
+                      >
+                        <KaraokeLine
                           text={line.text || '♪'}
-                          progress={activeProgress}
-                          fontSize={fontSize}
+                          fontSize={backing ? 19 : 26}
+                          startMs={line.timeMs}
+                          nextMs={lyrics.lines[index + 1]?.timeMs}
+                          offset={offset}
                         />
-                      ) : (
-                        <Text
-                          style={{
-                            fontSize,
-                            lineHeight,
-                            fontWeight: '700',
-                            color: `rgba(255,255,255,${opacity.toFixed(3)})`,
-                          }}
-                        >
-                          {line.text || '♪'}
-                        </Text>
-                      )}
-                    </Pressable>
+                      </Pressable>
+                    );
+                  }
+                  return (
+                    <LyricRow
+                      key={`${line.timeMs}-${index}`}
+                      index={index}
+                      text={line.text || '♪'}
+                      timeMs={line.timeMs}
+                      distance={distance}
+                      backing={backing}
+                      onSeek={handleSeekLine}
+                      onLayout={handleLineLayout}
+                    />
                   );
                 })}
               </View>
@@ -666,5 +744,20 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     paddingTop: 44,
+  },
+  topFade: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 64,
+    zIndex: 2,
+  },
+  bottomFade: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    zIndex: 2,
   },
 });

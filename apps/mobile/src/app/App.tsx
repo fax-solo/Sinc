@@ -72,9 +72,10 @@ export default function App() {
 function AccessBlockedScreen({ reason }: { reason: string | null }) {
   return (
     <View style={styles.blocked}>
-      <RNText style={styles.blockedTitle}>Access disabled</RNText>
+      <RNText style={styles.blockedTitle}>You have been blocked</RNText>
       <RNText style={styles.blockedBody}>
-        {reason ?? 'This installation was blocked by the developer.'}
+        You have been blocked from using Sinc.
+        {reason ? ` Reason: ${reason}` : ''}
       </RNText>
       <RNText style={styles.blockedHint}>
         If you believe this is a mistake, contact the developer.
