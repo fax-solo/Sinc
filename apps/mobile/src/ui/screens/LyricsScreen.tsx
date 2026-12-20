@@ -5,6 +5,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Text as RNText,
   View,
   useWindowDimensions,
 } from 'react-native';
@@ -119,12 +120,12 @@ function KaraokeLine({
           end > start ? Math.min(1, Math.max(0, (progress - start) / (end - start))) : 1;
         const alpha = 0.28 + 0.72 * wordProgress;
         return (
-          <Text
+          <RNText
             key={`${index}-${token}`}
             style={{ color: `rgba(255,255,255,${alpha.toFixed(3)})` }}
           >
             {token}
-          </Text>
+          </RNText>
         );
       })}
     </Text>
