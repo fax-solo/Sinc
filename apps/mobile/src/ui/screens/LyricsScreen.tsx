@@ -1,8 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Animated,
-  Easing,
   Image,
   Pressable,
   ScrollView,
@@ -65,9 +63,9 @@ function lineIndexAt(
 }
 
 /**
- * The active line with a smoothly animated karaoke fill. It subscribes to the
- * progress store itself, so a 500 ms progress tick re-renders this one line
- * instead of the whole lyric list. Word timing is interpolated from character
+ * The active line with a letter-by-letter karaoke split. It subscribes to the
+ * progress store itself, so a 500 ms tick re-renders this one line (two text
+ * nodes) instead of the whole lyric list. Character timing is estimated from
  * length because LRC has no per-word timestamps.
  */
 function KaraokeLine({
@@ -84,38 +82,22 @@ function KaraokeLine({
   offset: number;
 }) {
   const positionMs = usePlayerProgressStore((state) => state.positionMs);
-  const fill = useMemo(() => new Animated.Value(0), []);
+  const characters = useMemo(() => Array.from(text), [text]);
 
-  const words = useMemo(() => {
-    const tokens = text.split(/(\s+)/);
-    const lettersOf = (token: string) => token.replace(/\s+/g, '').length;
-    const total = tokens.reduce((sum, token) => sum + lettersOf(token), 0);
-    return tokens.map((token, index) => {
-      const before = tokens.slice(0, index).reduce((sum, previous) => sum + lettersOf(previous), 0);
-      const start = total > 0 ? before / total : 1;
-      const end = total > 0 ? (before + lettersOf(token)) / total : 1;
-      return { token, start, end };
-    });
-  }, [text]);
-
-  const target = useMemo(() => {
+  const progress = useMemo(() => {
     const nextStart = nextMs ?? startMs + 4000;
     const estimated = Math.min(8000, Math.max(1200, 600 + text.replace(/\s+/g, '').length * 70));
     const span = Math.min(Math.max(400, nextStart - startMs), estimated);
     return Math.min(1, Math.max(0, (positionMs + offset - startMs) / span));
   }, [positionMs, offset, startMs, nextMs, text]);
 
-  useEffect(() => {
-    Animated.timing(fill, {
-      toValue: target,
-      duration: 480,
-      easing: Easing.linear,
-      useNativeDriver: false,
-    }).start();
-  }, [fill, target]);
+  // Split at a code-point boundary so emoji/combining marks never break.
+  const cut = Math.min(characters.length, Math.max(0, Math.round(progress * characters.length)));
+  const sung = characters.slice(0, cut).join('');
+  const pending = characters.slice(cut).join('');
 
   return (
-    <Animated.Text
+    <Text
       style={{
         fontSize,
         lineHeight: Math.round(fontSize * 1.28),
@@ -125,19 +107,9 @@ function KaraokeLine({
         textShadowRadius: 16,
       }}
     >
-      {words.map(({ token, start, end }, index) => {
-        const color = fill.interpolate({
-          inputRange: [start, Math.max(start + 0.001, end)],
-          outputRange: ['rgba(255,255,255,0.28)', 'rgba(255,255,255,1)'],
-          extrapolate: 'clamp',
-        });
-        return (
-          <Animated.Text key={`${index}-${token}`} style={{ color }}>
-            {token}
-          </Animated.Text>
-        );
-      })}
-    </Animated.Text>
+      <Text style={{ color: '#FFFFFF' }}>{sung}</Text>
+      <Text style={{ color: 'rgba(255,255,255,0.28)' }}>{pending}</Text>
+    </Text>
   );
 }
 
@@ -202,6 +174,30 @@ function TimeLabels({ fallbackDurationMs }: { fallbackDurationMs: number }) {
     </View>
   );
 }
+
+/** Static album-art wash; memoized so line changes never touch the layers. */
+const LyricsBackdrop = memo(function LyricsBackdrop({ artworkUrl }: { artworkUrl?: string }) {
+  return (
+    <>
+      {artworkUrl ? (
+        <Image
+          source={{ uri: artworkUrl }}
+          blurRadius={48}
+          resizeMode="cover"
+          style={styles.artworkWash}
+        />
+      ) : null}
+      <View
+        style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accent, opacity: 0.08 }]}
+      />
+      <LinearGradient
+        colors={['rgba(4,7,6,0.35)', 'rgba(4,7,6,0.78)', 'rgba(4,7,6,0.97)']}
+        locations={[0, 0.55, 1]}
+        style={StyleSheet.absoluteFillObject}
+      />
+    </>
+  );
+});
 
 export function LyricsScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
@@ -471,24 +467,7 @@ export function LyricsScreen() {
 
   return (
     <View style={styles.root}>
-      {/* Album-art wash: a scaled, blurred copy of the cover tints the whole
-          screen, then a dark gradient keeps the lyrics readable. */}
-      {track.artworkUrl ? (
-        <Image
-          source={{ uri: track.artworkUrl }}
-          blurRadius={48}
-          resizeMode="cover"
-          style={styles.artworkWash}
-        />
-      ) : null}
-      <View
-        style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accent, opacity: 0.08 }]}
-      />
-      <LinearGradient
-        colors={['rgba(4,7,6,0.35)', 'rgba(4,7,6,0.78)', 'rgba(4,7,6,0.97)']}
-        locations={[0, 0.55, 1]}
-        style={StyleSheet.absoluteFillObject}
-      />
+      <LyricsBackdrop artworkUrl={track.artworkUrl} />
 
       <View
         style={{

@@ -250,12 +250,14 @@ describe('playerService', () => {
     expect(vi.mocked(fakePlayer.load)).toHaveBeenCalledTimes(1);
   });
 
-  it('prefetches the next queued track so skipping starts from cache', async () => {
-    stubResolvePlayback([track('itunes:1'), track('itunes:2')]);
+  it('pre-resolves the next queued track into the stream cache', async () => {
+    stubResolvePlayback([track('itunes:warm-1'), track('itunes:warm-2')]);
 
-    await playerService.playQueue([track('itunes:1'), track('itunes:2')]);
+    await playerService.playQueue([track('itunes:warm-1'), track('itunes:warm-2')]);
+    await flush();
 
-    expect(vi.mocked(fakeYt.prefetch)).toHaveBeenCalledWith('Artist', 'Track itunes:2', 1000);
+    const cache = storage.getObject<Record<string, { uri: string }>>(STORAGE_KEYS.STREAM_CACHE);
+    expect(cache?.['itunes:warm-2']?.uri).toBe('https://example.com/itunes:warm-2.m3u8');
   });
 
   it('progress events update the store and promote loading to playing', async () => {

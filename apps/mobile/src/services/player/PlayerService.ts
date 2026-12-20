@@ -22,7 +22,6 @@ import { useLibraryStore } from '../library/libraryStore';
 import { recordPlay } from '../library/sync';
 import { useDownloadsStore, mimeForLocalUri } from '../library/downloadsStore';
 import { useProfileStore } from '../../features/profile/profileStore';
-import { useLyricsStore } from '../lyrics/lyricsStore';
 import { track } from '../analytics/analytics';
 import type { NativePlaybackState, NativeProgressEvent } from '../native/types';
 import { selectCurrentTrack, usePlayerStore } from './playerStore';
@@ -109,6 +108,8 @@ class PlayerService {
   private generation = 0;
   /** Aborts an in-flight source resolve when a newer command supersedes it. */
   private loadAbort: AbortController | null = null;
+  /** Android 13+ notification permission is asked once per session. */
+  private notificationPermissionRequested = false;
   /** Serializes commands to keep rapid taps from interleaving. */
   private commandChain: Promise<unknown> = Promise.resolve();
 
@@ -310,10 +311,14 @@ class PlayerService {
     this.invalidateLoad();
     return this.enqueue(async () => {
       const store = usePlayerStore.getState();
-      this.recordSkipped(store);
+      // Snapshot progress before the next load resets it, then kick the load
+      // off first: the synchronous skip bookkeeping (MMKV writes) then runs
+      // while the native resolve is already in flight.
+      const progress = usePlayerProgressStore.getState();
       store.next();
       // Snapshot caveat: re-read after the mutation (see handleCompletion).
       if (usePlayerStore.getState().status === 'ended') {
+        this.recordSkipped(store, progress);
         // Exhausted queue: silence the audio but keep the media session so the
         // notification and lockscreen controls stay available (resume/replay).
         try {
@@ -323,7 +328,9 @@ class PlayerService {
         }
         return;
       }
-      await this.loadAndPlayCurrent();
+      const pending = this.loadAndPlayCurrent();
+      this.recordSkipped(store, progress);
+      await pending;
     });
   }
 
@@ -367,11 +374,13 @@ class PlayerService {
    * old rule counted a tap at 95% (or after a pause near the end) too, which
    * could blacklist songs the listener actually finished.
    */
-  private recordSkipped(store: ReturnType<typeof usePlayerStore.getState>): void {
+  private recordSkipped(
+    store: ReturnType<typeof usePlayerStore.getState>,
+    progress = usePlayerProgressStore.getState()
+  ): void {
     if (store.status !== 'playing' && store.status !== 'paused') return;
     const current = selectCurrentTrack(store);
     if (!current) return;
-    const progress = usePlayerProgressStore.getState();
     const duration = progress.durationMs;
     const early =
       progress.positionMs < 30_000 || (duration > 0 && progress.positionMs / duration < 0.25);
@@ -714,23 +723,9 @@ class PlayerService {
     // The known catalog length seeds the bar until the player reports real values.
     usePlayerProgressStore.getState().setProgress(0, Math.max(0, track.durationMs ?? 0));
 
-    // Warm the lyrics cache for this track in parallel with stream
-    // resolution so the lyrics screen renders instantly.
-    void useLyricsStore
-      .getState()
-      .loadLyrics(track)
-      .catch(() => undefined);
-    // And pre-warm the next couple of queue entries so flipping "up next"
-    // never waits on a cold lyric fetch. warmLyrics serializes internally
-    // and skips anything already cached or negatively cached.
-    const upNext =
-      store.currentIndex >= 0
-        ? store.queue.slice(store.currentIndex + 1, store.currentIndex + 3)
-        : [];
-    if (upNext.length > 0) {
-      void useLyricsStore.getState().warmLyrics(upNext);
-    }
-
+    // Lyrics are loaded on demand when the lyrics screen opens; fetching
+    // them (or warming future tracks) here competes with stream resolution
+    // for network and CPU on the playback-critical path.
     try {
       const download = useDownloadsStore.getState().getDownload(track.id);
       let uri: string;
@@ -788,7 +783,10 @@ class PlayerService {
         favorite: useLibraryStore.getState().favoriteIds.has(track.id),
       });
       if (generation !== this.generation) return;
-      void nativeBridge.player.requestNotificationPermission();
+      if (!this.notificationPermissionRequested) {
+        this.notificationPermissionRequested = true;
+        void nativeBridge.player.requestNotificationPermission();
+      }
       if (generation !== this.generation) return;
       await nativeBridge.player.play();
       if (generation !== this.generation) return;
@@ -843,9 +841,8 @@ class PlayerService {
   private static readonly WARM_COOLDOWN_MS = 4 * 60 * 1000;
   private warmedAt = new Map<string, number>();
 
-  /** Fire-and-forget stream-cache warm for one track (used ahead of play). */
+  /** Fire-and-forget warm for one track (used ahead of play). */
   private warmTrack(track: CanonicalTrack): void {
-    if (typeof nativeBridge.yt?.prefetch !== 'function') return;
     if (!nativeBridge.yt.available?.()) return;
     // Locally downloaded tracks play straight from disk; nothing to resolve.
     if (useDownloadsStore.getState().getDownload(track.id)?.localUri) return;
@@ -854,13 +851,15 @@ class PlayerService {
     const last = this.warmedAt.get(track.id) ?? 0;
     if (Date.now() - last < PlayerService.WARM_COOLDOWN_MS) return;
     this.warmedAt.set(track.id, Date.now());
-    void nativeBridge.yt
-      .prefetch(
-        track.artists[0]?.name ?? '',
-        track.title,
-        track.durationMs > 0 ? track.durationMs : null
-      )
-      .catch(() => false);
+    // Resolve fully (not just the native query cache) and remember the URL in
+    // the JS cache: skipping then goes straight to ExoPlayer with no resolve
+    // round-trips at all.
+    void musicApi
+      .resolvePlaybackForTrack(track)
+      .then((source) => {
+        if (source?.uri) putCachedStream(track.id, source.uri, source.mimeType);
+      })
+      .catch(() => undefined);
   }
 
   /**

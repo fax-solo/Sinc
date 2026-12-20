@@ -75,7 +75,7 @@ class PlaybackService : MediaSessionService() {
         // 30-60s forward buffer still rides out weak networks.
         .setLoadControl(
           DefaultLoadControl.Builder()
-            .setBufferDurationsMs(30_000, 60_000, 1_000, 2_500)
+            .setBufferDurationsMs(30_000, 60_000, 750, 2_000)
             .build()
         )
         // Audio-only background playback: keep a partial wake lock (and the
@@ -98,6 +98,9 @@ class PlaybackService : MediaSessionService() {
     }
 
     fun start(context: Context) {
+      // The service is already foreground while a track is playing; restarting
+      // it on every load only re-posts the start intent.
+      if (serviceInstance != null) return
       val intent = Intent(context, PlaybackService::class.java)
       context.startForegroundService(intent)
     }
