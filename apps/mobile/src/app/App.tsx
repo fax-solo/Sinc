@@ -6,6 +6,7 @@ import { useLockStore } from '../features/lock/lockStore';
 import { useUpdateStore } from '../features/updates/updateStore';
 import { initNotificationCenter } from '../features/notifications/notificationCenter';
 import { playerService } from '../services/player/PlayerService';
+import { initLiveLyricLine } from '../services/lyrics/liveLyricLine';
 import { initAutoBackup } from '../services/backup/backupService';
 import {
   flushTelemetry,
@@ -33,6 +34,9 @@ export default function App() {
     // Reconcile with a service that may still be playing after a JS reload,
     // and attach native listeners before the user's first playback action.
     playerService.initialize();
+    // Always-on lock-screen line: resolves lyrics in the background and
+    // pushes only the current line to the media notification.
+    initLiveLyricLine();
     void useUpdateStore.getState().check();
     // Offline-first install ledger: records locally, syncs only when the user
     // opted in and an endpoint is configured.

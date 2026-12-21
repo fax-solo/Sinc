@@ -74,6 +74,10 @@ function createPlayer(): NativePlayerModule {
     requestNotificationPermission: () => module.requestNotificationPermission(),
     getState: () => module.getState(),
     setFavorite: (favorite) => module.setFavorite(favorite),
+    setLyricLine:
+      typeof module.setLyricLine === 'function'
+        ? (line: string | null) => module.setLyricLine(line)
+        : undefined,
     addProgressListener: (listener: (e: NativeProgressEvent) => void) => {
       const sub = emitter.addListener('SincPlayerProgress', listener);
       return () => sub.remove();

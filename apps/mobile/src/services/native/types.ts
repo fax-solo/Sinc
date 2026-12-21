@@ -62,6 +62,8 @@ export interface NativePlayerModule {
   getState(): Promise<NativePlaybackState>;
   /** JS library store is authoritative; native mirrors it for notification UI. */
   setFavorite(favorite: boolean): Promise<void>;
+  /** Shows the current lyric line on the playback notification; null clears it. */
+  setLyricLine?(line: string | null): Promise<void>;
   addProgressListener(listener: (event: NativeProgressEvent) => void): () => void;
   addCompletionListener(listener: (trackId: string) => void): () => void;
   addErrorListener(listener: (message: string) => void): () => void;

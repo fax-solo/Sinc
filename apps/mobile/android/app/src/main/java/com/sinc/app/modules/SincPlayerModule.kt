@@ -238,6 +238,13 @@ class SincPlayerModule(reactContext: ReactApplicationContext) :
     }
   }
 
+  /** Current lyric line for the playback notification; null clears it. */
+  @ReactMethod
+  fun setLyricLine(line: String?, promise: Promise) {
+    SincNotificationProvider.setLyricLine(reactApplicationContext, line)
+    promise.resolve(null)
+  }
+
   /** Called from [PlaybackService] when lock-screen/notification controls are used. */
   fun emitCommand(command: String, trackId: String?) {
     mainHandler.post {

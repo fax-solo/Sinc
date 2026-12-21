@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.annotation.OptIn
+import androidx.core.app.NotificationManagerCompat
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
@@ -62,7 +63,13 @@ class SincNotificationProvider(
           lyricsPendingIntent(),
         ).build()
       )
-      MediaNotification(baseNotification.notificationId, builder.build())
+      // The current lyric line rides on the notification's subtext, updated
+      // in place by setLyricLine() without touching the player.
+      currentLine?.let { builder.setSubText(it) }
+      val built = builder.build()
+      lastNotification = built
+      lastNotificationId = baseNotification.notificationId
+      MediaNotification(baseNotification.notificationId, built)
     } catch (e: Exception) {
       // Never let the extra action break the media notification.
       baseNotification
@@ -87,7 +94,32 @@ class SincNotificationProvider(
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
-  private companion object {
+  companion object {
     const val LYRICS_REQUEST_CODE = 4201
+
+    /** Current lyric line, kept even before the first notification exists. */
+    @Volatile
+    private var currentLine: String? = null
+    @Volatile
+    private var lastNotification: Notification? = null
+    @Volatile
+    private var lastNotificationId: Int = 0
+
+    /**
+     * Stores the line and re-posts the current media notification with it as
+     * subtext. Safe no-op before playback or on old Android versions.
+     */
+    fun setLyricLine(context: Context, line: String?) {
+      currentLine = line
+      val base = lastNotification ?: return
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+      try {
+        val builder = Notification.Builder.recoverBuilder(context, base)
+        builder.setSubText(line)
+        NotificationManagerCompat.from(context).notify(lastNotificationId, builder.build())
+      } catch (_: Exception) {
+        // A lyric update must never break the media notification.
+      }
+    }
   }
 }
