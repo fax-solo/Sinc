@@ -85,3 +85,120 @@ export function tokenize(input: string): string[] {
   const norm = normalizeText(input);
   return norm ? norm.split(' ').filter(Boolean) : [];
 }
+
+/** Arabic letters → approximate Latin consonants (vowels are dropped later). */
+const ARABIC_LATIN: Record<string, string> = {
+  '\u0627': '',
+  '\u0623': '',
+  '\u0625': '',
+  '\u0622': '',
+  '\u0649': '',
+  '\u0626': '',
+  '\u0624': '',
+  '\u0648': '',
+  '\u064A': '',
+  '\u0629': 'h',
+  '\u0647': 'h',
+  '\u0628': 'b',
+  '\u062A': 't',
+  '\u062B': 't',
+  '\u062C': 'j',
+  '\u062D': 'h',
+  '\u062E': 'k',
+  '\u062F': 'd',
+  '\u0630': 'd',
+  '\u0631': 'r',
+  '\u0632': 'z',
+  '\u0633': 's',
+  '\u0634': 's',
+  '\u0635': 's',
+  '\u0636': 'd',
+  '\u0637': 't',
+  '\u0638': 'z',
+  '\u0639': '',
+  '\u063A': 'g',
+  '\u0641': 'f',
+  '\u0642': 'k',
+  '\u0643': 'k',
+  '\u0644': 'l',
+  '\u0645': 'm',
+  '\u0646': 'n',
+};
+
+const LATIN_FOLDS: Array<[RegExp, string]> = [
+  [/ph/g, 'f'],
+  [/kh/g, 'k'],
+  [/gh/g, 'g'],
+  [/th/g, 't'],
+  [/dh/g, 'd'],
+  [/sh/g, 's'],
+  [/ch/g, 's'],
+  [/ck/g, 'k'],
+  [/q/g, 'k'],
+  [/x/g, 'ks'],
+  [/c(?=[eiy])/g, 's'],
+  [/c/g, 'k'],
+  [/v/g, 'f'],
+  [/p/g, 'b'],
+];
+const TRANSLIT_VOWELS = /[aeiouy]/g;
+
+function hasArabicScript(text: string): boolean {
+  return /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(text);
+}
+
+function editDistance(a: string, b: string): number {
+  const rows = a.length + 1;
+  const cols = b.length + 1;
+  const dp: number[][] = Array.from({ length: rows }, () => new Array<number>(cols).fill(0));
+  for (let i = 0; i < rows; i += 1) dp[i][0] = i;
+  for (let j = 0; j < cols; j += 1) dp[0][j] = j;
+  for (let i = 1; i < rows; i += 1) {
+    for (let j = 1; j < cols; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  return dp[a.length][b.length];
+}
+
+/** Consonant skeleton used for conservative cross-script comparison. */
+export function transliterationKey(input: string): string {
+  const normalized = normalizeText(input);
+  if (!normalized) return '';
+  let text = '';
+  if (hasArabicScript(normalized)) {
+    for (const char of normalized) {
+      if (/\s/.test(char)) {
+        text += ' ';
+        continue;
+      }
+      text += ARABIC_LATIN[char] ?? (/[a-z0-9]/.test(char) ? char : '');
+    }
+  } else {
+    text = normalized;
+    for (const [pattern, replacement] of LATIN_FOLDS) text = text.replace(pattern, replacement);
+  }
+  return text
+    .replace(TRANSLIT_VOWELS, '')
+    .replace(/(.)\1+/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * 0..1 similarity for a name written in Arabic on one side and Latin on the
+ * other. Returns 0 when both sides use the same script, so it can never
+ * loosen a normal Latin-vs-Latin or Arabic-vs-Arabic match.
+ */
+export function transliterationSimilarity(a: string, b: string): number {
+  if (hasArabicScript(a) === hasArabicScript(b)) return 0;
+  const ka = transliterationKey(a).replace(/\s+/g, '');
+  const kb = transliterationKey(b).replace(/\s+/g, '');
+  if (!ka || !kb || ka.length < 3 || kb.length < 3) return 0;
+  if (ka === kb) return 1;
+  if (kb.includes(ka)) return 0.9;
+  if (ka.includes(kb)) return 0.85;
+  const maxLen = Math.max(ka.length, kb.length);
+  return Math.max(0, 1 - editDistance(ka, kb) / maxLen);
+}

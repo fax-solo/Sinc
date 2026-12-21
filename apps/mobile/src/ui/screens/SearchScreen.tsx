@@ -104,6 +104,7 @@ export function SearchScreen() {
   const [visibleTracks, setVisibleTracks] = useState(PAGE_SIZE);
   const [visibleLocalTracks, setVisibleLocalTracks] = useState(PAGE_SIZE);
   const [filtersVisible, setFiltersVisible] = useState(false);
+  const [searchMode, setSearchMode] = useState<'live' | 'full'>('live');
   const [filterDraft, setFilterDraft] = useState({
     artist: '',
     album: '',
@@ -128,6 +129,7 @@ export function SearchScreen() {
       if (!trimmed) return;
       setVisibleTracks(PAGE_SIZE);
       setVisibleLocalTracks(PAGE_SIZE);
+      setSearchMode('full');
       setInput(trimmed);
       submit(trimmed);
     },
@@ -194,6 +196,7 @@ export function SearchScreen() {
     if (trimmed === storedQuery) return;
     debounceTimerRef.current = setTimeout(() => {
       setVisibleTracks(PAGE_SIZE);
+      setSearchMode('live');
       setQuery(trimmed);
       debounceTimerRef.current = null;
     }, SEARCH_DEBOUNCE_MS);
@@ -274,7 +277,7 @@ export function SearchScreen() {
     ]
   );
 
-  const search = useSearch(providerQuery, type);
+  const search = useSearch(providerQuery, type, true, searchMode);
   const trimmed = storedQuery.trim();
   const ready = providerQuery.trim().length >= MIN_QUERY_CHARS;
   const data = search.data;
@@ -752,6 +755,7 @@ export function SearchScreen() {
                   onPress={() => {
                     setType(filter.value);
                     setVisibleTracks(PAGE_SIZE);
+                    setSearchMode('full');
                   }}
                 />
               ))}
@@ -1131,6 +1135,14 @@ export function SearchScreen() {
                       />
                     ))}
                   </SectionRail>
+                </View>
+              ) : null}
+
+              {data?.lowConfidence ? (
+                <View style={{ marginBottom: spacing.md }}>
+                  <Text variant="small" style={{ color: colors.textMuted }}>
+                    No strong match – showing approximate results.
+                  </Text>
                 </View>
               ) : null}
 

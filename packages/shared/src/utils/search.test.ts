@@ -10,7 +10,13 @@ import {
   scoreTrack,
   stringSimilarity,
 } from './search.js';
-import { compactText, isNonLatin, normalizeText } from './text.js';
+import {
+  compactText,
+  isNonLatin,
+  normalizeText,
+  transliterationKey,
+  transliterationSimilarity,
+} from './text.js';
 
 const mockTrack = (
   id: string,
@@ -226,5 +232,27 @@ describe('Personalized Search Ranking', () => {
     });
 
     expect(ranked[0]?.matchReasons.some((r) => r.startsWith('personal_affinity'))).toBe(false);
+  });
+});
+
+describe('Arabic to Latin transliteration', () => {
+  it('matches common artist spellings across scripts', () => {
+    expect(transliterationSimilarity('Amr Diab', 'عمرو دياب')).toBeGreaterThanOrEqual(0.75);
+    expect(transliterationSimilarity('Mohamed Mounir', 'محمد منير')).toBeGreaterThanOrEqual(0.75);
+    expect(transliterationSimilarity('Tamer Hosny', 'تامر حسني')).toBeGreaterThanOrEqual(0.75);
+  });
+
+  it('keeps unrelated names apart', () => {
+    expect(transliterationSimilarity('Amr Diab', 'محمد منير')).toBeLessThan(0.75);
+  });
+
+  it('never fires for same-script pairs', () => {
+    expect(transliterationSimilarity('Amr Diab', 'Amr Diab')).toBe(0);
+    expect(transliterationSimilarity('عمرو دياب', 'محمد منير')).toBe(0);
+  });
+
+  it('builds consonant skeletons', () => {
+    expect(transliterationKey('عمرو دياب')).toBe('mr db');
+    expect(transliterationKey('Amr Diab')).toBe('mr db');
   });
 });

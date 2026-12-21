@@ -54,9 +54,49 @@ const DEFAULT_LIMIT = 25;
 const MIN_FETCH_LIMIT = 25;
 const PROVIDER_TIMEOUT_MS = 4500;
 
+/**
+ * Category-specific relevance floors. Rows below them are not "results":
+ * returning them just to fill a page makes the engine look wrong.
+ */
+const RELEVANCE_FLOOR = {
+  tracks: 30,
+  artists: 24,
+  albums: 20,
+  playlists: 18,
+} as const;
+
+/**
+ * Keeps rows above the floor. When none clear it, returns the few closest
+ * approximations (max 3) and marks the result as low confidence instead of
+ * pretending nothing was found at all.
+ */
+function pickRelevant<T extends { baseScore: number }>(
+  rows: T[],
+  floor: number,
+  isRelevant: (row: T) => boolean = (row) => row.baseScore > 0,
+  maxWeak = 3
+): { rows: T[]; weak: boolean } {
+  const strong = rows.filter((row) => row.baseScore >= floor);
+  if (strong.length > 0) return { rows: strong, weak: false };
+  const weak = rows.filter(isRelevant).slice(0, maxWeak);
+  return { rows: weak, weak: weak.length > 0 };
+}
+
+/** A real text match, not just the metadata completeness tie-breakers. */
+function hasTextMatch(row: { matchReasons?: string[] }): boolean {
+  return (row.matchReasons ?? []).some((reason) =>
+    /title|artist|album|identifier|structured|typo|compact|correction/.test(reason)
+  );
+}
+
 export interface SearchEngineOptions {
   page?: number;
   limit?: number;
+  /**
+   * `live` is the typing mode: tracks only (local results render instantly in
+   * the UI). `full` fetches every entity type for a submitted query.
+   */
+  mode?: 'live' | 'full';
   /**
    * Optional local vocabulary (library, downloads, followed artists) for
    * "did you mean" corrections. Read lazily and only when needed.
@@ -94,9 +134,12 @@ export async function searchCatalog(
   const suffix = `${normalized}:${page}:${fetchLimit}`;
 
   const needTracks = type === 'all' || type === 'tracks';
-  const needArtists = type === 'all' || type === 'artists';
-  const needAlbums = type === 'all' || type === 'albums';
-  const needPlaylists = type === 'all' || type === 'playlists';
+  // While typing, only tracks are fetched: artists/albums/playlists cost six
+  // more provider requests for content the user isn't looking at yet.
+  const full = options?.mode !== 'live';
+  const needArtists = full && (type === 'all' || type === 'artists');
+  const needAlbums = full && (type === 'all' || type === 'albums');
+  const needPlaylists = full && (type === 'all' || type === 'playlists');
 
   const trackTasks: Array<Promise<ProviderOutcome<CanonicalTrack[]>>> = [];
   const artistTasks: Array<Promise<ProviderOutcome<CanonicalArtist[]>>> = [];
@@ -521,44 +564,53 @@ export async function searchCatalog(
     ...playlistOutcomes,
   ];
 
-  const rankedTracks = needTracks
-    ? rankTracks(
-        trackPool,
-        trimmed,
-        trackCorrection?.corrected,
-        options?.popularityWeight,
-        trackCorrection?.confidence
-      ).slice(0, limit)
-    : [];
+  const trackRanking = pickRelevant(
+    rankTracks(
+      trackPool,
+      trimmed,
+      trackCorrection?.corrected,
+      options?.popularityWeight,
+      trackCorrection?.confidence
+    ),
+    RELEVANCE_FLOOR.tracks,
+    hasTextMatch
+  );
+  const rankedTracks = needTracks ? trackRanking.rows.slice(0, limit) : [];
 
   const dedupedArtistsForRank = deduplicateArtists(artistPool);
+  const artistRanking = pickRelevant(
+    rankNamedEntities(dedupedArtistsForRank, trimmed, {
+      namesOf: (artist) => [artist.name, ...artist.genres],
+      correctedQuery: artistCorrection?.corrected,
+      popularityOf: buildPopularityNormalizer(dedupedArtistsForRank, artistPopularitySignals),
+    }),
+    RELEVANCE_FLOOR.artists
+  );
   const rankedArtists = needArtists
-    ? rankNamedEntities(dedupedArtistsForRank, trimmed, {
-        namesOf: (artist) => [artist.name, ...artist.genres],
-        correctedQuery: artistCorrection?.corrected,
-        popularityOf: buildPopularityNormalizer(dedupedArtistsForRank, artistPopularitySignals),
-      })
-        .map((entry) => entry.item)
-        .slice(0, limit)
+    ? artistRanking.rows.map((entry) => entry.item).slice(0, limit)
     : [];
 
+  const albumRanking = pickRelevant(
+    rankNamedEntities(deduplicateAlbums(albumPool), trimmed, {
+      namesOf: (album) => [album.title, album.artist?.name],
+      correctedQuery: albumCorrection?.corrected,
+    }),
+    RELEVANCE_FLOOR.albums
+  );
   const rankedAlbums = needAlbums
-    ? rankNamedEntities(deduplicateAlbums(albumPool), trimmed, {
-        namesOf: (album) => [album.title, album.artist?.name],
-        correctedQuery: albumCorrection?.corrected,
-      })
-        .map((entry) => entry.item)
-        .slice(0, limit)
+    ? albumRanking.rows.map((entry) => entry.item).slice(0, limit)
     : [];
 
+  const playlistRanking = pickRelevant(
+    rankNamedEntities(uniqueById(playlistPool), trimmed, {
+      namesOf: (playlist) => [playlist.name, playlist.owner?.name],
+      baseScoreOf: (playlist, value) => scorePlaylist(value, playlist),
+      correctedQuery: playlistCorrection?.corrected,
+    }),
+    RELEVANCE_FLOOR.playlists
+  );
   const rankedPlaylists = needPlaylists
-    ? rankNamedEntities(uniqueById(playlistPool), trimmed, {
-        namesOf: (playlist) => [playlist.name, playlist.owner?.name],
-        baseScoreOf: (playlist, value) => scorePlaylist(value, playlist),
-        correctedQuery: playlistCorrection?.corrected,
-      })
-        .map((entry) => entry.item)
-        .slice(0, limit)
+    ? playlistRanking.rows.map((entry) => entry.item).slice(0, limit)
     : [];
 
   const results: SearchResults = {
@@ -566,6 +618,9 @@ export async function searchCatalog(
     partial: hasPartialFailure(allOutcomes),
     allProvidersFailed: allProvidersFailed(allOutcomes),
   };
+  if (trackRanking.weak || artistRanking.weak || albumRanking.weak || playlistRanking.weak) {
+    results.lowConfidence = true;
+  }
 
   const appliedCorrection =
     trackCorrection ?? artistCorrection ?? albumCorrection ?? playlistCorrection;

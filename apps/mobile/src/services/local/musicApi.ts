@@ -215,6 +215,7 @@ export const musicApi = {
     options?: {
       page?: number;
       limit?: number;
+      mode?: 'live' | 'full';
       onPartial?: (results: SearchResults) => void;
     }
   ): Promise<SearchResults> {

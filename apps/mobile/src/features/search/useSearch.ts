@@ -64,7 +64,12 @@ function mergePages(pages: SearchResults[]): SearchResults | undefined {
   };
 }
 
-export function useSearch(query: string, type: SearchType, enabled = true) {
+export function useSearch(
+  query: string,
+  type: SearchType,
+  enabled = true,
+  mode: 'live' | 'full' = 'full'
+) {
   const trimmed = query.trim();
   const ready = enabled && trimmed.length >= MIN_QUERY_CHARS;
   const normalizedKey = normalizeText(trimmed) || trimmed.toLowerCase();
@@ -75,7 +80,10 @@ export function useSearch(query: string, type: SearchType, enabled = true) {
     [ready, normalizedKey, type]
   );
   const queryClient = useQueryClient();
-  const queryKey = useMemo(() => ['search', normalizedKey, type], [normalizedKey, type]);
+  const queryKey = useMemo(
+    () => ['search', normalizedKey, type, mode],
+    [normalizedKey, type, mode]
+  );
 
   // Typing a new query supersedes the previous one. Cancelling aborts its
   // signal, so the newest search is not stuck behind older provider waits.
@@ -96,6 +104,7 @@ export function useSearch(query: string, type: SearchType, enabled = true) {
         page === 1 && !signal.aborted && queryClient.getQueryData(queryKey) === undefined;
       const results = await musicApi.search(trimmed, type, signal, {
         page,
+        mode,
         ...(streamPartials
           ? {
               onPartial: (partial: SearchResults) => {

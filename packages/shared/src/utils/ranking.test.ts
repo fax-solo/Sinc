@@ -315,11 +315,14 @@ describe('ranking: multilingual', () => {
     ).toBe('1');
   });
 
-  it('does not fabricate transliteration matches without evidence', () => {
-    // "Amr Diab" is not an automatic transliteration of "عمرو دياب".
+  it('matches transliteration only when the consonant skeleton agrees', () => {
+    // "Amr Diab" and "عمرو دياب" share the consonant skeleton m-r-d-b.
     const arabicOnly = track('1', 'تملي معاك', 'عمرو دياب');
-    expect(scoreTrack('amr diab', arabicOnly).matchReasons).not.toContain('title_all_tokens');
-    expect(scoreTrack('amr diab', arabicOnly).score).toBeLessThan(40);
+    expect(scoreTrack('amr diab', arabicOnly).matchReasons).toContain('artist_transliteration');
+    expect(scoreTrack('amr diab', arabicOnly).score).toBeGreaterThan(0);
+    // A different Arabic artist is not equivalent.
+    const unrelated = track('2', 'كلام', 'محمد منير');
+    expect(scoreTrack('amr diab', unrelated).matchReasons).not.toContain('artist_transliteration');
   });
 });
 
@@ -463,5 +466,13 @@ describe('personalization safety', () => {
     });
     expect(ranked[0]?.track.id).toBe('1');
     expect(ranked.map((row) => row.track.id)).toContain('2');
+  });
+});
+
+describe('cross-script artist matching', () => {
+  it('recovers an Arabic artist from a Latin query', () => {
+    const arabic = track('1', 'Tamally Maak', 'عمرو دياب');
+    const other = track('2', 'Tamally Maak', 'محمد منير');
+    expect(rank('Amr Diab', [other, arabic])[0]?.id).toBe('1');
   });
 });

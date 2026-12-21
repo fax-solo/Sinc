@@ -142,10 +142,11 @@ describe('musicApi (local)', () => {
     });
 
     const results = await musicApi.search('blade');
-    expect(results.tracks?.data.map((r) => r.track.title)).toContain('Blade Runner');
-    // exact-ish title + artist match outranks the mere-substring result
-    const scores = results.tracks!.data.map((r) => r.score);
-    expect(scores[0]).toBeGreaterThan(scores[scores.length - 1]);
+    const titles = results.tracks?.data.map((r) => r.track.title) ?? [];
+    expect(titles).toContain('Blade Runner');
+    // The unrelated provider row is dropped instead of filling the page.
+    expect(titles).not.toContain('Other');
+    expect(titles[0]).toBe('Blade Runner');
   });
 
   it('searches artists from iTunes only', async () => {

@@ -321,6 +321,39 @@ const HAND_WRITTEN_CASES: BenchmarkCase[] = [
       mockTrack('hw9', 'Blinding Lights', 'The Weeknd', { isrc: 'USUM71924612' }),
     ],
   },
+  {
+    id: 'hw-blinding-typo',
+    query: 'blnding lghts',
+    expectedRelevantIds: ['itunes:hw-b1'],
+    tracks: [
+      mockTrack('hw-b2', 'Blinding Lights (Remix)', 'The Weeknd'),
+      mockTrack('hw-b1', 'Blinding Lights', 'The Weeknd'),
+    ],
+  },
+  {
+    id: 'hw-after-dark-artist',
+    query: 'after dark mr kitty',
+    expectedRelevantIds: ['itunes:hw-ad1'],
+    tracks: [
+      mockTrack('hw-ad2', 'After Hours', 'The Weeknd'),
+      mockTrack('hw-ad1', 'After Dark', 'Mr.Kitty'),
+    ],
+  },
+  {
+    id: 'hw-halo-not-hello',
+    query: 'Halo',
+    expectedRelevantIds: ['itunes:hw-h1'],
+    tracks: [mockTrack('hw-h2', 'Hello', 'Adele'), mockTrack('hw-h1', 'Halo', 'Beyoncé')],
+  },
+  {
+    id: 'hw-arabic-translit',
+    query: 'Amr Diab',
+    expectedRelevantIds: ['itunes:hw-ar1'],
+    tracks: [
+      mockTrack('hw-ar2', 'Tamally Maak', 'Mohamed Mounir'),
+      mockTrack('hw-ar1', 'Tamally Maak', 'عمرو دياب'),
+    ],
+  },
 ];
 
 type TypoKind = 'drop' | 'extra' | 'substitute' | 'transpose';

@@ -52,6 +52,11 @@ export interface SearchResults {
   partial?: boolean;
   /** Every provider failed: the UI must show an error, not an empty state. */
   allProvidersFailed?: boolean;
+  /**
+   * No candidate cleared the relevance bar; the rows shown are the closest
+   * approximations (or empty). The UI should say so instead of pretending.
+   */
+  lowConfidence?: boolean;
 }
 
 export type SearchType = 'all' | 'tracks' | 'artists' | 'albums' | 'playlists';

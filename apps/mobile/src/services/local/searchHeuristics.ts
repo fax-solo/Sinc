@@ -13,7 +13,7 @@ import {
   type CorrectionCandidate,
   type MusicProviderId,
   type ProviderOutcome,
-  type ScoredTrack,
+  type RankedTrack,
 } from '@sinc/shared';
 import type { SearchPageMeta } from './searchTypes';
 
@@ -135,12 +135,7 @@ export function rankTracks(
   correctedQuery?: string,
   popularityWeight?: number,
   correctionConfidence?: number
-): Array<{
-  track: CanonicalTrack;
-  score: number;
-  confidence: ScoredTrack['confidence'];
-  matchReasons: string[];
-}> {
+): RankedTrack[] {
   // The shared pipeline owns dedupe, typo re-scoring and the bounded
   // popularity lift; provider order only breaks remaining ties.
   return diversifyByProvider(

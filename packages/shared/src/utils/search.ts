@@ -13,7 +13,7 @@ import type {
   CanonicalPlaylist,
   CanonicalTrack,
 } from '../types/index.js';
-import { compactText, normalizeText, tokenize } from './text.js';
+import { compactText, normalizeText, tokenize, transliterationSimilarity } from './text.js';
 
 export type SearchConfidence = 'high' | 'medium' | 'low';
 
@@ -333,7 +333,11 @@ export function scoreEntityName(query: string, name: string): number {
   }
 
   const fuzzy = stringSimilarity(q, n);
-  return fuzzy >= 0.75 ? Math.round(45 * fuzzy) : 0;
+  if (fuzzy >= 0.75) return Math.round(45 * fuzzy);
+  // Cross-script names ("Amr Diab" vs "عمرو دياب") never match literally.
+  // The skeleton comparison is conservative and only fires across scripts.
+  const translit = transliterationSimilarity(q, n);
+  return translit >= 0.75 ? Math.round(30 + 25 * translit) : 0;
 }
 
 export interface NamedEntityRankingOptions<T> {
@@ -1070,6 +1074,19 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
       artistMatched = true;
     }
   }
+  // Last artist resort: cross-script transliteration (Arabic name, Latin query
+  // or the reverse). Same-script pairs return 0, so this never loosens them.
+  if (!artistMatched && qNorm && artistNorms.length > 0) {
+    const translit = Math.max(
+      0,
+      ...artistNorms.map((name) => transliterationSimilarity(qNorm, name))
+    );
+    if (translit >= 0.75) {
+      score += Math.round(40 * translit);
+      matchReasons.push('artist_transliteration');
+      artistMatched = true;
+    }
+  }
 
   // 3. Structured "Artist - Title" hints.
   if (parsed.hasArtistSeparator && parsed.titleHint && parsed.artistHint) {
@@ -1151,7 +1168,11 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
   }
 
   // 8. Penalize unrelated extra query tokens. tokenMatchScore already gates
-  // weak matches, so a typo-tolerant hit is not punished twice.
+  // weak matches, so a typo-tolerant hit is not punished twice. A query that
+  // is fully explained by a cross-script artist name is not "unrelated extra
+  // tokens": without this, matching "Amr Diab" to "عمرو دياب" scored 0.
+  const explainedByTransliteratedArtist =
+    qNorm.length > 0 && artistNorms.some((name) => transliterationSimilarity(qNorm, name) >= 0.75);
   let unmatchedTokens = 0;
   for (const token of parsed.tokens.filter(isMeaningfulToken)) {
     const best = Math.max(
@@ -1160,7 +1181,7 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
     );
     if (best === 0) unmatchedTokens += 1;
   }
-  if (unmatchedTokens > 0) {
+  if (unmatchedTokens > 0 && !explainedByTransliteratedArtist) {
     score -= unmatchedTokens * 60;
     matchReasons.push(`unmatched_tokens(-${unmatchedTokens * 60})`);
   }

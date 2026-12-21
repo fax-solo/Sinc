@@ -72,6 +72,29 @@ describe('searchEngine', () => {
     expect(results.providers?.audius?.status).toBe('AUTH_REQUIRED');
   });
 
+  it('drops unrelated provider rows instead of filling the page', async () => {
+    vi.spyOn(itunes, 'searchTracks').mockResolvedValue([
+      track('1', 'itunes', 'Completely Different'),
+    ]);
+    vi.spyOn(deezer, 'searchTracks').mockResolvedValue([track('2', 'deezer', 'Nothing Alike')]);
+    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+
+    const results = await searchCatalog('After Dark', 'tracks');
+
+    expect(results.tracks?.data ?? []).toHaveLength(0);
+  });
+
+  it('keeps a few approximate rows and flags low confidence', async () => {
+    vi.spyOn(itunes, 'searchTracks').mockResolvedValue([track('1', 'itunes', 'After Hours')]);
+    vi.spyOn(deezer, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+
+    const results = await searchCatalog('After Dark', 'tracks');
+
+    expect(results.lowConfidence).toBe(true);
+    expect((results.tracks?.data ?? []).length).toBeLessThanOrEqual(3);
+  });
+
   it('serves a repeated query from cache without calling providers again', async () => {
     const { itunesMock, deezerMock, audiusMock } = mockAllTracks();
 
