@@ -3,66 +3,9 @@ import { useInfiniteQuery, useQueryClient, type InfiniteData } from '@tanstack/r
 import { normalizeText } from '@sinc/shared';
 import { musicApi, type SearchResults, type SearchType } from '../../api/music';
 import { getCachedSearch, setCachedSearch } from '../../api/resultCache';
+import { mergeSearchPages } from './mergeSearchPages';
 import { track } from '../../services/analytics/analytics';
 import { MIN_QUERY_CHARS } from './searchStore';
-
-function uniqueById<T extends { id: string }>(items: T[]): T[] {
-  const seen = new Set<string>();
-  const result: T[] = [];
-  for (const item of items) {
-    if (seen.has(item.id)) continue;
-    seen.add(item.id);
-    result.push(item);
-  }
-  return result;
-}
-
-/** Flattens pages into one result set while keeping ids unique. */
-function mergePages(pages: SearchResults[]): SearchResults | undefined {
-  const first = pages[0];
-  if (!first) return undefined;
-  const last = pages[pages.length - 1] ?? first;
-
-  const tracks = pages.flatMap((page) => page.tracks?.data ?? []);
-  const artists = pages.flatMap((page) => page.artists?.data ?? []);
-  const albums = pages.flatMap((page) => page.albums?.data ?? []);
-  const playlists = pages.flatMap((page) => page.playlists?.data ?? []);
-
-  const seenTracks = new Set<string>();
-  const mergedTracks = tracks.filter((row) => {
-    if (seenTracks.has(row.track.id)) return false;
-    seenTracks.add(row.track.id);
-    return true;
-  });
-
-  const providers = { ...(first.providers ?? {}) };
-  for (const page of pages.slice(1)) {
-    Object.assign(providers, page.providers ?? {});
-  }
-
-  return {
-    ...(first.tracks
-      ? { tracks: { data: mergedTracks, meta: last.tracks?.meta ?? first.tracks.meta } }
-      : {}),
-    ...(first.artists
-      ? { artists: { data: uniqueById(artists), meta: last.artists?.meta ?? first.artists.meta } }
-      : {}),
-    ...(first.albums
-      ? { albums: { data: uniqueById(albums), meta: last.albums?.meta ?? first.albums.meta } }
-      : {}),
-    ...(first.playlists
-      ? {
-          playlists: {
-            data: uniqueById(playlists),
-            meta: last.playlists?.meta ?? first.playlists.meta,
-          },
-        }
-      : {}),
-    providers,
-    partial: pages.some((page) => page.partial),
-    allProvidersFailed: pages.every((page) => page.allProvidersFailed),
-  };
-}
 
 export function useSearch(
   query: string,
@@ -76,8 +19,8 @@ export function useSearch(
   // Read the disk cache once per query, never on every keystroke render: the
   // entry is only needed as initialData when this query mounts.
   const cached = useMemo(
-    () => (ready ? getCachedSearch(normalizedKey, type) : null),
-    [ready, normalizedKey, type]
+    () => (ready ? getCachedSearch(normalizedKey, type, mode) : null),
+    [ready, normalizedKey, type, mode]
   );
   const queryClient = useQueryClient();
   const queryKey = useMemo(
@@ -118,7 +61,7 @@ export function useSearch(
           : {}),
       });
       if (!signal.aborted && page === 1) {
-        setCachedSearch(normalizedKey, type, results);
+        setCachedSearch(normalizedKey, type, results, mode);
       }
       const total =
         (results.tracks?.data.length ?? 0) +
@@ -146,7 +89,7 @@ export function useSearch(
     retry: 1,
   });
 
-  const data = useMemo(() => mergePages(result.data?.pages ?? []), [result.data]);
+  const data = useMemo(() => mergeSearchPages(result.data?.pages ?? []), [result.data]);
 
   return { ...result, data };
 }

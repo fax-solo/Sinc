@@ -35,8 +35,12 @@ function writeIndex(index: string[]): void {
   storage.setString(indexKey, JSON.stringify(index));
 }
 
-function searchKey(query: string, type: SearchType): string {
-  return `${STORAGE_KEYS.SEARCH_CACHE}:${type}:${normalizeText(query)}`;
+export type SearchMode = 'live' | 'full';
+
+function searchKey(query: string, type: SearchType, mode: SearchMode): string {
+  // Mode is part of the key: a live response may contain tracks only, and
+  // must never be served as a complete full search.
+  return `${STORAGE_KEYS.SEARCH_CACHE}:${mode}:${type}:${normalizeText(query)}`;
 }
 
 function read<T>(key: string): CacheEntry<T> | null {
@@ -51,17 +55,26 @@ function read<T>(key: string): CacheEntry<T> | null {
   }
 }
 
-export function getCachedSearch(query: string, type: SearchType): CacheEntry<SearchResults> | null {
-  const entry = read<SearchResults>(searchKey(query, type));
+export function getCachedSearch(
+  query: string,
+  type: SearchType,
+  mode: SearchMode = 'full'
+): CacheEntry<SearchResults> | null {
+  const entry = read<SearchResults>(searchKey(query, type, mode));
   if (!entry) return null;
   if (Date.now() - entry.at > SEARCH_CACHE_TTL_MS) return null;
   return entry;
 }
 
-export function setCachedSearch(query: string, type: SearchType, results: SearchResults): void {
+export function setCachedSearch(
+  query: string,
+  type: SearchType,
+  results: SearchResults,
+  mode: SearchMode = 'full'
+): void {
   // A total provider outage must never be persisted as if it were "no results".
   if (results.allProvidersFailed) return;
-  const key = searchKey(query, type);
+  const key = searchKey(query, type, mode);
   const entry: CacheEntry<SearchResults> = { at: Date.now(), data: results };
   storage.setString(key, JSON.stringify(entry));
 

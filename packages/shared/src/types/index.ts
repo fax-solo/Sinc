@@ -161,6 +161,12 @@ export interface LyricWord {
   /** End time in milliseconds when the source provides it. */
   endMs?: number;
   text: string;
+  /** Speaker/agent id when the source marks multiple vocalists. */
+  speaker?: string;
+  /** Romanization of this word when the source provides it. */
+  romanization?: string;
+  /** True for harmony/background vocals when the source marks them. */
+  background?: boolean;
 }
 
 export interface LyricLine {
@@ -169,12 +175,31 @@ export interface LyricLine {
   text: string;
   /** End time of the line when the source provides it. */
   endMs?: number;
-  /** Word/syllable timing when the source provides it (TTML, enhanced LRC). */
+  /**
+   * Word/syllable timing when the source provides it (TTML, enhanced LRC).
+   * Entries are timed units: a TTML span may be a syllable of a word.
+   */
   words?: LyricWord[];
   /** Background vocal words, timed separately when the source provides it. */
   background?: LyricWord[];
   /** Translation of this line when the source provides one. */
   translation?: string;
+  /** Romanization/transliteration of this line when the source provides one. */
+  romanization?: string;
+  /** Speaker/agent id for duet or multi-vocalist lyrics. */
+  speaker?: string;
+  /** True for an instrumental/interlude marker rather than sung text. */
+  instrumental?: boolean;
+}
+
+/** Where a lyric document came from, for on-screen credit. */
+export interface LyricsAttribution {
+  /** Human-readable provider name, e.g. "Spicy Lyrics". */
+  provider: string;
+  /** Provider or repository link. */
+  sourceUrl?: string;
+  uploader?: { name: string; url?: string };
+  maker?: { name: string; url?: string };
 }
 
 export interface TrackLyrics {
@@ -187,6 +212,12 @@ export interface TrackLyrics {
   lines: LyricLine[];
   /** Full plain text for unsynced lyrics (may be multi-line). */
   plain?: string;
+  /** Optional richer credit than the provider id alone. */
+  attribution?: LyricsAttribution;
+  /** License or terms note for the source, when known. */
+  license?: string;
+  /** Match confidence 0..1 when the provider can express it. */
+  confidence?: number;
 }
 
 // ---------------------------------------------------------------------------

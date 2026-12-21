@@ -1,11 +1,16 @@
 /**
- * Timed-lyrics import: TTML (Apple Music style) and enhanced LRC.
+ * Timed-lyrics parsing and import: TTML (Apple Music / AMLL style), plain LRC
+ * and enhanced LRC.
  *
- * Turns a user-provided file into the same TrackLyrics shape LRCLIB uses, with
- * per-word timing when the file carries it. Parsing is defensive: unknown
- * markup is ignored and a file with no timed lines yields null.
+ * The parsers are deliberately defensive: unknown markup is ignored, malformed
+ * spans are flushed instead of dropped, and a document with no timed lines
+ * yields null. Word timing is only attached when the source actually carries
+ * it - line-only sources never gain invented word boundaries.
  */
 import type { LyricLine, LyricWord, TrackLyrics } from '@sinc/shared';
+
+/** Hard cap on an imported document; a lyrics file larger than this is not one. */
+export const MAX_LYRICS_DOCUMENT_BYTES = 5 * 1024 * 1024;
 
 const ENTITIES: Record<string, string> = {
   amp: '&',
@@ -30,12 +35,18 @@ function decodeEntities(text: string): string {
   });
 }
 
+/** Collapses whitespace runs but keeps one leading/trailing space for word joins. */
+function normalizeInline(text: string): string {
+  return decodeEntities(text).replace(/\s+/g, ' ');
+}
+
 function clean(text: string): string {
-  return decodeEntities(text).replace(/\s+/g, ' ').trim();
+  return normalizeInline(text).trim();
 }
 
 function attr(attributes: string, name: string): string | undefined {
-  const re = new RegExp(`(?:^|\\s)${name}\\s*=\\s*["']([^"']*)["']`, 'i');
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(?:^|\\s)${escaped}\\s*=\\s*["']([^"']*)["']`, 'i');
   return re.exec(attributes)?.[1];
 }
 
@@ -63,29 +74,44 @@ interface SpanFrame {
   end: number | null;
   background: boolean;
   translation: boolean;
+  romanization: boolean;
+  speaker?: string;
   text: string;
+  /** A timed lead child owns the text; the parent must not emit a duplicate. */
+  timedChild: boolean;
 }
 
-function isBackgroundAttributes(attributes: string): boolean {
-  return /ttm:role\s*=\s*["']x-bg|ttm:role\s*=\s*["']bg|role\s*=\s*["']background/i.test(
-    attributes
-  );
+function roleOf(attributes: string): 'background' | 'translation' | 'romanization' | null {
+  if (/ttm:role\s*=\s*["']x-bg|ttm:role\s*=\s*["']bg|role\s*=\s*["']background/i.test(attributes)) {
+    return 'background';
+  }
+  if (/ttm:role\s*=\s*["']x-translation|role\s*=\s*["']translation/i.test(attributes)) {
+    return 'translation';
+  }
+  if (
+    /ttm:role\s*=\s*["']x-roman|role\s*=\s*["']roman|role\s*=\s*["']transliteration/i.test(
+      attributes
+    )
+  ) {
+    return 'romanization';
+  }
+  return null;
 }
 
-function isTranslationAttributes(attributes: string): boolean {
-  return /ttm:role\s*=\s*["']x-translation|role\s*=\s*["']translation/i.test(attributes);
-}
-
-/** Walks a <p> body with a span stack so nested spans keep their text once. */
-function parseLineBody(body: string): {
+interface ParsedLineBody {
   text: string;
   words: LyricWord[];
   background: LyricWord[];
   translation: string;
-} {
+  romanization: string;
+}
+
+/** Walks a <p> body with a span stack so nested spans keep their text once. */
+function parseLineBody(body: string, lineSpeaker?: string): ParsedLineBody {
   const words: LyricWord[] = [];
   const background: LyricWord[] = [];
   let translation = '';
+  let romanization = '';
   const stack: SpanFrame[] = [];
   let outer = '';
 
@@ -94,26 +120,51 @@ function parseLineBody(body: string): {
     else outer += chunk;
   };
 
+  const appendPart = (current: string, text: string): string => {
+    if (!text) return current;
+    if (!current) return text;
+    return /\s$/.test(current) || /^\s/.test(text) ? current + text : `${current} ${text}`;
+  };
+
   const closeFrame = (frame: SpanFrame): void => {
-    const text = clean(frame.text);
-    if (!text) return;
+    const raw = normalizeInline(frame.text);
+    const text = raw.trim();
+    const parent = stack[stack.length - 1];
+
     if (frame.translation) {
-      translation = translation ? `${translation} ${text}` : text;
+      if (text) translation = appendPart(translation, text);
+      return;
+    }
+    if (frame.romanization) {
+      if (text) romanization = appendPart(romanization, text);
       return;
     }
     if (frame.background) {
-      background.push({
-        timeMs: frame.start ?? 0,
-        endMs: frame.end ?? undefined,
-        text,
-      });
+      if (frame.start != null && !frame.timedChild && text) {
+        background.push({
+          timeMs: frame.start,
+          ...(frame.end != null ? { endMs: frame.end } : {}),
+          text: raw,
+          background: true,
+          ...(frame.speaker ? { speaker: frame.speaker } : {}),
+        });
+      }
       return;
     }
-    if (stack.length > 0) stack[stack.length - 1].text += ` ${text} `;
-    else outer += ` ${text} `;
-    if (frame.start != null) {
-      words.push({ timeMs: frame.start, endMs: frame.end ?? undefined, text });
+
+    if (frame.start != null && !frame.timedChild && text) {
+      words.push({
+        timeMs: frame.start,
+        ...(frame.end != null ? { endMs: frame.end } : {}),
+        text: raw,
+        ...(frame.speaker ? { speaker: frame.speaker } : {}),
+      });
     }
+
+    if (frame.start != null && parent) parent.timedChild = true;
+
+    if (parent) parent.text += raw;
+    else outer += raw;
   };
 
   const tokenRe = /<span\b([^>]*)>|<\/span\s*>|<br\s*\/?>|([^<]+)/gi;
@@ -121,12 +172,18 @@ function parseLineBody(body: string): {
   while ((token = tokenRe.exec(body))) {
     const raw = token[0];
     if (token[1] !== undefined) {
+      const attributes = token[1];
+      const role = roleOf(attributes);
+      const parent = stack[stack.length - 1];
       stack.push({
-        start: parseTtmlTime(attr(token[1], 'begin')),
-        end: parseTtmlTime(attr(token[1], 'end')),
-        background: isBackgroundAttributes(token[1]),
-        translation: isTranslationAttributes(token[1]),
+        start: parseTtmlTime(attr(attributes, 'begin')),
+        end: parseTtmlTime(attr(attributes, 'end')),
+        background: role === 'background' || parent?.background === true,
+        translation: role === 'translation',
+        romanization: role === 'romanization',
+        speaker: attr(attributes, 'ttm:agent') ?? parent?.speaker ?? lineSpeaker,
         text: '',
+        timedChild: false,
       });
     } else if (/^<\/span/i.test(raw)) {
       const frame = stack.pop();
@@ -143,150 +200,260 @@ function parseLineBody(body: string): {
     if (frame) closeFrame(frame);
   }
 
-  return { text: clean(outer), words, background, translation };
+  return { text: clean(outer), words, background, translation, romanization };
 }
 
-/** Sorts timed entries and fills missing ends from the next entry or the line. */
-function fillWordEnds(entries: LyricWord[], fallbackEnd: number | null): void {
-  entries.sort((a, b) => a.timeMs - b.timeMs);
-  for (let index = 0; index < entries.length; index += 1) {
-    if (entries[index].endMs == null) {
-      entries[index].endMs = entries[index + 1]?.timeMs ?? fallbackEnd ?? undefined;
+/** Sorts timed entries, drops invalid ones and fills missing ends. */
+export function normalizeWordTimings(
+  entries: LyricWord[],
+  fallbackEnd: number | null
+): LyricWord[] {
+  const valid = entries
+    .filter(
+      (entry) => entry.text.trim().length > 0 && Number.isFinite(entry.timeMs) && entry.timeMs >= 0
+    )
+    .map((entry) => ({ ...entry }))
+    .sort((a, b) => a.timeMs - b.timeMs);
+  for (let index = 0; index < valid.length; index += 1) {
+    const word = valid[index];
+    if (!word) continue;
+    const next = valid[index + 1];
+    if (word.endMs == null || !Number.isFinite(word.endMs) || word.endMs < word.timeMs) {
+      word.endMs = next && next.timeMs > word.timeMs ? next.timeMs : (fallbackEnd ?? undefined);
     }
   }
+  return valid;
 }
 
-/**
- * A provider span can hold several words ("Hello world"). Splitting keeps the
- * span's real window but gives each word its proportional share, so the glow
- * moves word by word instead of jumping over the whole phrase.
- */
-function splitTimedWords(words: LyricWord[]): LyricWord[] {
-  const out: LyricWord[] = [];
-  for (const word of words) {
-    const parts = word.text.split(/\s+/).filter(Boolean);
-    if (parts.length <= 1) {
-      out.push(word);
-      continue;
-    }
-    const start = word.timeMs;
-    const end = word.endMs ?? start + parts.length * 300;
-    const step = Math.max(1, (end - start) / parts.length);
-    parts.forEach((text, index) => {
-      out.push({
-        timeMs: Math.round(start + step * index),
-        endMs: Math.round(start + step * (index + 1)),
-        text,
-      });
-    });
-  }
-  return out;
+/** True when a line carries at least one usable word timestamp. */
+export function lineHasWordTiming(line: LyricLine): boolean {
+  return Array.isArray(line.words) && line.words.some((word) => Number.isFinite(word.timeMs));
+}
+
+export interface ParsedTtmlDocument {
+  lines: LyricLine[];
+  language?: string;
 }
 
 /** Apple-style TTML: <p begin end> lines containing timed <span> words. */
-export function parseTtml(ttml: string): LyricLine[] {
+export function parseTtmlDocument(ttml: string): ParsedTtmlDocument {
   const lines: LyricLine[] = [];
+  const rootLanguage = /<tt\b[^>]*xml:lang\s*=\s*["']([^"']+)["']/i.exec(ttml)?.[1];
   const pRe = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi;
   let pMatch: RegExpExecArray | null;
   while ((pMatch = pRe.exec(ttml))) {
     const attributes = pMatch[1] ?? '';
     const start = parseTtmlTime(attr(attributes, 'begin'));
     const end = parseTtmlTime(attr(attributes, 'end'));
-    const { text, words, background, translation } = parseLineBody(pMatch[2] ?? '');
-    // A translation paragraph belongs to the line before it.
-    if (isTranslationAttributes(attributes)) {
+    const speaker = attr(attributes, 'ttm:agent');
+    const { text, words, background, translation, romanization } = parseLineBody(
+      pMatch[2] ?? '',
+      speaker
+    );
+    const role = roleOf(attributes);
+
+    // Translation/romanization paragraphs belong to the line before them.
+    if (role === 'translation') {
       const last = lines[lines.length - 1];
       if (last && text) last.translation = text;
       continue;
     }
-    if (start == null || !text) continue;
-    for (const entry of background) {
-      if (entry.timeMs <= 0) entry.timeMs = start;
+    if (role === 'romanization') {
+      const last = lines[lines.length - 1];
+      if (last && text) last.romanization = text;
+      continue;
     }
-    fillWordEnds(words, end);
-    fillWordEnds(background, end);
-    const timedWords = splitTimedWords(words);
+    if (start == null) continue;
+
+    const timedWords = normalizeWordTimings(words, end);
+    const timedBackground = normalizeWordTimings(background, end);
+    const instrumental = !text || /^[♪♫.\s]+$/.test(text);
     lines.push({
       timeMs: start,
       text,
       ...(end != null ? { endMs: end } : {}),
-      ...(timedWords.length > 1 ? { words: timedWords } : {}),
-      ...(background.length > 0 ? { background } : {}),
+      ...(timedWords.length > 0 ? { words: timedWords } : {}),
+      ...(timedBackground.length > 0 ? { background: timedBackground } : {}),
       ...(translation ? { translation } : {}),
+      ...(romanization ? { romanization } : {}),
+      ...(speaker ? { speaker } : {}),
+      ...(instrumental ? { instrumental: true } : {}),
     });
   }
   lines.sort((a, b) => a.timeMs - b.timeMs);
-  return lines;
+
+  // Same timestamp + text can be emitted twice by malformed documents; keep
+  // the richer entry rather than rendering the line twice.
+  const deduped: LyricLine[] = [];
+  for (const line of lines) {
+    const previous = deduped[deduped.length - 1];
+    if (previous && previous.timeMs === line.timeMs && previous.text === line.text) {
+      deduped[deduped.length - 1] = {
+        ...previous,
+        ...line,
+        words: line.words ?? previous.words,
+        background: line.background ?? previous.background,
+      };
+      continue;
+    }
+    deduped.push(line);
+  }
+  return { lines: deduped, ...(rootLanguage ? { language: rootLanguage } : {}) };
 }
 
-function lrcTime(match: RegExpExecArray): number {
-  const minutes = Number(match[1]);
-  const seconds = Number(match[2]);
-  const frac = match[3] ? Number(match[3].padEnd(3, '0')) : 0;
-  return minutes * 60_000 + seconds * 1000 + frac;
+export function parseTtml(ttml: string): LyricLine[] {
+  return parseTtmlDocument(ttml).lines;
+}
+
+function lrcTime(minutes: string, seconds: string, fraction?: string): number {
+  const frac = fraction ? Number(fraction.padEnd(3, '0').slice(0, 3)) : 0;
+  return Number(minutes) * 60_000 + Number(seconds) * 1000 + frac;
+}
+
+const LINE_TAG = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
+const WORD_TAG = /<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>/g;
+const OFFSET_TAG = /\[offset:\s*([+-]?\d+)\s*\]/i;
+
+function readOffset(lrc: string): number {
+  const match = OFFSET_TAG.exec(lrc);
+  const value = match ? Number(match[1]) : 0;
+  return Number.isFinite(value) ? value : 0;
+}
+
+/** Enhanced LRC body: `[00:12.34]Hello <00:12.50>world`. */
+function parseEnhancedLine(
+  raw: string,
+  lineTime: number,
+  offset: number,
+  withWords: boolean
+): { text: string; words?: LyricWord[] } | null {
+  const rest = raw.slice(raw.lastIndexOf(']') + 1);
+  if (!rest.trim()) return null;
+
+  WORD_TAG.lastIndex = 0;
+  const parts: Array<{ at: number; text: string }> = [];
+  let cursor = 0;
+  let at = lineTime;
+  let match: RegExpExecArray | null;
+  let hasWordStamps = false;
+  while ((match = WORD_TAG.exec(rest))) {
+    hasWordStamps = true;
+    const chunk = rest.slice(cursor, match.index);
+    if (chunk.trim()) parts.push({ at, text: chunk });
+    at = lrcTime(match[1] ?? '0', match[2] ?? '0', match[3]);
+    cursor = WORD_TAG.lastIndex;
+  }
+  const tail = rest.slice(cursor);
+  if (tail.trim()) parts.push({ at, text: tail });
+
+  if (parts.length === 0) return null;
+
+  const text = clean(parts.map((part) => part.text).join(''));
+  if (!text) return null;
+
+  if (!withWords || !hasWordStamps || parts.length < 2) return { text };
+
+  const words: LyricWord[] = parts.map((part, index) => {
+    const next = parts[index + 1];
+    return {
+      timeMs: Math.max(0, part.at + offset),
+      ...(next ? { endMs: Math.max(0, next.at + offset) } : {}),
+      text: part.text,
+    };
+  });
+  // Trim the outer edges only; inner spaces are the original separators.
+  const first = words[0];
+  if (first) first.text = first.text.replace(/^\s+/, '');
+  const last = words[words.length - 1];
+  if (last) last.text = last.text.replace(/\s+$/, '');
+  return { text, words: words.filter((word) => word.text.length > 0) };
 }
 
 /**
- * Enhanced LRC: a line stamp plus optional inline word stamps
- * `[00:12.34]Hello <00:12.50>world`.
+ * Enhanced LRC: keeps inline word timestamps, supports several line stamps on
+ * one row and the `[offset:ms]` metadata tag.
  */
 export function parseEnhancedLrc(lrc: string): LyricLine[] {
+  const offset = readOffset(lrc);
   const lines: LyricLine[] = [];
-  const lineRe = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/;
-  const wordRe = /<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>/g;
-
-  for (const raw of lrc.split('\n')) {
-    const lineMatch = lineRe.exec(raw);
-    if (!lineMatch) continue;
-    const lineTime = lrcTime(lineMatch as RegExpExecArray);
-    const rest = raw.slice((lineMatch.index ?? 0) + lineMatch[0].length);
-
-    wordRe.lastIndex = 0;
-    const parts: Array<{ at: number; text: string }> = [];
-    let cursor = 0;
-    let at = lineTime;
-    let match: RegExpExecArray | null;
-    let hasWordStamps = false;
-    while ((match = wordRe.exec(rest))) {
-      hasWordStamps = true;
-      const chunk = rest.slice(cursor, match.index);
-      if (chunk.trim()) parts.push({ at, text: chunk });
-      at = lrcTime(match);
-      cursor = wordRe.lastIndex;
+  for (const raw of lrc.split(/\r?\n/)) {
+    LINE_TAG.lastIndex = 0;
+    const stamps: number[] = [];
+    let stamp: RegExpExecArray | null;
+    while ((stamp = LINE_TAG.exec(raw))) {
+      stamps.push(lrcTime(stamp[1] ?? '0', stamp[2] ?? '0', stamp[3]));
     }
-    const tail = rest.slice(cursor);
-    if (tail.trim()) parts.push({ at, text: tail });
-
-    const text = clean(parts.map((part) => part.text).join(''));
-    if (!text) continue;
-    const words: LyricWord[] = parts
-      .map((part, index) => ({
-        timeMs: part.at,
-        endMs: parts[index + 1]?.at,
-        text: clean(part.text),
-      }))
-      .filter((word) => word.text.length > 0);
-    const timedWords = splitTimedWords(words);
-    lines.push({
-      timeMs: lineTime,
-      text,
-      ...(hasWordStamps && timedWords.length > 1 ? { words: timedWords } : {}),
+    if (stamps.length === 0) continue;
+    stamps.forEach((time, index) => {
+      // Word stamps are absolute; only the first line stamp owns them.
+      const parsed = parseEnhancedLine(raw, time, offset, index === 0);
+      if (!parsed) return;
+      lines.push({
+        timeMs: Math.max(0, time + offset),
+        text: parsed.text,
+        ...(parsed.words && parsed.words.length > 1 ? { words: parsed.words } : {}),
+      });
     });
   }
   lines.sort((a, b) => a.timeMs - b.timeMs);
   return lines;
 }
 
-/** Parses either format and wraps it as a cacheable TrackLyrics, or null. */
+/**
+ * Plain LRC (possibly with several timestamps per row). Returns timed lines;
+ * a document with no timed rows returns [].
+ */
+export function parsePlainLrc(lrc: string): LyricLine[] {
+  const offset = readOffset(lrc);
+  const lines: LyricLine[] = [];
+  for (const raw of lrc.split(/\r?\n/)) {
+    LINE_TAG.lastIndex = 0;
+    const stamps: number[] = [];
+    let stamp: RegExpExecArray | null;
+    let lastTagEnd = 0;
+    while ((stamp = LINE_TAG.exec(raw))) {
+      stamps.push(lrcTime(stamp[1] ?? '0', stamp[2] ?? '0', stamp[3]));
+      lastTagEnd = stamp.index + stamp[0].length;
+    }
+    if (stamps.length === 0) continue;
+    const text = raw.slice(lastTagEnd).trim();
+    if (!text) continue;
+    for (const time of stamps) {
+      lines.push({ timeMs: Math.max(0, time + offset), text });
+    }
+  }
+  lines.sort((a, b) => a.timeMs - b.timeMs);
+  return lines;
+}
+
+/** True when an LRC document carries inline `<mm:ss.xx>` word stamps. */
+export function hasWordStamps(lrc: string): boolean {
+  WORD_TAG.lastIndex = 0;
+  return WORD_TAG.test(lrc);
+}
+
+/**
+ * Parses either format and wraps it as a cacheable TrackLyrics, or null.
+ * TTML keeps its full word timing; LRC keeps enhanced word stamps when present.
+ */
 export function parseTimedLyrics(raw: string, trackId: string): TrackLyrics | null {
+  if (raw.length > MAX_LYRICS_DOCUMENT_BYTES) return null;
   const text = raw.replace(/^\uFEFF/, '').trim();
   if (!text) return null;
-  const lines = text.startsWith('<') ? parseTtml(text) : parseEnhancedLrc(text);
+
+  if (text.startsWith('<')) {
+    const document = parseTtmlDocument(text);
+    if (document.lines.length === 0) return null;
+    return {
+      trackId,
+      provider: 'imported',
+      synced: true,
+      lines: document.lines,
+      ...(document.language ? { language: document.language } : {}),
+    };
+  }
+
+  const lines = hasWordStamps(text) ? parseEnhancedLrc(text) : parsePlainLrc(text);
   if (lines.length === 0) return null;
-  return {
-    trackId,
-    provider: 'imported',
-    synced: true,
-    lines,
-  };
+  return { trackId, provider: 'imported', synced: true, lines };
 }

@@ -13,6 +13,7 @@
 import type { CanonicalTrack, LyricLine, TrackLyrics } from '@sinc/shared';
 import { ProviderError, providerFetchJson } from './http';
 import { pickBestLyricsCandidate, splitArtistCredit } from '../lyrics/matchLyricsCandidate';
+import { hasWordStamps, parseEnhancedLrc, parsePlainLrc } from '../lyrics/importLyrics';
 
 const BASE_URL = 'https://lrclib.net';
 const UA = 'Sinc/1.0 (music player)';
@@ -99,24 +100,14 @@ function fromLrclib(hit: {
   return { synced, plain, language: hit.language ?? null };
 }
 
-/** Parses an LRC string into timed lines; collapses identical consecutive frames. */
+/**
+ * Parses an LRC string into timed lines. Enhanced LRC keeps its inline word
+ * timestamps; plain LRC stays line-only. Identical consecutive frames are
+ * collapsed.
+ */
 export function parseLrc(lrc: string): LyricLine[] {
-  const lines: LyricLine[] = [];
-  const re = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
-  for (const raw of lrc.split('\n')) {
-    const matches = raw.match(re);
-    if (!matches || matches.length === 0) continue;
-    const text = (raw.replace(re, '') ?? '').trim();
-    if (!text) continue;
-    for (const m of matches) {
-      const [min, sec, fracRaw] = m.slice(1, -1).split(/[:.]/);
-      const minutes = Number(min);
-      const seconds = Number(sec);
-      const frac = fracRaw ? Number(fracRaw.padEnd(3, '0')) : 0;
-      lines.push({ timeMs: minutes * 60_000 + seconds * 1000 + frac, text });
-    }
-  }
-  lines.sort((a, b) => a.timeMs - b.timeMs);
+  const parsed = hasWordStamps(lrc) ? parseEnhancedLrc(lrc) : parsePlainLrc(lrc);
+  const lines = [...parsed].sort((a, b) => a.timeMs - b.timeMs);
   const deduped: LyricLine[] = [];
   let last: LyricLine | null = null;
   for (const line of lines) {

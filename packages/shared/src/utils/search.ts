@@ -1441,13 +1441,13 @@ export function rankPersonalizedTracks(
         if (leadArtist) {
           if (signals.favoriteArtistNames?.has(leadArtist)) boost += 10;
           else if (signals.followedArtistNames?.has(leadArtist)) boost += 8;
-          if (signals.hiddenArtistNames?.has(leadArtist)) boost -= 15;
+          if (signals.hiddenArtistNames?.has(leadArtist)) boost -= 25;
         }
         // Negative feedback lowers a result but never removes it: search must
         // still be able to find a song the listener asked to stop recommending.
         if (signals.thumbsDownTrackIds?.has(track.id)) boost -= 20;
         if (signals.skippedTrackIds?.has(track.id)) boost -= 8;
-        if (signals.hiddenTrackIds?.has(track.id)) boost -= 10;
+        if (signals.hiddenTrackIds?.has(track.id)) boost -= 25;
         boost = Math.max(-30, Math.min(25, boost));
       }
     }

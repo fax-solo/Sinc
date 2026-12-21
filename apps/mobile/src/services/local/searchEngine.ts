@@ -252,7 +252,13 @@ export async function searchCatalog(
       partial: hasPartialFailure(settled),
     };
     if (needTracks) {
-      const ranked = rankTracks(poolFromOutcomes(partialTracks, nonLatin), trimmed).slice(0, limit);
+      const ranking = pickRelevant(
+        rankTracks(poolFromOutcomes(partialTracks, nonLatin), trimmed),
+        RELEVANCE_FLOOR.tracks,
+        hasTextMatch
+      );
+      if (ranking.weak) result.lowConfidence = true;
+      const ranked = ranking.rows.slice(0, limit);
       result.tracks = {
         data: ranked,
         meta: metaFor(page, limit, ranked.length, hasMoreFor(partialTracks, fetchLimit)),
@@ -260,12 +266,15 @@ export async function searchCatalog(
     }
     if (needArtists) {
       const pool = deduplicateArtists(poolFromOutcomes(partialArtists, nonLatin));
-      const ranked = rankNamedEntities(pool, trimmed, {
-        namesOf: (artist) => [artist.name, ...artist.genres],
-        popularityOf: buildPopularityNormalizer(pool, artistPopularitySignals),
-      })
-        .map((entry) => entry.item)
-        .slice(0, limit);
+      const ranking = pickRelevant(
+        rankNamedEntities(pool, trimmed, {
+          namesOf: (artist) => [artist.name, ...artist.genres],
+          popularityOf: buildPopularityNormalizer(pool, artistPopularitySignals),
+        }),
+        RELEVANCE_FLOOR.artists
+      );
+      if (ranking.weak) result.lowConfidence = true;
+      const ranked = ranking.rows.map((entry) => entry.item).slice(0, limit);
       result.artists = {
         data: ranked,
         meta: metaFor(page, limit, ranked.length, hasMoreFor(partialArtists, fetchLimit)),
@@ -273,11 +282,14 @@ export async function searchCatalog(
     }
     if (needAlbums) {
       const pool = poolFromOutcomes(partialAlbums, nonLatin);
-      const ranked = rankNamedEntities(deduplicateAlbums(pool), trimmed, {
-        namesOf: (album) => [album.title, album.artist?.name],
-      })
-        .map((entry) => entry.item)
-        .slice(0, limit);
+      const ranking = pickRelevant(
+        rankNamedEntities(deduplicateAlbums(pool), trimmed, {
+          namesOf: (album) => [album.title, album.artist?.name],
+        }),
+        RELEVANCE_FLOOR.albums
+      );
+      if (ranking.weak) result.lowConfidence = true;
+      const ranked = ranking.rows.map((entry) => entry.item).slice(0, limit);
       result.albums = {
         data: ranked,
         meta: metaFor(page, limit, ranked.length, hasMoreFor(partialAlbums, fetchLimit)),
@@ -285,12 +297,15 @@ export async function searchCatalog(
     }
     if (needPlaylists) {
       const pool = poolFromOutcomes(partialPlaylists, nonLatin);
-      const ranked = rankNamedEntities(uniqueById(pool), trimmed, {
-        namesOf: (playlist) => [playlist.name, playlist.owner?.name],
-        baseScoreOf: (playlist, value) => scorePlaylist(value, playlist),
-      })
-        .map((entry) => entry.item)
-        .slice(0, limit);
+      const ranking = pickRelevant(
+        rankNamedEntities(uniqueById(pool), trimmed, {
+          namesOf: (playlist) => [playlist.name, playlist.owner?.name],
+          baseScoreOf: (playlist, value) => scorePlaylist(value, playlist),
+        }),
+        RELEVANCE_FLOOR.playlists
+      );
+      if (ranking.weak) result.lowConfidence = true;
+      const ranked = ranking.rows.map((entry) => entry.item).slice(0, limit);
       result.playlists = {
         data: ranked,
         meta: metaFor(page, limit, ranked.length, hasMoreFor(partialPlaylists, fetchLimit)),
@@ -323,14 +338,14 @@ export async function searchCatalog(
   ]);
   if (signal?.aborted) return {};
 
-  // A failed provider may have had the only results; speculating with a second
-  // round in that case doubles latency for no reliable gain.
-  const anyProviderFailed = [
-    ...trackOutcomes,
-    ...artistOutcomes,
-    ...albumOutcomes,
-    ...playlistOutcomes,
-  ].some((outcome) => !isSuccessStatus(outcome.status));
+  // A failed provider may have had the only results; each category decides
+  // its own fallback so a playlist outage cannot suppress track recovery.
+  const categoryFailed = (outcomes: ReadonlyArray<ProviderOutcome<unknown>>): boolean =>
+    outcomes.some((outcome) => !isSuccessStatus(outcome.status));
+  const trackProviderFailed = categoryFailed(trackOutcomes);
+  const artistProviderFailed = categoryFailed(artistOutcomes);
+  const albumProviderFailed = categoryFailed(albumOutcomes);
+  const playlistProviderFailed = categoryFailed(playlistOutcomes);
 
   const trackPool = poolFromOutcomes(trackOutcomes, nonLatin);
   const artistPool = poolFromOutcomes(artistOutcomes, nonLatin);
@@ -403,7 +418,7 @@ export async function searchCatalog(
           trackPool.flatMap((t) => [t.title, ...t.artists.map((a) => a.name)])
         )
         ? trackCorrection.corrected
-        : !anyProviderFailed && respondedEmpty(trackOutcomes)
+        : !trackProviderFailed && respondedEmpty(trackOutcomes)
           ? fallbackSearchQuery(trimmed)
           : null
       : null;
@@ -415,7 +430,7 @@ export async function searchCatalog(
           artistPool.map((a) => a.name)
         )
         ? artistCorrection.corrected
-        : !anyProviderFailed && respondedEmpty(artistOutcomes)
+        : !artistProviderFailed && respondedEmpty(artistOutcomes)
           ? fallbackSearchQuery(trimmed)
           : null
       : null;
@@ -427,7 +442,7 @@ export async function searchCatalog(
           albumPool.map((a) => a.title)
         )
         ? albumCorrection.corrected
-        : !anyProviderFailed && respondedEmpty(albumOutcomes)
+        : !albumProviderFailed && respondedEmpty(albumOutcomes)
           ? fallbackSearchQuery(trimmed)
           : null
       : null;
@@ -439,7 +454,7 @@ export async function searchCatalog(
           playlistPool.map((p) => p.name)
         )
         ? playlistCorrection.corrected
-        : !anyProviderFailed && respondedEmpty(playlistOutcomes)
+        : !playlistProviderFailed && respondedEmpty(playlistOutcomes)
           ? fallbackSearchQuery(trimmed)
           : null
       : null;

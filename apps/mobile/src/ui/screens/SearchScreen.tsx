@@ -9,7 +9,7 @@ import type {
   CanonicalPlaylist,
   CanonicalTrack,
 } from '@sinc/shared';
-import { normalizeText, rankPersonalizedTracks } from '@sinc/shared';
+import { normalizeText } from '@sinc/shared';
 import { Screen, SectionHeader } from '../components/Screen';
 import { Text } from '../components/Text';
 import { SearchInput, FilterChip } from '../components/Fields';
@@ -31,7 +31,8 @@ import { openSongMenu } from '../songMenu/songMenuStore';
 import { parseSpotifyUrl, openSpotifyUrl } from '../../services/providers/spotifyUrl';
 import { TrackSelectionFooter } from '../selection/TrackSelectionFooter';
 import { useTrackSelection } from '../selection/useTrackSelection';
-import { searchLocalLibrary, splitTopResult } from './searchLocal';
+import { searchLocalLibrary } from './searchLocal';
+import { rankSearchTracks } from './searchRanking';
 import {
   hasSearchFilters,
   matchesAlbumFilters,
@@ -285,18 +286,16 @@ export function SearchScreen() {
     () => new Set(local.tracks.map((track) => track.id)),
     [local.tracks]
   );
-  const { top: topResult, rest: remoteTrackRows } = useMemo(() => {
-    const rows =
+  const remoteTracks = useMemo(
+    () =>
       type === 'all' || type === 'tracks'
         ? (data?.tracks?.data ?? [])
             .filter((row) => !localTrackIds.has(row.track.id))
             .filter((row) => matchesTrackFilters(row.track, parsedQuery))
-        : [];
-    // Only the mixed "All" tab gets a Top result card, and only when one row
-    // is clearly the best. splitTopResult removes it from the list below.
-    return splitTopResult(rows, type === 'all');
-  }, [data, localTrackIds, type, parsedQuery]);
-  const remoteTracks = useMemo(() => remoteTrackRows.map((row) => row.track), [remoteTrackRows]);
+            .map((row) => row.track)
+        : [],
+    [data, localTrackIds, type, parsedQuery]
+  );
   const localTracks = useMemo(
     () =>
       (type === 'all' || type === 'tracks' ? local.tracks : []).filter((track) =>
@@ -332,7 +331,7 @@ export function SearchScreen() {
     return parseSpotifyUrl(input) || parseSpotifyUrl(storedQuery);
   }, [input, storedQuery]);
 
-  const allTracks = useMemo(() => {
+  const trackRanking = useMemo(() => {
     const pool = [...localTracks, ...remoteTracks];
     const seen = new Set<string>();
     const deduped: CanonicalTrack[] = [];
@@ -341,19 +340,25 @@ export function SearchScreen() {
       seen.add(track.id);
       deduped.push(track);
     }
-    if (!localQuery) return deduped;
-    return rankPersonalizedTracks(localQuery, deduped, {
-      favoriteTrackIds,
-      playedTrackIds,
-      followedArtistNames,
-      favoriteArtistNames,
-      downloadedTrackIds,
-      skippedTrackIds,
-      thumbsDownTrackIds,
-      hiddenTrackIds: hiddenTrackIdSet,
-      hiddenArtistNames: hiddenArtistNameSet,
-      enabled: personalizationEnabled,
-    }).map((r) => r.track);
+    // One pipeline: combine local + remote, personalize once, then split the
+    // Top Result from the same ranked list the sections use.
+    return rankSearchTracks(
+      deduped,
+      localQuery,
+      {
+        favoriteTrackIds,
+        playedTrackIds,
+        followedArtistNames,
+        favoriteArtistNames,
+        downloadedTrackIds,
+        skippedTrackIds,
+        thumbsDownTrackIds,
+        hiddenTrackIds: hiddenTrackIdSet,
+        hiddenArtistNames: hiddenArtistNameSet,
+        enabled: personalizationEnabled,
+      },
+      type === 'all'
+    );
   }, [
     localTracks,
     remoteTracks,
@@ -368,7 +373,24 @@ export function SearchScreen() {
     hiddenTrackIdSet,
     hiddenArtistNameSet,
     personalizationEnabled,
+    type,
   ]);
+  const topResult = trackRanking.top;
+  const allTracks = useMemo(() => trackRanking.rows.map((row) => row.track), [trackRanking]);
+  const localRankedIds = useMemo(
+    () => new Set(localTracks.map((track) => track.id)),
+    [localTracks]
+  );
+  const rankedLocalTracks = useMemo(
+    () =>
+      trackRanking.rows.filter((row) => localRankedIds.has(row.track.id)).map((row) => row.track),
+    [trackRanking, localRankedIds]
+  );
+  const rankedRemoteTracks = useMemo(
+    () =>
+      trackRanking.rows.filter((row) => !localRankedIds.has(row.track.id)).map((row) => row.track),
+    [trackRanking, localRankedIds]
+  );
   const localPlaylists = useMemo(
     () =>
       (type === 'all' || type === 'playlists' ? local.playlists : []).filter((playlist) =>
@@ -973,7 +995,7 @@ export function SearchScreen() {
               ) : null}
 
               {data?.allProvidersFailed ? (
-                localTracks.length +
+                rankedLocalTracks.length +
                   localArtists.length +
                   localAlbums.length +
                   localPlaylists.length >
@@ -1186,7 +1208,7 @@ export function SearchScreen() {
                 </View>
               ) : null}
 
-              {localTracks.length > 0 ? (
+              {rankedLocalTracks.length > 0 ? (
                 <View style={{ marginTop: spacing.md, marginBottom: spacing.lg }}>
                   <View
                     style={{
@@ -1199,7 +1221,7 @@ export function SearchScreen() {
                     <Text variant="bodyStrong">From your library</Text>
                     <Pill label="Saved" />
                   </View>
-                  {localTracks.slice(0, visibleLocalTracks).map((track) => (
+                  {rankedLocalTracks.slice(0, visibleLocalTracks).map((track) => (
                     <SongRow
                       key={track.id}
                       track={track}
@@ -1223,7 +1245,7 @@ export function SearchScreen() {
                       }
                     />
                   ))}
-                  {localTracks.length > visibleLocalTracks ? (
+                  {rankedLocalTracks.length > visibleLocalTracks ? (
                     <Pressable
                       onPress={() => setVisibleLocalTracks((count) => count + PAGE_SIZE)}
                       accessibilityRole="button"
@@ -1237,7 +1259,7 @@ export function SearchScreen() {
                 </View>
               ) : null}
 
-              {remoteTracks.length > 0 ? (
+              {rankedRemoteTracks.length > 0 ? (
                 <View style={{ marginBottom: spacing.lg }}>
                   <SectionHeader
                     title="Songs"
@@ -1254,7 +1276,7 @@ export function SearchScreen() {
                           : undefined
                     }
                   />
-                  {remoteTracks.slice(0, visibleTracks).map((track) => (
+                  {rankedRemoteTracks.slice(0, visibleTracks).map((track) => (
                     <SongRow
                       key={track.id}
                       track={track}
@@ -1277,7 +1299,7 @@ export function SearchScreen() {
                       }
                     />
                   ))}
-                  {remoteTracks.length > visibleTracks ? (
+                  {rankedRemoteTracks.length > visibleTracks ? (
                     <Pressable
                       onPress={() => setVisibleTracks((count) => count + PAGE_SIZE)}
                       accessibilityRole="button"
@@ -1290,12 +1312,12 @@ export function SearchScreen() {
                   ) : null}
                   {!search.isFetchingNextPage &&
                   search.hasNextPage &&
-                  remoteTracks.length <= visibleTracks ? (
+                  rankedRemoteTracks.length <= visibleTracks ? (
                     <Pressable
                       onPress={() => {
                         void search.fetchNextPage().then(() => {
                           setVisibleTracks((count) =>
-                            Math.max(count + PAGE_SIZE, remoteTracks.length + PAGE_SIZE)
+                            Math.max(count + PAGE_SIZE, rankedRemoteTracks.length + PAGE_SIZE)
                           );
                         });
                       }}

@@ -10,26 +10,9 @@ import { usePlayerProgressStore } from '../player/playerProgressStore';
 import { selectCurrentTrack, usePlayerStore } from '../player/playerStore';
 import { nativeBridge } from '../native';
 import { useLyricsStore } from './lyricsStore';
+import { activeLineIndex } from './lyricSync';
 
-/** Index of the last line at or before the position (binary search). */
-export function activeLineIndex(
-  lines: ReadonlyArray<{ timeMs: number }>,
-  positionMs: number
-): number {
-  let low = 0;
-  let high = lines.length - 1;
-  let result = -1;
-  while (low <= high) {
-    const mid = (low + high) >> 1;
-    if (lines[mid].timeMs <= positionMs) {
-      result = mid;
-      low = mid + 1;
-    } else {
-      high = mid - 1;
-    }
-  }
-  return result;
-}
+export { activeLineIndex };
 
 let started = false;
 

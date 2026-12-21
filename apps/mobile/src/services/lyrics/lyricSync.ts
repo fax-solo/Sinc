@@ -1,0 +1,188 @@
+/**
+ * Lyrics synchronization math.
+ *
+ * Pure functions shared by the lyrics screen, the notification line and tests:
+ * which line is active, how far the current word has been sung, and how the
+ * playback clock should be extrapolated between the player's coarse progress
+ * ticks. No React, no timers.
+ */
+import type { LyricLine, LyricWord, TrackLyrics } from '@sinc/shared';
+
+export type LyricsSyncLevel = 'word' | 'line' | 'static';
+
+export interface WordState {
+  /** Last word whose start time passed, or -1 before the first word. */
+  index: number;
+  /** 0..1 progress inside that word (1 when it has finished). */
+  fraction: number;
+}
+
+export interface ProgressSample {
+  positionMs: number;
+  atMs: number;
+}
+
+/** Index of the last line at or before the position (binary search). */
+export function activeLineIndex(
+  lines: ReadonlyArray<{ timeMs: number }>,
+  positionMs: number
+): number {
+  let low = 0;
+  let high = lines.length - 1;
+  let result = -1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    const line = lines[mid];
+    if (line && line.timeMs <= positionMs) {
+      result = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return result;
+}
+
+/** Active line index with the user's per-track offset applied. */
+export function activeLineIndexAt(
+  lines: ReadonlyArray<{ timeMs: number }>,
+  positionMs: number,
+  offsetMs = 0
+): number {
+  return activeLineIndex(lines, positionMs + offsetMs);
+}
+
+function finiteTime(value: number | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/** Valid timed words, sorted, with missing ends filled from the next start. */
+export function normalizeWords(words: ReadonlyArray<LyricWord> | undefined): LyricWord[] {
+  if (!words || words.length === 0) return [];
+  const valid = words
+    .filter((word) => word.text.length > 0 && Number.isFinite(word.timeMs) && word.timeMs >= 0)
+    .map((word) => ({ ...word }))
+    .sort((a, b) => a.timeMs - b.timeMs);
+  for (let index = 0; index < valid.length; index += 1) {
+    const word = valid[index];
+    if (!word) continue;
+    const next = valid[index + 1];
+    const end = finiteTime(word.endMs);
+    if (end == null || end < word.timeMs) {
+      word.endMs = next && next.timeMs > word.timeMs ? next.timeMs : undefined;
+    }
+  }
+  return valid;
+}
+
+/**
+ * Which word is being sung and how far into it.
+ *
+ * Overlapping timestamps (harmonies, backing ad-libs) are handled by always
+ * choosing the word that started last: the highlight moves forward at every
+ * start time and never flickers back. A word with no end holds at fraction 1
+ * until the next word starts.
+ */
+export function wordStateAt(words: ReadonlyArray<LyricWord>, positionMs: number): WordState {
+  if (words.length === 0) return { index: -1, fraction: 0 };
+  const first = words[0];
+  if (!first || positionMs < first.timeMs) return { index: -1, fraction: 0 };
+
+  let low = 0;
+  let high = words.length - 1;
+  let index = 0;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    const word = words[mid];
+    if (word && word.timeMs <= positionMs) {
+      index = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+
+  const word = words[index];
+  if (!word) return { index: -1, fraction: 0 };
+  const next = words[index + 1];
+  const end =
+    finiteTime(word.endMs) ?? (next && next.timeMs > word.timeMs ? next.timeMs : word.timeMs);
+  if (end <= word.timeMs) return { index, fraction: positionMs >= word.timeMs ? 1 : 0 };
+  const fraction = Math.min(1, Math.max(0, (positionMs - word.timeMs) / (end - word.timeMs)));
+  return { index, fraction };
+}
+
+/**
+ * Visual window of a line: its explicit end, else the next line's start, else a
+ * bounded estimate. Derived only for display; nothing is written back.
+ */
+export function lineWindow(
+  line: Pick<LyricLine, 'timeMs' | 'endMs' | 'text'>,
+  nextLineStartMs?: number
+): { startMs: number; endMs: number } {
+  const startMs = line.timeMs;
+  const explicit = finiteTime(line.endMs);
+  const next = finiteTime(nextLineStartMs);
+  if (explicit != null && explicit > startMs) return { startMs, endMs: explicit };
+  if (next != null && next > startMs) return { startMs, endMs: next };
+  const letters = line.text.replace(/\s+/g, '').length;
+  return { startMs, endMs: startMs + Math.min(8000, Math.max(1200, 600 + letters * 70)) };
+}
+
+/** 0..1 progress through a line, clamped. */
+export function lineProgressAt(
+  line: Pick<LyricLine, 'timeMs' | 'endMs' | 'text'>,
+  positionMs: number,
+  nextLineStartMs?: number
+): number {
+  const { startMs, endMs } = lineWindow(line, nextLineStartMs);
+  if (positionMs <= startMs) return 0;
+  if (positionMs >= endMs) return 1;
+  return (positionMs - startMs) / (endMs - startMs);
+}
+
+/** A line only counts as word-synced when at least two words are timed. */
+export function hasUsefulWordTiming(line: LyricLine): boolean {
+  if (!Array.isArray(line.words)) return false;
+  return line.words.filter((word) => Number.isFinite(word.timeMs)).length >= 2;
+}
+
+/**
+ * What kind of synchronization the data actually supports. A document is only
+ * labelled word-synced when at least half of its sung lines carry word timing -
+ * a stray word-timed metadata line must not overstate a line-synced document.
+ */
+export function synchronizationLevel(
+  lyrics: Pick<TrackLyrics, 'synced' | 'lines' | 'plain'> | null | undefined
+): LyricsSyncLevel {
+  if (!lyrics || lyrics.lines.length === 0) return 'static';
+  if (!lyrics.synced) return 'static';
+  const sung = lyrics.lines.filter((line) => !line.instrumental && line.text.trim().length > 0);
+  if (sung.length === 0) return 'line';
+  const wordTimed = sung.filter(hasUsefulWordTiming).length;
+  return wordTimed * 2 >= sung.length ? 'word' : 'line';
+}
+
+/**
+ * Playback rate estimated from two position samples. Seeks (backwards or a
+ * large forward jump) reset to 1x instead of poisoning the estimate.
+ */
+export function estimatePlaybackRate(previous: ProgressSample, next: ProgressSample): number {
+  const dt = next.atMs - previous.atMs;
+  const delta = next.positionMs - previous.positionMs;
+  if (!Number.isFinite(dt) || dt <= 0) return 1;
+  if (!Number.isFinite(delta) || delta < 0 || delta > 5000) return 1;
+  const rate = delta / dt;
+  if (!Number.isFinite(rate) || rate <= 0.1 || rate > 4) return 1;
+  return Math.round(rate * 100) / 100;
+}
+
+/** Position extrapolated from an anchor, bounded so a stalled tick can't run away. */
+export function extrapolatePosition(
+  anchor: ProgressSample & { rate: number },
+  nowMs: number,
+  maxAheadMs = 600
+): number {
+  const elapsed = Math.min(Math.max(0, nowMs - anchor.atMs), maxAheadMs);
+  return anchor.positionMs + elapsed * anchor.rate;
+}
