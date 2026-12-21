@@ -1117,9 +1117,9 @@ describe('downloadsStore (local)', () => {
       await vi.advanceTimersByTimeAsync(0);
       const waiting = useDownloadsStore.getState().getDownload('itunes:flaky');
       expect(waiting?.attempts).toBe(1);
-      expect(waiting?.error).toMatch(/Retrying in 5s/);
+      expect(waiting?.error).toMatch(/Retrying in 2s/);
 
-      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(2_000);
       await pending;
 
       expect(downloaderMock.download).toHaveBeenCalledTimes(2);
@@ -1148,7 +1148,7 @@ describe('downloadsStore (local)', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(useDownloadsStore.getState().getDownload('itunes:provider-outage')?.attempts).toBe(1);
 
-      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(2_000);
       await pending;
 
       expect(findArchive).toHaveBeenCalledTimes(2);
@@ -1274,9 +1274,9 @@ describe('downloadsStore (local)', () => {
       const waiting = useDownloadsStore.getState().getDownload('itunes:1');
       expect(waiting?.attempts).toBe(1);
       expect(waiting?.retryAt).toBeGreaterThan(Date.now());
-      expect(waiting?.error).toMatch(/Retrying in 5s/);
+      expect(waiting?.error).toMatch(/Retrying in 2s/);
 
-      await vi.advanceTimersByTimeAsync(5_000); // first backoff window
+      await vi.advanceTimersByTimeAsync(2_000); // first backoff window
       await pending;
 
       expect(ytMock.download).toHaveBeenCalledTimes(2);
@@ -1365,9 +1365,9 @@ describe('downloadsStore (local)', () => {
       const waiting = useDownloadsStore.getState().getDownload(t.id);
       expect(waiting?.attempts).toBe(2);
       expect(waiting?.retryAt).toBeGreaterThan(Date.now());
-      expect(waiting?.error).toMatch(/Retrying in 15s/);
+      expect(waiting?.error).toMatch(/Retrying in 5s/);
 
-      await vi.advanceTimersByTimeAsync(15_000);
+      await vi.advanceTimersByTimeAsync(5_000);
       await pending;
       expect(useDownloadsStore.getState().getDownload(t.id)?.phase).toBe('completed');
     } finally {

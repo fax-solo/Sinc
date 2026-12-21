@@ -8,6 +8,7 @@ import { useUpdateStore } from '../updates/updateStore';
 import { usePreferencesStore } from '../preferences/preferencesStore';
 import { useNotificationStore } from './notificationStore';
 import { useBackupStore } from '../../services/backup/backupService';
+import { toast } from '../../ui/components/Overlays';
 
 let started = false;
 const seenDownloadPhases = new Map<string, DownloadPhase>();
@@ -40,6 +41,7 @@ function syncDownloads(
           : `${record.track.title} could not be downloaded.`,
         action: { type: 'downloads' },
       });
+      toast(`Download failed: ${record.track.title}`, 'error');
     }
   }
 }

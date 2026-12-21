@@ -22,6 +22,8 @@ import { usePreferencesStore } from '../../features/preferences/preferencesStore
 import { selectCurrentTrack, usePlayerStore } from '../../services/player/playerStore';
 import { playerService } from '../../services/player/PlayerService';
 import { openSongMenu } from '../songMenu/songMenuStore';
+import { TrackSelectionFooter } from '../selection/TrackSelectionFooter';
+import { useTrackSelection } from '../selection/useTrackSelection';
 import type { RootStackParamList } from '../../app/navigation/types';
 
 type Status =
@@ -50,6 +52,7 @@ export function SpotifyImportScreen({
   const addPlaylist = useLibraryStore((state) => state.addPlaylist);
   const currentTrack = usePlayerStore(selectCurrentTrack);
   const playing = usePlayerStore((state) => state.status === 'playing');
+  const selection = useTrackSelection();
 
   useEffect(() => {
     aliveRef.current = true;
@@ -64,6 +67,7 @@ export function SpotifyImportScreen({
   const fetchPlaylist = async (overrideUrl?: string) => {
     const link = (overrideUrl ?? url).trim();
     if (!link) return;
+    selection.cancel();
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -414,27 +418,47 @@ export function SpotifyImportScreen({
   );
 
   return (
-    <FlatList
-      data={status.kind === 'done' ? status.result.tracks : []}
-      keyExtractor={(track) => track.id}
-      ListHeaderComponent={header}
-      contentContainerStyle={{
-        paddingTop: insets.top + spacing.xs,
-        paddingHorizontal: spacing.lg,
-        paddingBottom: insets.bottom + spacing.xxl,
-      }}
-      keyboardShouldPersistTaps="handled"
-      showsVerticalScrollIndicator={false}
-      renderItem={({ item, index }) => (
-        <SongRow
-          track={item}
-          showIndex={index + 1}
-          isCurrent={currentTrack?.id === item.id}
-          isPlaying={playing}
-          onPress={() => play(index)}
-          onMore={() => openSongMenu(item, { sourceLabel: 'Spotify import' })}
+    <View style={{ flex: 1 }}>
+      <FlatList
+        style={{ flex: 1 }}
+        data={status.kind === 'done' ? status.result.tracks : []}
+        keyExtractor={(track) => track.id}
+        ListHeaderComponent={header}
+        contentContainerStyle={{
+          paddingTop: insets.top + spacing.xs,
+          paddingHorizontal: spacing.lg,
+          paddingBottom: insets.bottom + spacing.xxl,
+        }}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        renderItem={({ item, index }) => (
+          <SongRow
+            track={item}
+            showIndex={index + 1}
+            isCurrent={currentTrack?.id === item.id}
+            isPlaying={playing}
+            selectionMode={selection.active}
+            selected={selection.isSelected(item.id)}
+            onLongPress={() => selection.toggle(item.id)}
+            onPress={() => {
+              if (selection.active) selection.toggle(item.id);
+              else play(index);
+            }}
+            onMore={
+              selection.active
+                ? undefined
+                : () => openSongMenu(item, { sourceLabel: 'Spotify import' })
+            }
+          />
+        )}
+      />
+      {selection.active ? (
+        <TrackSelectionFooter
+          selection={selection}
+          tracks={status.kind === 'done' ? status.result.tracks : []}
+          bottomInset={insets.bottom}
         />
-      )}
-    />
+      ) : null}
+    </View>
   );
 }

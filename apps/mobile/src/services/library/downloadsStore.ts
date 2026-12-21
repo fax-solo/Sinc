@@ -206,8 +206,8 @@ interface DownloadsState {
 
 const PROGRESS_THROTTLE_MS = 250;
 
-/** Automatic transfer retries: two waits before the job is marked failed. */
-const RETRY_DELAYS_MS = [5_000, 15_000] as const;
+/** Automatic transfer retries: three waits before the job is marked failed. */
+const RETRY_DELAYS_MS = [2_000, 5_000, 15_000] as const;
 
 /**
  * One short retry for a preview/decode failure. The downloaded file is kept,
@@ -1486,6 +1486,25 @@ export const useDownloadsStore = create<DownloadsState>()(
                 // Reuse that artifact instead of downloading the song again.
                 if (await reconcileNativeCompletion(jobId, track)) return;
                 const failureCategory = classifyDownloadFailure(err);
+                // A publication failure often leaves a valid file behind: try
+                // the native republish once before declaring the job failed.
+                if (failureCategory === 'PUBLICATION_FAILED') {
+                  const republished = await (
+                    nativeBridge.downloader.republish?.(jobId) ?? Promise.resolve(null)
+                  ).catch(() => null);
+                  if (republished?.localUri) {
+                    completeRecord(jobId, {
+                      track,
+                      localUri: republished.localUri,
+                      sizeBytes: republished.sizeBytes,
+                      verificationStatus: republished.verificationStatus ?? 'unverified',
+                      verificationReason: republished.verificationReason,
+                      publishedName: republished.publishedName,
+                      publishedUri: republished.publishedUri,
+                    });
+                    return;
+                  }
+                }
                 // The source downloaded successfully but its bytes are not
                 // the selected recording. The direct tier already fell through
                 // to the engine; give the engine one fresh candidate, skipping
@@ -1573,11 +1592,15 @@ export const useDownloadsStore = create<DownloadsState>()(
                     retryAt: Date.now() + delayMs,
                     failureCategory: undefined,
                   });
+                  // The last automatic retry starts clean: the surviving
+                  // partial may belong to a dead source/URL.
+                  const freshSource = attemptIndex === RETRY_DELAYS_MS.length - 1;
+                  if (freshSource) directJobSources.delete(jobId);
                   await sleepUnlessStopped(delayMs, stopped);
                   if (launchToken.get(jobId) !== token) return;
                   if (get().pausedIds.has(jobId)) return;
                   upsert(jobId, { retryAt: undefined });
-                  resumeNext = true;
+                  resumeNext = !freshSource;
                   continue;
                 }
                 waitingForConnection.delete(jobId);

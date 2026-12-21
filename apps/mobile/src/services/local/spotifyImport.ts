@@ -560,17 +560,31 @@ export async function importSpotifyPlaylist(
     metadata.artworkUrl = first.artworkUrl;
     metadata.totalCount = first.totalCount;
     duplicates += feedItems(first.items);
+
+    // Overlap page fetches in a small window while still feeding them in
+    // playlist order (each page is independent on Spotify's side).
+    const PAGE_WINDOW = 3;
+    const pendingPages = new Map<number, Promise<SpotifyPlaylistPage | null>>();
+    let nextOffset = 100;
+    const startPage = (offset: number): void => {
+      pendingPages.set(
+        offset,
+        fetchPlaylistPageWithRetry(playlistId, token, offset, options.signal).catch(() => null)
+      );
+    };
+    for (let index = 0; index < PAGE_WINDOW && nextOffset < MAX_IMPORT_TRACKS; index += 1) {
+      startPage(nextOffset);
+      nextOffset += 100;
+    }
     for (let offset = 100; offset < MAX_IMPORT_TRACKS; offset += 100) {
       if (metadata.totalCount !== null && items.length >= metadata.totalCount) break;
       throwIfAborted(options.signal);
-      let page: SpotifyPlaylistPage;
-      try {
-        page = await fetchPlaylistPageWithRetry(playlistId, token, offset, options.signal);
-      } catch (error) {
-        if (options.signal?.aborted) throw error;
+      const page = await pendingPages.get(offset);
+      pendingPages.delete(offset);
+      if (!page) {
         // Keep everything fetched so far instead of discarding it for the
         // 100-track embed fallback.
-        console.warn('Spotify page fetch stopped early; keeping fetched tracks:', error);
+        console.warn('Spotify page fetch stopped early; keeping fetched tracks');
         partial = true;
         break;
       }
@@ -581,6 +595,10 @@ export async function importSpotifyPlaylist(
       duplicates += feedItems(page.items);
       // A short page can be caused by unavailable entries, not the end.
       if (page.items.length === 0) break;
+      if (nextOffset < MAX_IMPORT_TRACKS) {
+        startPage(nextOffset);
+        nextOffset += 100;
+      }
     }
   } catch (e) {
     if (options.signal?.aborted) throw e;
