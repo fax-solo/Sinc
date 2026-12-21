@@ -422,6 +422,28 @@ describe('deduplication: identity priority', () => {
 });
 
 describe('personalization safety', () => {
+  it('measurably moves a relevant favorite up and never lifts an unrelated one', () => {
+    const first = track('1', 'After Dark', 'Mr.Kitty');
+    const second = track('2', 'After Dark', 'Mr.Kitty');
+    const unrelated = track('3', 'Zzz', 'Nobody');
+    const rankOf = (rows: ReturnType<typeof rankPersonalizedTracks>, id: string) =>
+      rows.findIndex((row) => row.track.id === id);
+
+    const plain = rankPersonalizedTracks('After Dark', [first, second, unrelated], {
+      enabled: false,
+    });
+    const personalized = rankPersonalizedTracks('After Dark', [first, second, unrelated], {
+      favoriteTrackIds: new Set(['2', '3']),
+      enabled: true,
+    });
+
+    // The relevant favorite improves its position...
+    expect(rankOf(plain, '2')).toBe(1);
+    expect(rankOf(personalized, '2')).toBe(0);
+    // ...while an unrelated favorite stays at the bottom.
+    expect(rankOf(personalized, '3')).toBe(personalized.length - 1);
+  });
+
   it('keeps an exact match above an unrelated favorite', () => {
     const ranked = rankPersonalizedTracks(
       'Hotel California',
