@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { FONT_SCALE, LINE_PADDING, useLyricsPreferences } from './lyricsPreferences';
+import {
+  BACKGROUND_BLUR_RADIUS,
+  FONT_SCALE,
+  LINE_PADDING,
+  useLyricsPreferences,
+} from './lyricsPreferences';
 
 beforeEach(() => {
   useLyricsPreferences.getState().reset();
@@ -12,6 +17,15 @@ describe('lyricsPreferences', () => {
     expect(state.lineSpacing).toBe('normal');
     expect(state.alignment).toBe('auto');
     expect(state.focusMode).toBe(false);
+    expect(state.fontFamily).toBe('system');
+    expect(state.wordAnimation).toBe(true);
+    expect(state.highlightStyle).toBe('fill');
+    expect(state.activeWordIntensity).toBe('medium');
+    expect(state.backgroundMode).toBe('artwork');
+    expect(state.backgroundBlur).toBe('medium');
+    expect(state.showTranslation).toBe(true);
+    expect(state.showRomanization).toBe(true);
+    expect(state.autoScroll).toBe(true);
   });
 
   it('updates each preference independently', () => {
@@ -19,13 +33,31 @@ describe('lyricsPreferences', () => {
     store.setFontSize('large');
     store.setLineSpacing('compact');
     store.setAlignment('center');
+    store.setFontFamily('serif');
     store.setFocusMode(true);
+    store.setWordAnimation(false);
+    store.setHighlightStyle('glow');
+    store.setActiveWordIntensity('strong');
+    store.setBackgroundMode('animated');
+    store.setBackgroundBlur('strong');
+    store.setShowTranslation(false);
+    store.setShowRomanization(false);
+    store.setAutoScroll(false);
 
     const state = useLyricsPreferences.getState();
     expect(state.fontSize).toBe('large');
     expect(state.lineSpacing).toBe('compact');
     expect(state.alignment).toBe('center');
+    expect(state.fontFamily).toBe('serif');
     expect(state.focusMode).toBe(true);
+    expect(state.wordAnimation).toBe(false);
+    expect(state.highlightStyle).toBe('glow');
+    expect(state.activeWordIntensity).toBe('strong');
+    expect(state.backgroundMode).toBe('animated');
+    expect(state.backgroundBlur).toBe('strong');
+    expect(state.showTranslation).toBe(false);
+    expect(state.showRomanization).toBe(false);
+    expect(state.autoScroll).toBe(false);
   });
 
   it('exposes monotonic scale and spacing tables', () => {
@@ -33,11 +65,15 @@ describe('lyricsPreferences', () => {
     expect(FONT_SCALE.large).toBeGreaterThan(FONT_SCALE.normal);
     expect(LINE_PADDING.compact).toBeLessThan(LINE_PADDING.normal);
     expect(LINE_PADDING.relaxed).toBeGreaterThan(LINE_PADDING.normal);
+    expect(BACKGROUND_BLUR_RADIUS.soft).toBeLessThan(BACKGROUND_BLUR_RADIUS.medium);
+    expect(BACKGROUND_BLUR_RADIUS.strong).toBeGreaterThan(BACKGROUND_BLUR_RADIUS.medium);
   });
 
   it('resets to defaults', () => {
     useLyricsPreferences.getState().setFontSize('small');
+    useLyricsPreferences.getState().setBackgroundMode('solid');
     useLyricsPreferences.getState().reset();
     expect(useLyricsPreferences.getState().fontSize).toBe('normal');
+    expect(useLyricsPreferences.getState().backgroundMode).toBe('artwork');
   });
 });

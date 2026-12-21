@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CanonicalTrack, TrackLyrics } from '@sinc/shared';
 import type * as LrclibModule from '../providers/lrclib';
+import { useLyricsSources } from './lyricsSources';
 import { resolveLyrics } from './lyricsResolver';
 
 const { lrclibGetLyrics } = vi.hoisted(() => ({ lrclibGetLyrics: vi.fn() }));
@@ -43,6 +44,15 @@ function json(payload: unknown, status = 200) {
   };
 }
 
+function text(body: string, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => JSON.parse(body),
+    text: async () => body,
+  };
+}
+
 function stubFetch(handler: (url: string) => unknown) {
   const fetchMock = vi.fn(async (url: string) => handler(url));
   vi.stubGlobal('fetch', fetchMock);
@@ -51,6 +61,7 @@ function stubFetch(handler: (url: string) => unknown) {
 
 beforeEach(() => {
   lrclibGetLyrics.mockReset();
+  useLyricsSources.setState({ amllEnabled: true, spicyLyricsKey: '' });
 });
 
 afterEach(() => {
@@ -58,14 +69,14 @@ afterEach(() => {
 });
 
 describe('resolveLyrics', () => {
-  it('returns LRCLIB synced lyrics without touching the network', async () => {
+  it('returns LRCLIB synced lyrics when no word-level source matches', async () => {
     lrclibGetLyrics.mockResolvedValue(synced);
-    const fetchMock = stubFetch(() => json({}));
+    stubFetch(() => json({}));
 
     const result = await resolveLyrics(track);
 
     expect(result?.provider).toBe('lrclib');
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result?.lines).toHaveLength(1);
   });
 
   it('prefers NetEase synced lyrics over LRCLIB plain text', async () => {
@@ -133,5 +144,69 @@ describe('resolveLyrics', () => {
     stubFetch(() => Promise.reject(new Error('offline')));
 
     await expect(resolveLyrics(track)).rejects.toThrow(/unreachable/i);
+  });
+
+  it('prefers genuine AMLL word timing over a line-synced LRCLIB hit', async () => {
+    lrclibGetLyrics.mockResolvedValue(synced);
+    const ttml =
+      '<tt><body><div>' +
+      '<p begin="100" end="104"><span begin="100" end="101">Hello </span><span begin="101" end="102">world</span></p>' +
+      '<p begin="200" end="204"><span begin="200" end="201">Again</span><span begin="201" end="202">now</span></p>' +
+      '</div></body></tt>';
+    stubFetch((url) => {
+      if (url.includes('raw.githubusercontent.com')) return text(ttml);
+      return json({}, 404);
+    });
+
+    const result = await resolveLyrics(track);
+
+    expect(result?.provider).toBe('amll-ttml-db');
+    expect(result?.lines[0]?.words?.map((word) => word.text)).toEqual(['Hello ', 'world']);
+    expect(result?.attribution?.provider).toBe('AMLL TTML DB');
+  });
+
+  it('skips the AMLL lookup when the user disabled it', async () => {
+    useLyricsSources.setState({ amllEnabled: false });
+    lrclibGetLyrics.mockResolvedValue(synced);
+    const fetchMock = stubFetch(() => json({}));
+
+    await resolveLyrics(track);
+
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url).includes('raw.githubusercontent.com'))
+    ).toBe(false);
+  });
+
+  it('uses the user-keyed Spicy Lyrics provider when it has word timing', async () => {
+    useLyricsSources.setState({ spicyLyricsKey: 'sl_sk_test' });
+    lrclibGetLyrics.mockResolvedValue(synced);
+    stubFetch((url) => {
+      if (url.includes('raw.githubusercontent.com')) return text('not found', 404);
+      if (url.includes('api.spicylyrics.org')) {
+        return json({
+          Body: {
+            Type: 'Syllable',
+            Content: [
+              {
+                Lead: {
+                  StartTime: 100,
+                  EndTime: 104,
+                  Syllables: [
+                    { Text: 'Hello', StartTime: 100, EndTime: 101 },
+                    { Text: ' world', StartTime: 101, EndTime: 102 },
+                  ],
+                },
+              },
+            ],
+          },
+        });
+      }
+      return json({}, 404);
+    });
+
+    const result = await resolveLyrics(track);
+
+    expect(result?.provider).toBe('spicy-lyrics');
+    expect(result?.lines[0]?.words).toHaveLength(2);
   });
 });

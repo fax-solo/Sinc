@@ -53,7 +53,8 @@ export function initLiveLyricLine(): void {
     const offset = useLyricsStore.getState().offsets[track.id] ?? 0;
     const position = usePlayerProgressStore.getState().positionMs + offset;
     const index = activeLineIndex(lyrics.lines, position);
-    push(index >= 0 ? lyrics.lines[index].text : null);
+    const text = index >= 0 ? (lyrics.lines[index]?.text ?? '').trim() : '';
+    push(text.length > 0 ? text : null);
   };
 
   usePlayerStore.subscribe(update);

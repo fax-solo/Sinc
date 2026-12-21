@@ -140,6 +140,7 @@ function parseLineBody(body: string, lineSpeaker?: string): ParsedLineBody {
       return;
     }
     if (frame.background) {
+      if (frame.start != null && parent?.background) parent.timedChild = true;
       if (frame.start != null && !frame.timedChild && text) {
         background.push({
           timeMs: frame.start,
@@ -225,6 +226,44 @@ export function normalizeWordTimings(
   return valid;
 }
 
+/**
+ * Re-attaches separator text (spaces, punctuation) that has no timing of its
+ * own to the nearest timed unit, so rendering the word list never loses
+ * characters. Returns null when an untimed gap contains actual words or the
+ * timed units cannot be found in order - the caller then keeps the line
+ * line-synced instead of showing a misleading partial word track.
+ */
+export function coverLineText(text: string, words: LyricWord[]): LyricWord[] | null {
+  if (words.length === 0) return null;
+  const normalizedText = text.replace(/\s+/g, ' ').trim();
+  if (!normalizedText) return null;
+  const hasWords = (value: string): boolean => /[\p{L}\p{N}]/u.test(value);
+  const out: LyricWord[] = [];
+  let cursor = 0;
+  for (const word of words) {
+    const needle = word.text.replace(/\s+/g, ' ').trim();
+    if (!needle) continue;
+    const at = normalizedText.indexOf(needle, cursor);
+    if (at < 0) return null;
+    const gap = normalizedText.slice(cursor, at);
+    if (hasWords(gap)) return null;
+    if (gap && out.length > 0) {
+      const previous = out[out.length - 1];
+      if (previous) previous.text += gap;
+    }
+    out.push({ ...word, text: (out.length === 0 ? gap : '') + needle });
+    cursor = at + needle.length;
+  }
+  if (out.length === 0) return null;
+  const tail = normalizedText.slice(cursor);
+  if (hasWords(tail)) return null;
+  if (tail) {
+    const last = out[out.length - 1];
+    if (last) last.text += tail;
+  }
+  return out;
+}
+
 /** True when a line carries at least one usable word timestamp. */
 export function lineHasWordTiming(line: LyricLine): boolean {
   return Array.isArray(line.words) && line.words.some((word) => Number.isFinite(word.timeMs));
@@ -266,13 +305,14 @@ export function parseTtmlDocument(ttml: string): ParsedTtmlDocument {
     if (start == null) continue;
 
     const timedWords = normalizeWordTimings(words, end);
+    const coveredWords = timedWords.length > 0 ? coverLineText(text, timedWords) : null;
     const timedBackground = normalizeWordTimings(background, end);
     const instrumental = !text || /^[♪♫.\s]+$/.test(text);
     lines.push({
       timeMs: start,
       text,
       ...(end != null ? { endMs: end } : {}),
-      ...(timedWords.length > 0 ? { words: timedWords } : {}),
+      ...(coveredWords && coveredWords.length > 0 ? { words: coveredWords } : {}),
       ...(timedBackground.length > 0 ? { background: timedBackground } : {}),
       ...(translation ? { translation } : {}),
       ...(romanization ? { romanization } : {}),
@@ -327,7 +367,12 @@ function parseEnhancedLine(
   offset: number,
   withWords: boolean
 ): { text: string; words?: LyricWord[] } | null {
-  const rest = raw.slice(raw.lastIndexOf(']') + 1);
+  // Only the leading timestamp tags are metadata; a later "]" may be lyric text.
+  LINE_TAG.lastIndex = 0;
+  let lastTag: RegExpExecArray | null = null;
+  let tag: RegExpExecArray | null;
+  while ((tag = LINE_TAG.exec(raw))) lastTag = tag;
+  const rest = raw.slice(lastTag ? lastTag.index + lastTag[0].length : 0);
   if (!rest.trim()) return null;
 
   WORD_TAG.lastIndex = 0;

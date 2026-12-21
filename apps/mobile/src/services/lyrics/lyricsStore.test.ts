@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CanonicalTrack, TrackLyrics } from '@sinc/shared';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
-import { SYNC_MAX_MS, useLyricsStore } from './lyricsStore';
+import { LYRICS_CACHE_MAX, SYNC_MAX_MS, sanitizeLyrics, useLyricsStore } from './lyricsStore';
 
 const getLyrics = vi.fn();
 
@@ -228,5 +228,153 @@ describe('lyricsStore', () => {
     expect(imported?.provider).toBe('imported');
     expect(imported?.lines[0]?.words).toHaveLength(2);
     expect(useLyricsStore.getState().importTimedLyrics('itunes:1', 'plain text')).toBe(false);
+  });
+});
+
+describe('lyricsStore caching rules', () => {
+  const plain: TrackLyrics = {
+    trackId: 'itunes:1',
+    provider: 'lrclib',
+    synced: false,
+    lines: [],
+    plain: 'plain words',
+  };
+
+  it('does not negative-cache plain-only lyrics, so a synced version can replace them', async () => {
+    getLyrics.mockResolvedValue(plain);
+    await useLyricsStore.getState().loadLyrics(track('itunes:1'));
+    expect(useLyricsStore.getState().getCached('itunes:1')?.plain).toBe('plain words');
+
+    getLyrics.mockResolvedValue(synced);
+    const upgraded = await useLyricsStore.getState().loadLyrics(track('itunes:1'));
+    expect(getLyrics).toHaveBeenCalledTimes(2);
+    expect(upgraded?.synced).toBe(true);
+    expect(useLyricsStore.getState().getCached('itunes:1')?.lines).toHaveLength(2);
+  });
+
+  it('keeps an explicit miss and suppresses refetch until the TTL expires', async () => {
+    const miss: TrackLyrics = {
+      trackId: 'itunes:9',
+      provider: 'none',
+      synced: false,
+      lines: [],
+    };
+    getLyrics.mockResolvedValue(miss);
+    await useLyricsStore.getState().loadLyrics(track('itunes:9'));
+    expect(useLyricsStore.getState().getCached('itunes:9')?.provider).toBe('none');
+    const misses = storage.getObject<Record<string, number>>(STORAGE_KEYS.LYRICS_MISSES) ?? {};
+    expect(misses['itunes:9']).toBeTypeOf('number');
+  });
+
+  it('replaces cached lyrics with an imported file and persists it', () => {
+    getLyrics.mockResolvedValue(synced);
+    return useLyricsStore
+      .getState()
+      .loadLyrics(track('itunes:1'))
+      .then(() => {
+        expect(
+          useLyricsStore
+            .getState()
+            .importTimedLyrics('itunes:1', '[00:05.00]Imported <00:05.50>line')
+        ).toBe(true);
+        const fromDisk = storage.getObject<Record<string, TrackLyrics>>(STORAGE_KEYS.LYRICS);
+        expect(fromDisk?.['itunes:1']?.provider).toBe('imported');
+        expect(fromDisk?.['itunes:1']?.lines[0]?.words).toHaveLength(2);
+        expect(useLyricsStore.getState().getCached('itunes:1')?.provider).toBe('imported');
+      });
+  });
+
+  it('keeps word timings and attribution through a storage round trip', () => {
+    const wordSynced: TrackLyrics = {
+      trackId: 'itunes:1',
+      provider: 'amll-ttml-db',
+      synced: true,
+      lines: [
+        {
+          timeMs: 1000,
+          endMs: 3000,
+          text: 'Hello world',
+          words: [
+            { timeMs: 1000, endMs: 1800, text: 'Hello ' },
+            { timeMs: 1800, endMs: 2600, text: 'world' },
+          ],
+          translation: 'bonjour',
+          romanization: 'haro',
+        },
+      ],
+      attribution: { provider: 'AMLL TTML DB', sourceUrl: 'https://example.test' },
+    };
+    useLyricsStore.setState({ cache: { 'itunes:1': wordSynced } });
+    storage.setObject(STORAGE_KEYS.LYRICS, { 'itunes:1': wordSynced });
+
+    const raw = storage.getObject<Record<string, unknown>>(STORAGE_KEYS.LYRICS)?.['itunes:1'];
+    const restored = sanitizeLyrics(raw, 'itunes:1');
+    expect(restored?.lines[0]?.words?.map((word) => word.text)).toEqual(['Hello ', 'world']);
+    expect(restored?.lines[0]?.translation).toBe('bonjour');
+    expect(restored?.attribution?.provider).toBe('AMLL TTML DB');
+  });
+
+  it('sanitizes legacy and corrupt cache entries instead of crashing', () => {
+    const legacy = sanitizeLyrics(
+      {
+        trackId: 'old',
+        provider: 'lrclib',
+        synced: true,
+        lines: [
+          { timeMs: 1000, text: 'Old line' },
+          { timeMs: -1, text: 'bad time' },
+          { timeMs: 2000, text: 42 },
+        ],
+      },
+      'old'
+    );
+    expect(legacy?.lines).toHaveLength(1);
+    expect(legacy?.lines[0]?.text).toBe('Old line');
+    expect(sanitizeLyrics(null)).toBeNull();
+    expect(sanitizeLyrics({ provider: 'x', lines: [] }, '')).toBeNull();
+  });
+
+  it('drops malformed word entries that would break synchronization', () => {
+    const cleaned = sanitizeLyrics({
+      trackId: 't',
+      provider: 'imported',
+      synced: true,
+      lines: [
+        {
+          timeMs: 0,
+          text: 'x',
+          words: [
+            { timeMs: 0, text: 'good' },
+            { timeMs: Number.NaN, text: 'nan' },
+            { timeMs: 5, text: '' },
+            { timeMs: 10, endMs: 5, text: 'inverted' },
+          ],
+        },
+      ],
+    });
+    expect(cleaned?.lines[0]?.words).toEqual([
+      { timeMs: 0, text: 'good' },
+      { timeMs: 10, text: 'inverted' },
+    ]);
+  });
+
+  it('evicts the oldest entries past the cache cap', async () => {
+    const seeded: Record<string, TrackLyrics> = {};
+    for (let index = 0; index < LYRICS_CACHE_MAX; index += 1) {
+      seeded[`seed:${index}`] = {
+        trackId: `seed:${index}`,
+        provider: 'lrclib',
+        synced: true,
+        lines: [{ timeMs: 0, text: `line ${index}` }],
+      };
+    }
+    useLyricsStore.setState({ cache: seeded });
+    getLyrics.mockResolvedValue(synced);
+    await useLyricsStore.getState().loadLyrics(track('itunes:1'));
+
+    const cache = useLyricsStore.getState().cache;
+    expect(Object.keys(cache)).toHaveLength(LYRICS_CACHE_MAX);
+    expect(cache['seed:0']).toBeUndefined();
+    expect(cache['itunes:1']).toBeTruthy();
   });
 });

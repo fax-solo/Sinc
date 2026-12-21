@@ -6,7 +6,7 @@
  * timing to match the audio.
  */
 import { create } from 'zustand';
-import type { CanonicalTrack, TrackLyrics } from '@sinc/shared';
+import type { CanonicalTrack, LyricLine, LyricWord, TrackLyrics } from '@sinc/shared';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
 import { track as trackAnalytics } from '../analytics/analytics';
 import { parseTimedLyrics } from './importLyrics';
@@ -14,6 +14,10 @@ import { resolveLyrics } from './lyricsResolver';
 
 export const SYNC_STEP_MS = 250;
 export const SYNC_MAX_MS = 5000;
+
+/** Per-entry sanity caps: a malformed or hostile document cannot blow up MMKV. */
+export const MAX_CACHED_LINES = 2000;
+export const MAX_WORDS_PER_LINE = 500;
 
 interface LyricsState {
   cache: Record<string, TrackLyrics>;
@@ -43,7 +47,110 @@ interface LyricsState {
 }
 
 function readCache(): Record<string, TrackLyrics> {
-  return storage.getObject<Record<string, TrackLyrics>>(STORAGE_KEYS.LYRICS) ?? {};
+  const raw = storage.getObject<Record<string, unknown>>(STORAGE_KEYS.LYRICS) ?? {};
+  const cache: Record<string, TrackLyrics> = {};
+  for (const [trackId, value] of Object.entries(raw)) {
+    const lyrics = sanitizeLyrics(value, trackId);
+    if (lyrics) cache[trackId] = lyrics;
+  }
+  return cache;
+}
+
+function finite(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function sanitizeWords(value: unknown): LyricWord[] {
+  if (!Array.isArray(value)) return [];
+  const words: LyricWord[] = [];
+  for (const entry of value.slice(0, MAX_WORDS_PER_LINE)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const word = entry as Partial<LyricWord>;
+    if (typeof word.text !== 'string' || word.text.length === 0) continue;
+    const timeMs = finite(word.timeMs);
+    if (timeMs == null || timeMs < 0) continue;
+    const endMs = finite(word.endMs);
+    words.push({
+      timeMs,
+      text: word.text,
+      ...(endMs != null && endMs >= timeMs ? { endMs } : {}),
+      ...(typeof word.speaker === 'string' ? { speaker: word.speaker } : {}),
+      ...(typeof word.romanization === 'string' ? { romanization: word.romanization } : {}),
+      ...(word.background === true ? { background: true } : {}),
+    });
+  }
+  return words.sort((a, b) => a.timeMs - b.timeMs);
+}
+
+/**
+ * Validates and normalizes a cached document. Old cache entries (before word
+ * timing, romanization or attribution existed) pass through unchanged; corrupt
+ * entries are dropped instead of crashing the lyrics screen.
+ */
+export function sanitizeLyrics(value: unknown, fallbackTrackId = ''): TrackLyrics | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Partial<TrackLyrics> & Record<string, unknown>;
+  const trackId = typeof raw.trackId === 'string' && raw.trackId ? raw.trackId : fallbackTrackId;
+  if (!trackId) return null;
+  const provider = typeof raw.provider === 'string' && raw.provider ? raw.provider : 'unknown';
+
+  const lines: LyricLine[] = [];
+  if (Array.isArray(raw.lines)) {
+    for (const entry of raw.lines.slice(0, MAX_CACHED_LINES)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const line = entry as Partial<LyricLine>;
+      const timeMs = finite(line.timeMs);
+      if (timeMs == null || timeMs < 0 || typeof line.text !== 'string') continue;
+      const endMs = finite(line.endMs);
+      const words = sanitizeWords(line.words);
+      const background = sanitizeWords(line.background);
+      lines.push({
+        timeMs,
+        text: line.text,
+        ...(endMs != null && endMs >= timeMs ? { endMs } : {}),
+        ...(words.length > 0 ? { words } : {}),
+        ...(background.length > 0 ? { background } : {}),
+        ...(typeof line.translation === 'string' && line.translation
+          ? { translation: line.translation }
+          : {}),
+        ...(typeof line.romanization === 'string' && line.romanization
+          ? { romanization: line.romanization }
+          : {}),
+        ...(typeof line.speaker === 'string' ? { speaker: line.speaker } : {}),
+        ...(line.instrumental === true ? { instrumental: true } : {}),
+      });
+    }
+  }
+  lines.sort((a, b) => a.timeMs - b.timeMs);
+
+  const plain = typeof raw.plain === 'string' && raw.plain ? raw.plain : undefined;
+  if (lines.length === 0 && !plain) {
+    // An explicit miss is a cacheable answer: the store's negative cache and
+    // the "no lyrics found" screen both depend on keeping it.
+    return { trackId, provider, synced: false, lines: [] };
+  }
+
+  const attribution =
+    raw.attribution &&
+    typeof raw.attribution === 'object' &&
+    typeof raw.attribution.provider === 'string'
+      ? raw.attribution
+      : undefined;
+  const confidence = finite(raw.confidence);
+
+  return {
+    trackId,
+    provider,
+    synced: raw.synced === true && lines.length > 0,
+    ...(typeof raw.language === 'string' || raw.language === null
+      ? { language: raw.language }
+      : {}),
+    lines,
+    ...(plain ? { plain } : {}),
+    ...(attribution ? { attribution } : {}),
+    ...(typeof raw.license === 'string' ? { license: raw.license } : {}),
+    ...(confidence != null ? { confidence } : {}),
+  };
 }
 
 function readOffsets(): Record<string, number> {
@@ -80,7 +187,9 @@ export const useLyricsStore = create<LyricsState>()((set, get) => ({
   loadLyrics: async (track) => {
     const existing = get().cache[track.id];
     if (existing && existing.lines.length > 0) return existing;
-    if (existing && existing.lines.length === 0) {
+    // Plain-only lyrics are not a miss: keep trying so a synced version can
+    // replace them later instead of being suppressed for a week.
+    if (existing && existing.lines.length === 0 && !existing.plain) {
       const missedAt = readMisses()[track.id] ?? 0;
       if (Date.now() - missedAt < LYRICS_MISS_TTL_MS) return existing;
     }
@@ -88,7 +197,8 @@ export const useLyricsStore = create<LyricsState>()((set, get) => ({
 
     set({ loading: { ...get().loading, [track.id]: true } });
     try {
-      const lyrics = await resolveLyrics(track);
+      const resolved = await resolveLyrics(track);
+      const lyrics = resolved ? sanitizeLyrics(resolved, track.id) : null;
       if (!lyrics) return null;
       const grown = { ...get().cache, [track.id]: lyrics };
       // Bound the blob: evict oldest ids past the cap so one JSON write
@@ -101,14 +211,14 @@ export const useLyricsStore = create<LyricsState>()((set, get) => ({
       set({ cache: nextCache });
       storage.setObject(STORAGE_KEYS.LYRICS, nextCache);
       const misses = readMisses();
-      if (lyrics.lines.length > 0) {
+      if (lyrics.lines.length > 0 || lyrics.plain) {
         trackAnalytics('lyrics:matched', track.id, { synced: lyrics.synced });
         if (misses[track.id] !== undefined) {
           delete misses[track.id];
           storage.setObject(STORAGE_KEYS.LYRICS_MISSES, misses);
         }
       } else {
-        // Genuine "no lyrics exist" — the provider only reports this when
+        // Genuine "no lyrics exist" - the provider only reports this when
         // LRCLIB itself answered, so stamping the week-long negative cache
         // here is safe. Transport failures throw instead of reaching this
         // branch, so a weak-network blip never silences a track for 7 days.
@@ -157,8 +267,9 @@ export const useLyricsStore = create<LyricsState>()((set, get) => ({
 
   importTimedLyrics: (trackId, raw) => {
     const parsed = parseTimedLyrics(raw, trackId);
-    if (!parsed) return false;
-    const nextCache = { ...get().cache, [trackId]: parsed };
+    const imported = parsed ? sanitizeLyrics(parsed, trackId) : null;
+    if (!imported) return false;
+    const nextCache = { ...get().cache, [trackId]: imported };
     set({ cache: nextCache });
     storage.setObject(STORAGE_KEYS.LYRICS, nextCache);
     const misses = readMisses();

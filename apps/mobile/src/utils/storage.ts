@@ -79,6 +79,7 @@ export const STORAGE_KEYS = {
   LYRICS_OFFSETS: 'sinc.lyricsOffsets',
   LYRICS_MISSES: 'sinc.lyricsMisses',
   LYRICS_PREFS: 'sinc.lyricsPrefs',
+  LYRICS_SOURCES: 'sinc.lyricsSources',
   SEARCH_CACHE: 'sinc.cache.search',
   HOME_CACHE: 'sinc.cache.home',
   PERSONALIZED_HOME_CACHE: 'sinc.cache.homePersonalized',

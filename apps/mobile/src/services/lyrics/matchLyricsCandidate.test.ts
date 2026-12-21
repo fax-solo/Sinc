@@ -109,3 +109,90 @@ describe('pickBestLyricsCandidate', () => {
     ).toBeNull();
   });
 });
+
+describe('recording disambiguation', () => {
+  it('prefers the studio recording when the track is the studio version', () => {
+    const studio = scoreLyricsCandidate(track(), candidate());
+    const live = scoreLyricsCandidate(track(), candidate({ title: 'After Dark (Live)' }));
+    expect(studio).toBeGreaterThan(live);
+  });
+
+  it('prefers the live cut when the track itself is live', () => {
+    const liveTrack = track({ title: 'After Dark (Live)' });
+    const live = scoreLyricsCandidate(liveTrack, candidate({ title: 'After Dark (Live)' }));
+    const studio = scoreLyricsCandidate(liveTrack, candidate());
+    expect(live).toBeGreaterThan(studio);
+  });
+
+  it('prefers the remix only when the remix was requested', () => {
+    const remix = candidate({ title: 'After Dark (Mr.Kitty Remix)' });
+    expect(scoreLyricsCandidate(track(), candidate())).toBeGreaterThan(
+      scoreLyricsCandidate(track(), remix)
+    );
+    const remixTrack = track({ title: 'After Dark (Mr.Kitty Remix)' });
+    expect(scoreLyricsCandidate(remixTrack, remix)).toBeGreaterThan(
+      scoreLyricsCandidate(remixTrack, candidate())
+    );
+  });
+
+  it('demotes a cover by another artist even with the same title', () => {
+    const original = scoreLyricsCandidate(track(), candidate());
+    const cover = scoreLyricsCandidate(
+      track(),
+      candidate({ artists: ['Cover Band'], albumTitle: 'Tribute Album' })
+    );
+    expect(original).toBeGreaterThan(cover);
+  });
+
+  it('rejects a similar title by a different artist at the picker threshold', () => {
+    const other = candidate({
+      title: 'After Darker',
+      artists: ['Someone Else'],
+      durationMs: 250_000,
+    });
+    expect(scoreLyricsCandidate(track(), other)).toBeLessThan(40);
+    expect(pickBestLyricsCandidate(track(), [other], (value) => value)).toBeNull();
+  });
+
+  it('penalizes a duration mismatch and rejects a preview', () => {
+    const exact = scoreLyricsCandidate(track(), candidate());
+    const twentyOff = scoreLyricsCandidate(track(), candidate({ durationMs: 259_000 + 20_000 }));
+    const preview = scoreLyricsCandidate(track(), candidate({ durationMs: 30_000 }));
+    expect(exact).toBeGreaterThan(twentyOff);
+    expect(preview).toBe(Number.NEGATIVE_INFINITY);
+  });
+
+  it('credits a matching secondary artist on a collaboration', () => {
+    const collab = track({
+      artists: [
+        { id: 'a1', name: 'Luna', providerIds: {}, genres: [] },
+        { id: 'a2', name: 'Kai', providerIds: {}, genres: [] },
+      ],
+    });
+    const withBoth = scoreLyricsCandidate(collab, candidate({ artists: ['Luna', 'Kai'] }));
+    const withWrong = scoreLyricsCandidate(collab, candidate({ artists: ['Nobody'] }));
+    expect(withBoth).toBeGreaterThan(withWrong);
+  });
+
+  it('rewards a matching album but does not require one', () => {
+    const withAlbum = track({
+      album: {
+        id: 'al1',
+        title: 'Night Drive',
+        artist: { id: 'a1', name: 'Mr.Kitty', providerIds: {}, genres: [] },
+        trackCount: 10,
+        providerIds: {},
+        type: 'album',
+      },
+    });
+    expect(
+      scoreLyricsCandidate(withAlbum, candidate({ albumTitle: 'Night Drive' }))
+    ).toBeGreaterThan(scoreLyricsCandidate(withAlbum, candidate()));
+  });
+
+  it('still considers a candidate when the track has no artist metadata', () => {
+    const noArtist = track({ artists: [] });
+    const score = scoreLyricsCandidate(noArtist, candidate());
+    expect(score).toBeGreaterThan(40);
+  });
+});
