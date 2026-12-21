@@ -155,10 +155,26 @@ export interface QueueTrack {
   artworkUrl?: string;
 }
 
+export interface LyricWord {
+  /** Start time in milliseconds. */
+  timeMs: number;
+  /** End time in milliseconds when the source provides it. */
+  endMs?: number;
+  text: string;
+}
+
 export interface LyricLine {
   /** Start time in milliseconds (0 for unsynced lines). */
   timeMs: number;
   text: string;
+  /** End time of the line when the source provides it. */
+  endMs?: number;
+  /** Word/syllable timing when the source provides it (TTML, enhanced LRC). */
+  words?: LyricWord[];
+  /** Background vocal words, timed separately when the source provides it. */
+  background?: LyricWord[];
+  /** Translation of this line when the source provides one. */
+  translation?: string;
 }
 
 export interface TrackLyrics {

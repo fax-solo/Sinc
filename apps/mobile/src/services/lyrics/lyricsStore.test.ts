@@ -212,4 +212,23 @@ describe('lyricsStore', () => {
     expect(useLyricsStore.getState().getOffset('itunes:1')).toBe(0);
     expect(useLyricsStore.getState().offsets['itunes:1']).toBeUndefined();
   });
+
+  it('sets an absolute offset from the slider and clamps it', () => {
+    useLyricsStore.getState().setSyncOffset('itunes:1', 1234);
+    expect(useLyricsStore.getState().getOffset('itunes:1')).toBe(1234);
+    useLyricsStore.getState().setSyncOffset('itunes:1', SYNC_MAX_MS * 10);
+    expect(useLyricsStore.getState().getOffset('itunes:1')).toBe(SYNC_MAX_MS);
+    useLyricsStore.getState().setSyncOffset('itunes:1', 0);
+    expect(useLyricsStore.getState().offsets['itunes:1']).toBeUndefined();
+  });
+
+  it('imports timed lyrics into the cache', () => {
+    expect(
+      useLyricsStore.getState().importTimedLyrics('itunes:1', '[00:01.00]Hello <00:01.50>world')
+    ).toBe(true);
+    const imported = useLyricsStore.getState().getCached('itunes:1');
+    expect(imported?.provider).toBe('imported');
+    expect(imported?.lines[0]?.words).toHaveLength(2);
+    expect(useLyricsStore.getState().importTimedLyrics('itunes:1', 'plain text')).toBe(false);
+  });
 });

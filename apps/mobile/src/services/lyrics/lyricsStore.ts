@@ -10,6 +10,7 @@ import type { CanonicalTrack, TrackLyrics } from '@sinc/shared';
 import { lrclib } from '../providers/lrclib';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
 import { track as trackAnalytics } from '../analytics/analytics';
+import { parseTimedLyrics } from './importLyrics';
 
 export const SYNC_STEP_MS = 250;
 export const SYNC_MAX_MS = 5000;
@@ -30,7 +31,14 @@ interface LyricsState {
   warmLyrics: (tracks: CanonicalTrack[], maxAhead?: number) => Promise<void>;
   /** Drops a cached entry (also clears the negative-cache stamp). */
   clearLyrics: (trackId: string) => void;
+  /**
+   * Replaces one track's lyrics from a user-picked TTML / enhanced-LRC file.
+   * Returns false when the file has no timed lines.
+   */
+  importTimedLyrics: (trackId: string, raw: string) => boolean;
   adjustSync: (trackId: string, deltaMs: number) => void;
+  /** Absolute offset for the slider, clamped to ±SYNC_MAX_MS. */
+  setSyncOffset: (trackId: string, valueMs: number) => void;
   resetSync: (trackId: string) => void;
 }
 
@@ -146,9 +154,26 @@ export const useLyricsStore = create<LyricsState>()((set, get) => ({
     }
   },
 
+  importTimedLyrics: (trackId, raw) => {
+    const parsed = parseTimedLyrics(raw, trackId);
+    if (!parsed) return false;
+    const nextCache = { ...get().cache, [trackId]: parsed };
+    set({ cache: nextCache });
+    storage.setObject(STORAGE_KEYS.LYRICS, nextCache);
+    const misses = readMisses();
+    if (misses[trackId] !== undefined) {
+      delete misses[trackId];
+      storage.setObject(STORAGE_KEYS.LYRICS_MISSES, misses);
+    }
+    return true;
+  },
+
   adjustSync: (trackId, deltaMs) => {
-    const current = get().offsets[trackId] ?? 0;
-    const next = Math.max(-SYNC_MAX_MS, Math.min(SYNC_MAX_MS, current + deltaMs));
+    get().setSyncOffset(trackId, (get().offsets[trackId] ?? 0) + deltaMs);
+  },
+
+  setSyncOffset: (trackId, valueMs) => {
+    const next = Math.max(-SYNC_MAX_MS, Math.min(SYNC_MAX_MS, Math.round(valueMs)));
     const offsets = { ...get().offsets };
     if (next === 0) delete offsets[trackId];
     else offsets[trackId] = next;
