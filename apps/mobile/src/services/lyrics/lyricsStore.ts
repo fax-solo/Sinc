@@ -7,10 +7,10 @@
  */
 import { create } from 'zustand';
 import type { CanonicalTrack, TrackLyrics } from '@sinc/shared';
-import { lrclib } from '../providers/lrclib';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
 import { track as trackAnalytics } from '../analytics/analytics';
 import { parseTimedLyrics } from './importLyrics';
+import { resolveLyrics } from './lyricsResolver';
 
 export const SYNC_STEP_MS = 250;
 export const SYNC_MAX_MS = 5000;
@@ -88,7 +88,8 @@ export const useLyricsStore = create<LyricsState>()((set, get) => ({
 
     set({ loading: { ...get().loading, [track.id]: true } });
     try {
-      const lyrics = await lrclib.getLyrics(track.id, track);
+      const lyrics = await resolveLyrics(track);
+      if (!lyrics) return null;
       const grown = { ...get().cache, [track.id]: lyrics };
       // Bound the blob: evict oldest ids past the cap so one JSON write
       // never grows without limit.

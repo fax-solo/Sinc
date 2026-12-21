@@ -5,10 +5,8 @@ import { SYNC_MAX_MS, useLyricsStore } from './lyricsStore';
 
 const getLyrics = vi.fn();
 
-vi.mock('../providers/lrclib', () => ({
-  lrclib: {
-    getLyrics: (...args: unknown[]) => getLyrics(...args),
-  },
+vi.mock('./lyricsResolver', () => ({
+  resolveLyrics: (...args: unknown[]) => getLyrics(...args),
 }));
 
 function track(id: string): CanonicalTrack {
@@ -50,7 +48,7 @@ describe('lyricsStore', () => {
     getLyrics.mockResolvedValue(synced);
     const result = await useLyricsStore.getState().loadLyrics(track('itunes:1'));
 
-    expect(getLyrics).toHaveBeenCalledWith('itunes:1', track('itunes:1'));
+    expect(getLyrics).toHaveBeenCalledWith(track('itunes:1'));
     expect(result?.synced).toBe(true);
     expect(useLyricsStore.getState().getCached('itunes:1')?.lines).toHaveLength(2);
   });
