@@ -156,6 +156,33 @@ function fillWordEnds(entries: LyricWord[], fallbackEnd: number | null): void {
   }
 }
 
+/**
+ * A provider span can hold several words ("Hello world"). Splitting keeps the
+ * span's real window but gives each word its proportional share, so the glow
+ * moves word by word instead of jumping over the whole phrase.
+ */
+function splitTimedWords(words: LyricWord[]): LyricWord[] {
+  const out: LyricWord[] = [];
+  for (const word of words) {
+    const parts = word.text.split(/\s+/).filter(Boolean);
+    if (parts.length <= 1) {
+      out.push(word);
+      continue;
+    }
+    const start = word.timeMs;
+    const end = word.endMs ?? start + parts.length * 300;
+    const step = Math.max(1, (end - start) / parts.length);
+    parts.forEach((text, index) => {
+      out.push({
+        timeMs: Math.round(start + step * index),
+        endMs: Math.round(start + step * (index + 1)),
+        text,
+      });
+    });
+  }
+  return out;
+}
+
 /** Apple-style TTML: <p begin end> lines containing timed <span> words. */
 export function parseTtml(ttml: string): LyricLine[] {
   const lines: LyricLine[] = [];
@@ -178,11 +205,12 @@ export function parseTtml(ttml: string): LyricLine[] {
     }
     fillWordEnds(words, end);
     fillWordEnds(background, end);
+    const timedWords = splitTimedWords(words);
     lines.push({
       timeMs: start,
       text,
       ...(end != null ? { endMs: end } : {}),
-      ...(words.length > 1 ? { words } : {}),
+      ...(timedWords.length > 1 ? { words: timedWords } : {}),
       ...(background.length > 0 ? { background } : {}),
       ...(translation ? { translation } : {}),
     });
@@ -218,7 +246,9 @@ export function parseEnhancedLrc(lrc: string): LyricLine[] {
     let cursor = 0;
     let at = lineTime;
     let match: RegExpExecArray | null;
+    let hasWordStamps = false;
     while ((match = wordRe.exec(rest))) {
+      hasWordStamps = true;
       const chunk = rest.slice(cursor, match.index);
       if (chunk.trim()) parts.push({ at, text: chunk });
       at = lrcTime(match);
@@ -236,10 +266,11 @@ export function parseEnhancedLrc(lrc: string): LyricLine[] {
         text: clean(part.text),
       }))
       .filter((word) => word.text.length > 0);
+    const timedWords = splitTimedWords(words);
     lines.push({
       timeMs: lineTime,
       text,
-      ...(words.length > 1 ? { words } : {}),
+      ...(hasWordStamps && timedWords.length > 1 ? { words: timedWords } : {}),
     });
   }
   lines.sort((a, b) => a.timeMs - b.timeMs);

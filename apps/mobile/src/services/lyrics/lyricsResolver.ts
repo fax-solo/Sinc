@@ -9,9 +9,10 @@
  * A total transport failure throws, so the store does not stamp a week-long
  * negative cache entry after a network blip.
  */
-import { normalizeText, type CanonicalTrack, type LyricLine, type TrackLyrics } from '@sinc/shared';
+import { type CanonicalTrack, type LyricLine, type TrackLyrics } from '@sinc/shared';
 import { lrclib, parseLrc } from '../providers/lrclib';
 import { providerFetchJson } from '../providers/http';
+import { pickBestLyricsCandidate } from './matchLyricsCandidate';
 
 const PROVIDER_TIMEOUT_MS = 5000;
 const NETEASE_HEADERS = {
@@ -49,27 +50,11 @@ async function findNeteaseId(track: CanonicalTrack): Promise<number | null> {
     { headers: NETEASE_HEADERS },
     PROVIDER_TIMEOUT_MS
   );
-  const wantedTitle = normalizeText(track.title);
-  const wantedArtist = normalizeText(track.artists[0]?.name ?? '');
-  let best: { score: number; id: number } | null = null;
-  for (const song of json.result?.songs ?? []) {
-    if (typeof song.id !== 'number') continue;
-    const title = normalizeText(song.name ?? '');
-    const artists = (song.artists ?? []).map((artist) => normalizeText(artist.name ?? ''));
-    let score = 0;
-    if (title === wantedTitle) score += 3;
-    else if (title.includes(wantedTitle) || wantedTitle.includes(title)) score += 1;
-    if (artists.some((name) => name === wantedArtist)) score += 3;
-    else if (artists.some((name) => name.includes(wantedArtist) || wantedArtist.includes(name))) {
-      score += 1;
-    }
-    if (typeof song.duration === 'number' && track.durationMs > 0) {
-      const diffSec = Math.abs(song.duration - track.durationMs) / 1000;
-      if (diffSec <= 5) score += 1;
-      else if (diffSec > 20) score -= 2;
-    }
-    if (score >= 4 && (!best || score > best.score)) best = { score, id: song.id };
-  }
+  const best = pickBestLyricsCandidate(track, json.result?.songs ?? [], (song) => ({
+    title: song.name ?? '',
+    artists: (song.artists ?? []).map((artist) => artist.name ?? '').filter(Boolean),
+    durationMs: typeof song.duration === 'number' ? song.duration : undefined,
+  }));
   return best?.id ?? null;
 }
 

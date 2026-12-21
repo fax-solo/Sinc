@@ -208,6 +208,10 @@ function KaraokeLine({
   const gapProgress = showDots && lineEnd != null ? Math.min(1, (position - lineEnd) / gapMs) : 0;
 
   const timedWords = words && words.length > 1 ? words : null;
+  // Last word whose real start time has passed; -1 before the first one.
+  const currentWordIndex = timedWords
+    ? timedWords.reduce((last, word, index) => (word.timeMs <= position ? index : last), -1)
+    : -1;
   const lineFill = timedWords ? null : fillLetters(text, progress);
 
   return (
@@ -234,26 +238,26 @@ function KaraokeLine({
       >
         {timedWords
           ? timedWords.map((word, index) => {
-              const start = word.timeMs;
-              const end = word.endMs ?? timedWords[index + 1]?.timeMs ?? start + 400;
-              const wordProgress = Math.min(
-                1,
-                Math.max(0, (position - start) / Math.max(1, end - start))
-              );
-              const fill = fillLetters(word.text, wordProgress);
+              // Real word timing decides the glow: the last word that started
+              // is "the spoken word", independent of interpolated progress.
+              const current = index === currentWordIndex;
+              const sung = index <= currentWordIndex;
               return (
                 <RNText key={`${index}-${word.text}`}>
-                  <RNText style={{ color: '#FFFFFF' }}>{fill.sung}</RNText>
-                  {fill.current ? (
-                    <RNText
-                      style={{
-                        color: `rgba(255,255,255,${(0.28 + 0.72 * fill.fraction).toFixed(3)})`,
-                      }}
-                    >
-                      {fill.current}
-                    </RNText>
-                  ) : null}
-                  <RNText style={{ color: 'rgba(255,255,255,0.28)' }}>{fill.pending}</RNText>
+                  <RNText
+                    style={{
+                      color: sung ? '#FFFFFF' : 'rgba(255,255,255,0.28)',
+                      ...(current
+                        ? {
+                            textShadowColor: 'rgba(255,255,255,0.55)',
+                            textShadowOffset: { width: 0, height: 0 },
+                            textShadowRadius: 14,
+                          }
+                        : {}),
+                    }}
+                  >
+                    {word.text}
+                  </RNText>
                   {index < timedWords.length - 1 ? ' ' : ''}
                 </RNText>
               );

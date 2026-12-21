@@ -12,6 +12,7 @@
  */
 import type { CanonicalTrack, LyricLine, TrackLyrics } from '@sinc/shared';
 import { ProviderError, providerFetchJson } from './http';
+import { pickBestLyricsCandidate, splitArtistCredit } from '../lyrics/matchLyricsCandidate';
 
 const BASE_URL = 'https://lrclib.net';
 const UA = 'Sinc/1.0 (music player)';
@@ -79,54 +80,13 @@ function stripQualifiers(title: string): string {
   return out.replace(/\s+/g, ' ').trim();
 }
 
-function durationDiffMs(aMs: number, bMs: number): number {
-  return Math.abs(aMs - bMs);
-}
-
-/** Jaccard overlap of word tokens (same semantics as the match engine). */
-function tokenOverlap(a: string, b: string): number {
-  const at = a.split(' ').filter(Boolean);
-  const bt = b.split(' ').filter(Boolean);
-  if (at.length === 0 || bt.length === 0) return 0;
-  const bs = new Set(bt);
-  let shared = 0;
-  for (const t of new Set(at)) if (bs.has(t)) shared += 1;
-  const union = new Set([...at, ...bt]).size;
-  return union === 0 ? 0 : shared / union;
-}
-
 function pickBestHit(track: CanonicalTrack, items: LrclibItem[]): LrclibItem | null {
-  const title = normalize(stripQualifiers(track.title));
-  // Collab entries arrive as one string ("A, B") on LRCLIB's side too; match
-  // when ANY of the requested artists appears instead of only the first.
-  const artists = track.artists.map((a) => normalize(a.name)).filter(Boolean);
-  const durationMs = track.durationMs;
-
-  let best: LrclibItem | null = null;
-  let bestScore = Number.NEGATIVE_INFINITY;
-  for (const item of items) {
-    const itemTitle = normalize(stripQualifiers(item.trackName ?? ''));
-    const itemArtist = normalize(item.artistName ?? '');
-    let score = 0;
-    if (itemTitle === title) score += 10;
-    else if (itemTitle.includes(title) || title.includes(itemTitle)) score += 5;
-    else if (tokenOverlap(itemTitle, title) >= 0.5) score += 5;
-    if (artists.some((name) => itemArtist === name)) score += 8;
-    else if (artists.some((name) => itemArtist.includes(name))) score += 3;
-    else if (artists.some((name) => tokenOverlap(itemArtist, name) >= 0.5)) score += 3;
-    if (durationMs > 0 && item.duration) {
-      const diff = durationDiffMs(durationMs, item.duration * 1000);
-      if (diff < 2500) score += 6;
-      else if (diff < 8000) score += 2;
-      else score -= Math.min(10, diff / 10000);
-    }
-    if (score > bestScore) {
-      bestScore = score;
-      best = item;
-    }
-  }
-  if (best && bestScore >= 8) return best;
-  return null;
+  return pickBestLyricsCandidate(track, items, (item) => ({
+    title: item.trackName ?? '',
+    artists: splitArtistCredit(item.artistName ?? ''),
+    durationMs: item.duration ? item.duration * 1000 : undefined,
+    albumTitle: item.albumName,
+  }));
 }
 
 function fromLrclib(hit: {
