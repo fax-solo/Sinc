@@ -16,6 +16,8 @@ import {
   getBackupStorageAccess,
   requestBackupStorageAccess,
   formatRestoreSummary,
+  backupIncludesHistory,
+  setBackupIncludesHistory,
   useBackupStore,
   type SincBackupPayload,
 } from '../../services/backup/backupService';
@@ -38,6 +40,7 @@ export function StorageDownloadsScreen() {
   const lastBackupTime = useBackupStore((s) => s.lastBackupTime);
   const [permissionAction, setPermissionAction] = useState<PendingStorageAction | null>(null);
   const [folderPickerVisible, setFolderPickerVisible] = useState(false);
+  const [includeHistory, setIncludeHistory] = useState(backupIncludesHistory());
 
   const [storageStats, setStorageStats] = useState({
     usedBytes: 0,
@@ -494,6 +497,42 @@ export function StorageDownloadsScreen() {
               </View>
               <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
             </Pressable>
+
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                paddingHorizontal: spacing.md,
+                paddingVertical: spacing.md,
+                borderBottomWidth: 1,
+                borderBottomColor: colors.borderSoft,
+              }}
+            >
+              <Ionicons
+                name="time-outline"
+                size={20}
+                color={colors.textSecondary}
+                style={{ marginRight: spacing.md }}
+              />
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
+                  Include listening history
+                </Text>
+                <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 2 }}>
+                  Taste events and the journal. Backups are plain files in Music/Sinc – anyone with
+                  storage access can read them.
+                </Text>
+              </View>
+              <Switch
+                value={includeHistory}
+                onValueChange={(value) => {
+                  setIncludeHistory(value);
+                  setBackupIncludesHistory(value);
+                }}
+                trackColor={{ false: colors.input, true: colors.accent }}
+                thumbColor={colors.white}
+              />
+            </View>
 
             <Pressable
               onPress={() => setFolderPickerVisible(true)}

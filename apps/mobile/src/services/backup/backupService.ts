@@ -106,12 +106,26 @@ async function readAvatarForBackup(): Promise<BackupCustomAvatar | null> {
 }
 
 /**
+ * Whether backups include listening history (taste events + journal). On by
+ * default so a reinstall restores the full experience; users can turn it off
+ * to keep their listening data on this device only.
+ */
+export function backupIncludesHistory(): boolean {
+  return storage.getString(STORAGE_KEYS.BACKUP_INCLUDE_HISTORY) !== '0';
+}
+
+export function setBackupIncludesHistory(include: boolean): void {
+  storage.setString(STORAGE_KEYS.BACKUP_INCLUDE_HISTORY, include ? '1' : '0');
+}
+
+/**
  * Builds the complete v2 payload ready for serialization and saving. Every
  * persisted user datastore is included explicitly; security/lock keys are not.
  */
 export function buildBackupPayload(
   customAvatar: BackupCustomAvatar | null = null
 ): SincBackupPayload {
+  const includeHistory = backupIncludesHistory();
   const library = useLibraryStore.getState();
   const downloadsState = useDownloadsStore.getState();
   const auth = useAuthStore.getState();
@@ -170,12 +184,12 @@ export function buildBackupPayload(
       enabled: personalizationState.enabled,
       discoveryMode: personalizationState.discoveryMode,
       discoveryPreference: personalizationState.discoveryPreference,
-      events: personalizationState.events ?? [],
+      events: includeHistory ? (personalizationState.events ?? []) : [],
       initialFavoriteGenres: personalizationState.initialFavoriteGenres ?? [],
       initialFavoriteArtists: personalizationState.initialFavoriteArtists ?? [],
       onboardingCompleted: personalizationState.onboardingCompleted,
     },
-    journal: listeningJournal.exportRecords(),
+    journal: includeHistory ? listeningJournal.exportRecords() : [],
     recentSearches: searchState.recentSearches ?? [],
     notifications: notificationState.notifications ?? [],
     analytics: {

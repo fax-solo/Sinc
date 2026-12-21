@@ -433,6 +433,28 @@ export function SecurityScreen() {
           />
         </View>
 
+        <View
+          style={{
+            marginTop: spacing.md,
+            backgroundColor: colors.card,
+            borderRadius: radii.lg,
+            padding: spacing.md,
+            flexDirection: 'row',
+            alignItems: 'flex-start',
+            gap: spacing.md,
+          }}
+        >
+          <Ionicons name="shield-half-outline" size={22} color={colors.textSecondary} />
+          <View style={{ flex: 1 }}>
+            <Text variant="bodyStrong">Install diagnostics</Text>
+            <Text variant="caption">
+              Sinc shares a random install id, app version and your profile name with the developer
+              to keep releases healthy and block abusive installs. No listening history, searches or
+              files are sent.
+            </Text>
+          </View>
+        </View>
+
         <Text variant="caption" style={{ marginTop: spacing.lg, lineHeight: 17 }}>
           Sinc has no account and no cloud library. Your music, playlists and downloads stay on your
           device.

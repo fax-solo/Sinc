@@ -20,6 +20,7 @@ import {
   restoreFromBackup,
   saveBackupToDevice,
   saveBackupWithPicker,
+  setBackupIncludesHistory,
   useBackupPromptStore,
   useBackupStore,
   type SincBackupPayload,
@@ -454,6 +455,19 @@ describe('buildBackupPayload', () => {
     expect(payload.recentSearches).toEqual(['solo', 'test']);
     expect(payload.notifications).toEqual([mockNotification]);
     expect(payload.analytics).toEqual({ enabled: true });
+  });
+
+  it('can leave listening history out of the backup', () => {
+    seedRichState();
+    setBackupIncludesHistory(false);
+
+    const payload = buildBackupPayload();
+
+    expect(payload.journal).toEqual([]);
+    expect(payload.personalization.events).toEqual([]);
+    // Everything else is still backed up.
+    expect(payload.favoriteTracks).toEqual([mockTrack]);
+    expect(payload.playStats[mockTrack.id]?.count).toBe(42);
   });
 
   it('never exports lock credentials or private avatar file paths', () => {

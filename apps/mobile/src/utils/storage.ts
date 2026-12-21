@@ -90,6 +90,7 @@ export const STORAGE_KEYS = {
   UI_PREFS: 'sinc.uiPrefs',
   PROFILE: 'sinc.profile',
   BACKUP_INFO: 'sinc.backupInfo',
+  BACKUP_INCLUDE_HISTORY: 'sinc.backupIncludeHistory',
   PERSONALIZATION: 'sinc.personalization',
   ONBOARDING: 'sinc.onboarding',
   LISTENING_JOURNAL: 'sinc.listeningJournal',
