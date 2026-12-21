@@ -43,9 +43,9 @@ function isBackingVocal(text: string): boolean {
 /** Lines fade with distance from the active one, like a spotlight. */
 function fadeFor(distance: number): number {
   const d = Math.abs(distance);
-  const base = d === 1 ? 0.55 : d === 2 ? 0.4 : d === 3 ? 0.3 : 0.18;
+  const base = d === 1 ? 0.62 : d === 2 ? 0.48 : d === 3 ? 0.36 : 0.24;
   // Already-sung lines sit a touch further back than upcoming ones.
-  return distance < 0 ? base * 0.82 : base;
+  return distance < 0 ? base * 0.86 : base;
 }
 
 /** Index of the line that is currently being sung (linear scan, cheap). */
@@ -97,9 +97,13 @@ function KaraokeLine({
   }, [text]);
 
   const progress = useMemo(() => {
-    const nextStart = nextMs ?? startMs + 4000;
-    const estimated = Math.min(8000, Math.max(1200, 600 + text.replace(/\s+/g, '').length * 70));
-    const span = Math.min(Math.max(400, nextStart - startMs), estimated);
+    // Spread the fill across the line's real lifetime (until the next line).
+    // A character-based estimate made lines fully white seconds before the
+    // next one started; a 20s cap keeps absurd instrumental gaps bounded.
+    const span =
+      nextMs && nextMs > startMs
+        ? Math.min(20_000, Math.max(400, nextMs - startMs))
+        : Math.min(8000, Math.max(1200, 600 + text.replace(/\s+/g, '').length * 70));
     return Math.min(1, Math.max(0, (positionMs + offset - startMs) / span));
   }, [positionMs, offset, startMs, nextMs, text]);
 
@@ -201,7 +205,7 @@ const LyricsBackdrop = memo(function LyricsBackdrop({ artworkUrl }: { artworkUrl
       {artworkUrl ? (
         <Image
           source={{ uri: artworkUrl }}
-          blurRadius={48}
+          blurRadius={40}
           resizeMode="cover"
           style={styles.artworkWash}
         />
@@ -210,8 +214,8 @@ const LyricsBackdrop = memo(function LyricsBackdrop({ artworkUrl }: { artworkUrl
         style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accent, opacity: 0.08 }]}
       />
       <LinearGradient
-        colors={['rgba(4,7,6,0.35)', 'rgba(4,7,6,0.78)', 'rgba(4,7,6,0.97)']}
-        locations={[0, 0.55, 1]}
+        colors={['rgba(4,7,6,0.22)', 'rgba(4,7,6,0.6)', 'rgba(4,7,6,0.92)']}
+        locations={[0, 0.5, 1]}
         style={StyleSheet.absoluteFillObject}
       />
     </>
@@ -551,7 +555,7 @@ export function LyricsScreen() {
           </View>
           <View
             pointerEvents="none"
-            style={[styles.bottomFade, { height: isLandscape ? 80 : 220 }]}
+            style={[styles.bottomFade, { height: isLandscape ? 80 : 270 }]}
           >
             <LinearGradient colors={['rgba(4,7,6,0)', 'rgba(4,7,6,0.95)']} style={{ flex: 1 }} />
           </View>
@@ -700,7 +704,7 @@ export function LyricsScreen() {
       {!isLandscape ? (
         <LinearGradient
           pointerEvents="box-none"
-          colors={['rgba(4,7,6,0)', 'rgba(4,7,6,0.82)', 'rgba(4,7,6,0.98)']}
+          colors={['rgba(4,7,6,0)', 'rgba(4,7,6,0.9)', 'rgba(4,7,6,0.99)']}
           style={[
             styles.controls,
             {
@@ -727,7 +731,7 @@ const styles = StyleSheet.create({
     left: -80,
     right: -80,
     bottom: -80,
-    opacity: 0.7,
+    opacity: 0.85,
     transform: [{ scale: 1.15 }],
   },
   syncedPill: {
@@ -743,7 +747,7 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    paddingTop: 44,
+    paddingTop: 56,
   },
   topFade: {
     position: 'absolute',
