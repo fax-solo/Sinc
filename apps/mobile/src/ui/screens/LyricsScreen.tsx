@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Image,
   Pressable,
   ScrollView,
@@ -64,6 +65,60 @@ function lineIndexAt(
 }
 
 /**
+ * Splits text into render-safe units. Uses Intl.Segmenter when the engine has
+ * it so combining marks and emoji stay whole, falling back to code points.
+ */
+function splitGraphemes(text: string): string[] {
+  const Segmenter = (
+    Intl as unknown as {
+      Segmenter?: new (
+        locale?: string,
+        options?: { granularity: string }
+      ) => { segment(input: string): Iterable<{ segment: string }> };
+    }
+  ).Segmenter;
+  if (Segmenter) {
+    try {
+      return Array.from(
+        new Segmenter(undefined, { granularity: 'grapheme' }).segment(text),
+        (part) => part.segment
+      );
+    } catch {
+      // Fall through to code points.
+    }
+  }
+  return Array.from(text);
+}
+
+/**
+ * The player only reports position every 500 ms. This extrapolates between
+ * those reports so the karaoke fill moves continuously instead of stepping.
+ * Clamped to one tick window, so a dropped event never overshoots.
+ */
+function useSmoothedPosition(): number {
+  const positionMs = usePlayerProgressStore((state) => state.positionMs);
+  const playing = usePlayerStore((state) => state.status === 'playing');
+  const anchor = useRef({ position: positionMs, at: 0 });
+  const [display, setDisplay] = useState(positionMs);
+
+  useEffect(() => {
+    anchor.current = { position: positionMs, at: Date.now() };
+  }, [positionMs]);
+
+  useEffect(() => {
+    if (!playing) return;
+    // Time is read inside the ticker (an event), never during render.
+    const timer = setInterval(() => {
+      const elapsed = Math.min(500, Date.now() - anchor.current.at);
+      setDisplay(anchor.current.position + Math.max(0, elapsed));
+    }, 100);
+    return () => clearInterval(timer);
+  }, [playing]);
+
+  return playing ? display : positionMs;
+}
+
+/**
  * The active line with a letter-by-letter karaoke split. It subscribes to the
  * progress store itself, so a 500 ms tick re-renders this one line (two text
  * nodes) instead of the whole lyric list. Character timing is estimated from
@@ -82,19 +137,17 @@ function KaraokeLine({
   nextMs?: number;
   offset: number;
 }) {
-  const positionMs = usePlayerProgressStore((state) => state.positionMs);
+  const positionMs = useSmoothedPosition();
+  const letters = useMemo(() => splitGraphemes(text), [text]);
+  const enter = useMemo(() => new Animated.Value(0), []);
 
-  const words = useMemo(() => {
-    const tokens = text.split(/(\s+)/);
-    const lettersOf = (token: string) => token.replace(/\s+/g, '').length;
-    const total = tokens.reduce((sum, token) => sum + lettersOf(token), 0);
-    return tokens.map((token, index) => {
-      const before = tokens.slice(0, index).reduce((sum, previous) => sum + lettersOf(previous), 0);
-      const start = total > 0 ? before / total : 1;
-      const end = total > 0 ? (before + lettersOf(token)) / total : 1;
-      return { token, start, end };
-    });
-  }, [text]);
+  useEffect(() => {
+    Animated.timing(enter, {
+      toValue: 1,
+      duration: 240,
+      useNativeDriver: true,
+    }).start();
+  }, [enter]);
 
   const progress = useMemo(() => {
     // Spread the fill across the line's real lifetime (until the next line).
@@ -107,32 +160,45 @@ function KaraokeLine({
     return Math.min(1, Math.max(0, (positionMs + offset - startMs) / span));
   }, [positionMs, offset, startMs, nextMs, text]);
 
+  // Letter-level split: sung letters are white, the current letter fills, the
+  // rest stay dim. Three text nodes total, no per-letter animation driver.
+  const scaled = progress * letters.length;
+  const cut = Math.min(letters.length, Math.floor(scaled));
+  const fraction = cut < letters.length ? scaled - cut : 0;
+  const sung = letters.slice(0, cut).join('');
+  const current = letters[cut] ?? '';
+  const pending = letters.slice(cut + 1).join('');
+
   return (
-    <Text
+    <Animated.View
       style={{
-        fontSize,
-        lineHeight: Math.round(fontSize * 1.28),
-        fontWeight: '800',
-        textShadowColor: 'rgba(255,255,255,0.22)',
-        textShadowOffset: { width: 0, height: 0 },
-        textShadowRadius: 16,
+        opacity: enter,
+        transform: [
+          {
+            translateY: enter.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }),
+          },
+        ],
       }}
     >
-      {words.map(({ token, start, end }, index) => {
-        // The word being sung lights up; the rest of the line stays dim.
-        const wordProgress =
-          end > start ? Math.min(1, Math.max(0, (progress - start) / (end - start))) : 1;
-        const alpha = 0.28 + 0.72 * wordProgress;
-        return (
-          <RNText
-            key={`${index}-${token}`}
-            style={{ color: `rgba(255,255,255,${alpha.toFixed(3)})` }}
-          >
-            {token}
+      <Text
+        style={{
+          fontSize,
+          lineHeight: Math.round(fontSize * 1.28),
+          fontWeight: '800',
+          textShadowColor: 'rgba(255,255,255,0.22)',
+          textShadowOffset: { width: 0, height: 0 },
+          textShadowRadius: 16,
+        }}
+      >
+        <RNText style={{ color: '#FFFFFF' }}>{sung}</RNText>
+        {current ? (
+          <RNText style={{ color: `rgba(255,255,255,${(0.28 + 0.72 * fraction).toFixed(3)})` }}>
+            {current}
           </RNText>
-        );
-      })}
-    </Text>
+        ) : null}
+        <RNText style={{ color: 'rgba(255,255,255,0.28)' }}>{pending}</RNText>
+      </Text>
+    </Animated.View>
   );
 }
 
