@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Keyboard, Pressable, ScrollView, View } from 'react-native';
+import { Keyboard, Modal, Pressable, ScrollView, TextInput, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
@@ -32,6 +32,16 @@ import { parseSpotifyUrl, openSpotifyUrl } from '../../services/providers/spotif
 import { TrackSelectionFooter } from '../selection/TrackSelectionFooter';
 import { useTrackSelection } from '../selection/useTrackSelection';
 import { searchLocalLibrary, splitTopResult } from './searchLocal';
+import {
+  hasSearchFilters,
+  matchesAlbumFilters,
+  matchesArtistFilters,
+  matchesPlaylistFilters,
+  matchesTrackFilters,
+  parseSearchQuery,
+  providerQueryFor,
+  serializeSearchQuery,
+} from '../../features/search/searchQuery';
 import type { MainTabParamList, RootStackParamList } from '../../app/navigation/types';
 
 const FILTERS: Array<{ label: string; value: SearchType }> = [
@@ -44,6 +54,13 @@ const FILTERS: Array<{ label: string; value: SearchType }> = [
 
 const PAGE_SIZE = 8;
 const SEARCH_DEBOUNCE_MS = 250;
+
+const FILTER_FIELDS = [
+  { key: 'artist', label: 'Artist', placeholder: 'Mr.Kitty', numeric: false },
+  { key: 'album', label: 'Album', placeholder: 'Album name', numeric: false },
+  { key: 'year', label: 'Year', placeholder: '2024', numeric: true },
+  { key: 'isrc', label: 'ISRC', placeholder: 'USUM71924612', numeric: false },
+] as const;
 
 interface FeaturingItem {
   id: string;
@@ -71,6 +88,10 @@ export function SearchScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const route = useRoute<RouteProp<MainTabParamList, 'Search'>>();
   const storedQuery = useSearchStore((state) => state.query);
+  // Field syntax: `artist:`, `album:`, `year:`, `isrc:` (quoted values allowed).
+  const parsedQuery = useMemo(() => parseSearchQuery(storedQuery), [storedQuery]);
+  const providerQuery = useMemo(() => providerQueryFor(parsedQuery), [parsedQuery]);
+  const localQuery = parsedQuery.text || providerQuery;
   const type = useSearchStore((state) => state.type);
   const setType = useSearchStore((state) => state.setType);
   const setQuery = useSearchStore((state) => state.setQuery);
@@ -82,6 +103,13 @@ export function SearchScreen() {
   const [input, setInput] = useState(route.params?.query ?? storedQuery);
   const [visibleTracks, setVisibleTracks] = useState(PAGE_SIZE);
   const [visibleLocalTracks, setVisibleLocalTracks] = useState(PAGE_SIZE);
+  const [filtersVisible, setFiltersVisible] = useState(false);
+  const [filterDraft, setFilterDraft] = useState({
+    artist: '',
+    album: '',
+    year: '',
+    isrc: '',
+  });
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const selection = useTrackSelection();
   const cancelSelection = selection.cancel;
@@ -105,6 +133,40 @@ export function SearchScreen() {
     },
     [cancelDebounce, submit]
   );
+
+  const removeFilter = (field: 'artist' | 'album' | 'year' | 'isrc') => {
+    const next = { ...parsedQuery };
+    delete next[field];
+    const serialized = serializeSearchQuery(next);
+    setInput(serialized);
+    setQuery(serialized);
+  };
+
+  const openFilters = () => {
+    setFilterDraft({
+      artist: parsedQuery.artist ?? '',
+      album: parsedQuery.album ?? '',
+      year: parsedQuery.year ? String(parsedQuery.year) : '',
+      isrc: parsedQuery.isrc ?? '',
+    });
+    setFiltersVisible(true);
+  };
+
+  const applyFilters = () => {
+    const year = Number.parseInt(filterDraft.year, 10);
+    const serialized = serializeSearchQuery({
+      text: parsedQuery.text,
+      artist: filterDraft.artist.trim() || undefined,
+      album: filterDraft.album.trim() || undefined,
+      year: Number.isFinite(year) ? year : undefined,
+      isrc: filterDraft.isrc.trim().toUpperCase() || undefined,
+    });
+    setInput(serialized);
+    setQuery(serialized);
+    setFiltersVisible(false);
+    setVisibleTracks(PAGE_SIZE);
+    setVisibleLocalTracks(PAGE_SIZE);
+  };
 
   const recentlyPlayed = useLibraryStore((state) => state.recentlyPlayed);
   const favorites = useLibraryStore((state) => state.favoriteTracks);
@@ -193,7 +255,7 @@ export function SearchScreen() {
   const local = useMemo(
     () =>
       searchLocalLibrary({
-        query: storedQuery,
+        query: localQuery,
         recentlyPlayed,
         favorites,
         downloadedTracks,
@@ -202,7 +264,7 @@ export function SearchScreen() {
         albums: followedAlbums,
       }),
     [
-      storedQuery,
+      localQuery,
       recentlyPlayed,
       favorites,
       downloadedTracks,
@@ -212,9 +274,9 @@ export function SearchScreen() {
     ]
   );
 
-  const search = useSearch(storedQuery, type);
+  const search = useSearch(providerQuery, type);
   const trimmed = storedQuery.trim();
-  const ready = trimmed.length >= MIN_QUERY_CHARS;
+  const ready = providerQuery.trim().length >= MIN_QUERY_CHARS;
   const data = search.data;
   const localTrackIds = useMemo(
     () => new Set(local.tracks.map((track) => track.id)),
@@ -223,16 +285,21 @@ export function SearchScreen() {
   const { top: topResult, rest: remoteTrackRows } = useMemo(() => {
     const rows =
       type === 'all' || type === 'tracks'
-        ? (data?.tracks?.data ?? []).filter((row) => !localTrackIds.has(row.track.id))
+        ? (data?.tracks?.data ?? [])
+            .filter((row) => !localTrackIds.has(row.track.id))
+            .filter((row) => matchesTrackFilters(row.track, parsedQuery))
         : [];
     // Only the mixed "All" tab gets a Top result card, and only when one row
     // is clearly the best. splitTopResult removes it from the list below.
     return splitTopResult(rows, type === 'all');
-  }, [data, localTrackIds, type]);
+  }, [data, localTrackIds, type, parsedQuery]);
   const remoteTracks = useMemo(() => remoteTrackRows.map((row) => row.track), [remoteTrackRows]);
   const localTracks = useMemo(
-    () => (type === 'all' || type === 'tracks' ? local.tracks : []),
-    [type, local.tracks]
+    () =>
+      (type === 'all' || type === 'tracks' ? local.tracks : []).filter((track) =>
+        matchesTrackFilters(track, parsedQuery)
+      ),
+    [type, local.tracks, parsedQuery]
   );
   const personalizationEnabled = usePersonalizationStore((state) => state.enabled);
   const favoriteTrackIds = useMemo(() => new Set(favorites.map((t) => t.id)), [favorites]);
@@ -271,8 +338,8 @@ export function SearchScreen() {
       seen.add(track.id);
       deduped.push(track);
     }
-    if (!trimmed) return deduped;
-    return rankPersonalizedTracks(trimmed, deduped, {
+    if (!localQuery) return deduped;
+    return rankPersonalizedTracks(localQuery, deduped, {
       favoriteTrackIds,
       playedTrackIds,
       followedArtistNames,
@@ -287,7 +354,7 @@ export function SearchScreen() {
   }, [
     localTracks,
     remoteTracks,
-    trimmed,
+    localQuery,
     favoriteTrackIds,
     playedTrackIds,
     followedArtistNames,
@@ -300,16 +367,25 @@ export function SearchScreen() {
     personalizationEnabled,
   ]);
   const localPlaylists = useMemo(
-    () => (type === 'all' || type === 'playlists' ? local.playlists : []),
-    [type, local.playlists]
+    () =>
+      (type === 'all' || type === 'playlists' ? local.playlists : []).filter((playlist) =>
+        matchesPlaylistFilters(playlist, parsedQuery)
+      ),
+    [type, local.playlists, parsedQuery]
   );
   const localArtists = useMemo(
-    () => (type === 'all' || type === 'artists' ? local.artists : []),
-    [type, local.artists]
+    () =>
+      (type === 'all' || type === 'artists' ? local.artists : []).filter((artist) =>
+        matchesArtistFilters(artist, parsedQuery)
+      ),
+    [type, local.artists, parsedQuery]
   );
   const localAlbums = useMemo(
-    () => (type === 'all' || type === 'albums' ? local.albums : []),
-    [type, local.albums]
+    () =>
+      (type === 'all' || type === 'albums' ? local.albums : []).filter((album) =>
+        matchesAlbumFilters(album, parsedQuery)
+      ),
+    [type, local.albums, parsedQuery]
   );
   const localArtistIds = useMemo(
     () => new Set(local.artists.map((artist) => artist.id)),
@@ -326,30 +402,36 @@ export function SearchScreen() {
   const remoteArtists = useMemo(
     () =>
       type === 'all' || type === 'artists'
-        ? (data?.artists?.data ?? []).filter((artist) => !localArtistIds.has(artist.id))
+        ? (data?.artists?.data ?? [])
+            .filter((artist) => !localArtistIds.has(artist.id))
+            .filter((artist) => matchesArtistFilters(artist, parsedQuery))
         : [],
-    [type, data, localArtistIds]
+    [type, data, localArtistIds, parsedQuery]
   );
   const remoteAlbums = useMemo(
     () =>
       type === 'all' || type === 'albums'
-        ? (data?.albums?.data ?? []).filter((album) => !localAlbumIds.has(album.id))
+        ? (data?.albums?.data ?? [])
+            .filter((album) => !localAlbumIds.has(album.id))
+            .filter((album) => matchesAlbumFilters(album, parsedQuery))
         : [],
-    [type, data, localAlbumIds]
+    [type, data, localAlbumIds, parsedQuery]
   );
   const remotePlaylists = useMemo(
     () =>
       type === 'all' || type === 'playlists'
-        ? (data?.playlists?.data ?? []).filter((playlist) => !localPlaylistIds.has(playlist.id))
+        ? (data?.playlists?.data ?? [])
+            .filter((playlist) => !localPlaylistIds.has(playlist.id))
+            .filter((playlist) => matchesPlaylistFilters(playlist, parsedQuery))
         : [],
-    [type, data, localPlaylistIds]
+    [type, data, localPlaylistIds, parsedQuery]
   );
 
   // Spotify-style entity header: when the query clearly names an artist, lead
   // with that artist instead of burying them in a rail.
   const spotlightArtist = useMemo(() => {
     if (type !== 'all' && type !== 'artists') return null;
-    const query = normalizeText(trimmed);
+    const query = normalizeText(providerQuery);
     if (query.length < MIN_QUERY_CHARS) return null;
     const scored = [...localArtists, ...remoteArtists]
       .map((artist) => {
@@ -372,7 +454,7 @@ export function SearchScreen() {
     if (!lead) return null;
     const leadName = normalizeText(lead.name);
     return query.startsWith(leadName) || leadName.startsWith(query) ? lead : null;
-  }, [type, trimmed, localArtists, remoteArtists, allTracks]);
+  }, [type, providerQuery, localArtists, remoteArtists, allTracks]);
 
   const spotlightFollowed = spotlightArtist
     ? followedArtists.some(
@@ -522,6 +604,91 @@ export function SearchScreen() {
             }}
             placeholder="What do you want to listen to?"
           />
+
+          <View
+            style={{
+              flexDirection: 'row',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              gap: 6,
+              paddingTop: spacing.xs,
+            }}
+          >
+            <Pressable
+              onPress={openFilters}
+              accessibilityRole="button"
+              accessibilityLabel="Open search filters"
+              style={({ pressed }) => ({
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 4,
+                paddingHorizontal: 10,
+                paddingVertical: 5,
+                borderRadius: 999,
+                borderWidth: 1,
+                borderColor: hasSearchFilters(parsedQuery) ? colors.accent : colors.borderSoft,
+                backgroundColor: hasSearchFilters(parsedQuery) ? colors.accentSoft : colors.card,
+                opacity: pressed ? 0.6 : 1,
+              })}
+            >
+              <Ionicons
+                name="options-outline"
+                size={13}
+                color={hasSearchFilters(parsedQuery) ? colors.accent : colors.textSecondary}
+              />
+              <Text
+                variant="caption"
+                style={{
+                  fontWeight: '700',
+                  color: hasSearchFilters(parsedQuery) ? colors.accent : colors.textSecondary,
+                }}
+              >
+                Filters
+              </Text>
+            </Pressable>
+            {[
+              { field: 'artist' as const, value: parsedQuery.artist },
+              { field: 'album' as const, value: parsedQuery.album },
+              {
+                field: 'year' as const,
+                value: parsedQuery.year ? String(parsedQuery.year) : undefined,
+              },
+              { field: 'isrc' as const, value: parsedQuery.isrc },
+            ]
+              .filter(
+                (
+                  entry
+                ): entry is {
+                  field: 'artist' | 'album' | 'year' | 'isrc';
+                  value: string;
+                } => Boolean(entry.value)
+              )
+              .map(({ field, value }) => (
+                <Pressable
+                  key={field}
+                  onPress={() => removeFilter(field)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove ${field} filter`}
+                  style={({ pressed }) => ({
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 4,
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 999,
+                    backgroundColor: colors.accentSoft,
+                    borderWidth: 1,
+                    borderColor: colors.accent,
+                    opacity: pressed ? 0.6 : 1,
+                  })}
+                >
+                  <Text variant="caption" style={{ color: colors.accent, fontWeight: '700' }}>
+                    {field}: {value}
+                  </Text>
+                  <Ionicons name="close" size={12} color={colors.accent} />
+                </Pressable>
+              ))}
+          </View>
 
           {suggestions.length > 0 && input.trim() !== storedQuery ? (
             <ScrollView
@@ -1063,8 +1230,17 @@ export function SearchScreen() {
                   <SectionHeader
                     title="Songs"
                     subtitle={type === 'all' ? 'Results from iTunes, Deezer and Audius' : undefined}
-                    actionLabel={selection.active ? 'Done' : undefined}
-                    onAction={selection.active ? selection.cancel : undefined}
+                    actionLabel={selection.active ? 'Done' : type === 'all' ? 'See all' : undefined}
+                    onAction={
+                      selection.active
+                        ? selection.cancel
+                        : type === 'all'
+                          ? () => {
+                              setType('tracks');
+                              setVisibleTracks(PAGE_SIZE);
+                            }
+                          : undefined
+                    }
                   />
                   {remoteTracks.slice(0, visibleTracks).map((track) => (
                     <SongRow
@@ -1136,6 +1312,8 @@ export function SearchScreen() {
                         ? `${localArtists.length + remoteArtists.length} artists found`
                         : undefined
                     }
+                    actionLabel={type === 'all' ? 'See all' : undefined}
+                    onAction={type === 'all' ? () => setType('artists') : undefined}
                   />
                   {type === 'artists' ? (
                     <View
@@ -1189,6 +1367,8 @@ export function SearchScreen() {
                         ? `${localAlbums.length + remoteAlbums.length} albums found`
                         : undefined
                     }
+                    actionLabel={type === 'all' ? 'See all' : undefined}
+                    onAction={type === 'all' ? () => setType('albums') : undefined}
                   />
                   {type === 'albums' ? (
                     <View
@@ -1240,6 +1420,8 @@ export function SearchScreen() {
                   <SectionHeader
                     title="Playlists"
                     subtitle="From Deezer, Audius and your library"
+                    actionLabel={type === 'all' ? 'See all' : undefined}
+                    onAction={type === 'all' ? () => setType('playlists') : undefined}
                   />
                   {localPlaylists.map((playlist) => (
                     <Pressable
@@ -1317,6 +1499,69 @@ export function SearchScreen() {
       {selection.active ? (
         <TrackSelectionFooter selection={selection} tracks={allTracks} bottomInset={spacing.sm} />
       ) : null}
+
+      <Modal
+        visible={filtersVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setFiltersVisible(false)}
+      >
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'flex-end' }}>
+          <Pressable style={{ flex: 1 }} onPress={() => setFiltersVisible(false)} />
+          <View
+            style={{
+              backgroundColor: colors.background,
+              borderTopLeftRadius: 24,
+              borderTopRightRadius: 24,
+              padding: spacing.lg,
+              paddingBottom: spacing.xxl,
+              gap: spacing.sm,
+            }}
+          >
+            <Text variant="headline">Search filters</Text>
+            <Text variant="caption" style={{ color: colors.textSecondary }}>
+              Combine with free text, e.g. “after dark artist:mr kitty”.
+            </Text>
+            {FILTER_FIELDS.map((field) => (
+              <View key={field.key} style={{ gap: 4 }}>
+                <Text variant="caption" style={{ color: colors.textSecondary }}>
+                  {field.label}
+                </Text>
+                <TextInput
+                  value={filterDraft[field.key]}
+                  onChangeText={(value) =>
+                    setFilterDraft((previous) => ({ ...previous, [field.key]: value }))
+                  }
+                  placeholder={field.placeholder}
+                  placeholderTextColor={colors.textMuted}
+                  keyboardType={field.numeric ? 'number-pad' : 'default'}
+                  autoCapitalize={field.key === 'isrc' ? 'characters' : 'none'}
+                  autoCorrect={false}
+                  style={{
+                    backgroundColor: colors.card,
+                    borderRadius: radii.md,
+                    borderWidth: 1,
+                    borderColor: colors.borderSoft,
+                    paddingHorizontal: spacing.md,
+                    paddingVertical: spacing.sm,
+                    color: colors.text,
+                    fontSize: 15,
+                  }}
+                />
+              </View>
+            ))}
+            <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs }}>
+              <PrimaryButton
+                label="Clear"
+                variant="secondary"
+                style={{ flex: 1 }}
+                onPress={() => setFilterDraft({ artist: '', album: '', year: '', isrc: '' })}
+              />
+              <PrimaryButton label="Apply" style={{ flex: 1 }} onPress={applyFilters} />
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }

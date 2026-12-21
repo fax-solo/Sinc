@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from 'react';
-import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { normalizeText } from '@sinc/shared';
 import { musicApi, type SearchResults, type SearchType } from '../../api/music';
 import { getCachedSearch, setCachedSearch } from '../../api/resultCache';
@@ -75,23 +75,39 @@ export function useSearch(query: string, type: SearchType, enabled = true) {
     [ready, normalizedKey, type]
   );
   const queryClient = useQueryClient();
+  const queryKey = useMemo(() => ['search', normalizedKey, type], [normalizedKey, type]);
 
   // Typing a new query supersedes the previous one. Cancelling aborts its
   // signal, so the newest search is not stuck behind older provider waits.
   useEffect(() => {
     return () => {
-      void queryClient.cancelQueries({
-        queryKey: ['search', normalizedKey, type],
-        exact: true,
-      });
+      void queryClient.cancelQueries({ queryKey, exact: true });
     };
-  }, [queryClient, normalizedKey, type]);
+  }, [queryClient, queryKey]);
 
   const result = useInfiniteQuery<SearchResults>({
-    queryKey: ['search', normalizedKey, type],
+    queryKey,
     queryFn: async ({ signal, pageParam }) => {
       const page = typeof pageParam === 'number' ? pageParam : 1;
-      const results = await musicApi.search(trimmed, type, signal, { page });
+      // Stream partial provider results only for the first page of a query
+      // with nothing cached; a background refresh must not replace good data
+      // with a thinner partial.
+      const streamPartials =
+        page === 1 && !signal.aborted && queryClient.getQueryData(queryKey) === undefined;
+      const results = await musicApi.search(trimmed, type, signal, {
+        page,
+        ...(streamPartials
+          ? {
+              onPartial: (partial: SearchResults) => {
+                if (signal.aborted) return;
+                queryClient.setQueryData<InfiniteData<SearchResults>>(queryKey, {
+                  pages: [partial],
+                  pageParams: [1],
+                });
+              },
+            }
+          : {}),
+      });
       if (!signal.aborted && page === 1) {
         setCachedSearch(normalizedKey, type, results);
       }

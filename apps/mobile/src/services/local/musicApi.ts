@@ -212,7 +212,11 @@ export const musicApi = {
     query: string,
     type: SearchType = 'all',
     signal?: AbortSignal,
-    options?: { page?: number; limit?: number }
+    options?: {
+      page?: number;
+      limit?: number;
+      onPartial?: (results: SearchResults) => void;
+    }
   ): Promise<SearchResults> {
     return searchCatalog(query, type, signal, {
       ...options,

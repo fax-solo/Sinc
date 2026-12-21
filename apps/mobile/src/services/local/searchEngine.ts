@@ -64,6 +64,11 @@ export interface SearchEngineOptions {
   vocabulary?: () => Iterable<string>;
   /** How much popularity may lift a relevant result (default 0.15). */
   popularityWeight?: number;
+  /**
+   * Progressive results: called with a ranked partial each time a provider
+   * group settles. Only useful on page 1; the final result follows.
+   */
+  onPartial?: (results: SearchResults) => void;
 }
 
 export * from './searchProviders';
@@ -188,13 +193,91 @@ export async function searchCatalog(
     );
   }
 
-  const [trackOutcomes, artistOutcomes, albumOutcomes, playlistOutcomes] = await Promise.all([
-    Promise.all(trackTasks),
-    Promise.all(artistTasks),
-    Promise.all(albumTasks),
-    Promise.all(playlistTasks),
-  ]);
+  // Progressive results: every provider group that settles emits a ranked
+  // partial, so the UI can paint before the slowest provider answers.
+  const partialTracks: ProviderOutcome<CanonicalTrack[]>[] = [];
+  const partialArtists: ProviderOutcome<CanonicalArtist[]>[] = [];
+  const partialAlbums: ProviderOutcome<CanonicalAlbum[]>[] = [];
+  const partialPlaylists: ProviderOutcome<CanonicalPlaylist[]>[] = [];
 
+  const emitPartial = (): void => {
+    const onPartial = options?.onPartial;
+    if (!onPartial || signal?.aborted) return;
+    const settled = [...partialTracks, ...partialArtists, ...partialAlbums, ...partialPlaylists];
+    const result: SearchResults = {
+      providers: summarizeOutcomes(settled),
+      partial: hasPartialFailure(settled),
+    };
+    if (needTracks) {
+      const ranked = rankTracks(poolFromOutcomes(partialTracks, nonLatin), trimmed).slice(0, limit);
+      result.tracks = {
+        data: ranked,
+        meta: metaFor(page, limit, ranked.length, hasMoreFor(partialTracks, fetchLimit)),
+      };
+    }
+    if (needArtists) {
+      const pool = deduplicateArtists(poolFromOutcomes(partialArtists, nonLatin));
+      const ranked = rankNamedEntities(pool, trimmed, {
+        namesOf: (artist) => [artist.name, ...artist.genres],
+        popularityOf: buildPopularityNormalizer(pool, artistPopularitySignals),
+      })
+        .map((entry) => entry.item)
+        .slice(0, limit);
+      result.artists = {
+        data: ranked,
+        meta: metaFor(page, limit, ranked.length, hasMoreFor(partialArtists, fetchLimit)),
+      };
+    }
+    if (needAlbums) {
+      const pool = poolFromOutcomes(partialAlbums, nonLatin);
+      const ranked = rankNamedEntities(deduplicateAlbums(pool), trimmed, {
+        namesOf: (album) => [album.title, album.artist?.name],
+      })
+        .map((entry) => entry.item)
+        .slice(0, limit);
+      result.albums = {
+        data: ranked,
+        meta: metaFor(page, limit, ranked.length, hasMoreFor(partialAlbums, fetchLimit)),
+      };
+    }
+    if (needPlaylists) {
+      const pool = poolFromOutcomes(partialPlaylists, nonLatin);
+      const ranked = rankNamedEntities(uniqueById(pool), trimmed, {
+        namesOf: (playlist) => [playlist.name, playlist.owner?.name],
+        baseScoreOf: (playlist, value) => scorePlaylist(value, playlist),
+      })
+        .map((entry) => entry.item)
+        .slice(0, limit);
+      result.playlists = {
+        data: ranked,
+        meta: metaFor(page, limit, ranked.length, hasMoreFor(partialPlaylists, fetchLimit)),
+      };
+    }
+    const total =
+      (result.tracks?.data.length ?? 0) +
+      (result.artists?.data.length ?? 0) +
+      (result.albums?.data.length ?? 0) +
+      (result.playlists?.data.length ?? 0);
+    if (total === 0) return;
+    onPartial(result);
+  };
+
+  const withPartial = <T>(
+    task: Promise<ProviderOutcome<T[]>>,
+    bucket: ProviderOutcome<T[]>[]
+  ): Promise<ProviderOutcome<T[]>> =>
+    task.then((outcome) => {
+      bucket.push(outcome);
+      emitPartial();
+      return outcome;
+    });
+
+  const [trackOutcomes, artistOutcomes, albumOutcomes, playlistOutcomes] = await Promise.all([
+    Promise.all(trackTasks.map((task) => withPartial(task, partialTracks))),
+    Promise.all(artistTasks.map((task) => withPartial(task, partialArtists))),
+    Promise.all(albumTasks.map((task) => withPartial(task, partialAlbums))),
+    Promise.all(playlistTasks.map((task) => withPartial(task, partialPlaylists))),
+  ]);
   if (signal?.aborted) return {};
 
   // A failed provider may have had the only results; speculating with a second

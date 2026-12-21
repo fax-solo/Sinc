@@ -6,6 +6,7 @@ import { deezer } from '../providers/deezer';
 import { itunes } from '../providers/itunes';
 import { ProviderError } from '../providers/http';
 import { resetSearchEngineState, searchCatalog } from './searchEngine';
+import type { SearchResults } from './searchTypes';
 import { mamasotaPool } from './searchFixtures';
 
 function track(
@@ -80,6 +81,29 @@ describe('searchEngine', () => {
     expect(itunesMock).toHaveBeenCalledTimes(1);
     expect(deezerMock).toHaveBeenCalledTimes(1);
     expect(audiusMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('emits ranked partials as provider groups settle', async () => {
+    vi.spyOn(itunes, 'searchTracks').mockResolvedValue([track('1', 'itunes')]);
+    let releaseDeezer!: (value: CanonicalTrack[]) => void;
+    const deezerGate = new Promise<CanonicalTrack[]>((resolve) => {
+      releaseDeezer = resolve;
+    });
+    vi.spyOn(deezer, 'searchTracks').mockImplementation(() => deezerGate);
+    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+
+    const partials: SearchResults[] = [];
+    const pending = searchCatalog('After Dark', 'tracks', undefined, {
+      onPartial: (partial) => partials.push(partial),
+    });
+
+    await vi.waitFor(() => expect(partials.length).toBeGreaterThan(0));
+    expect(
+      partials.some((partial) => partial.tracks?.data.some((row) => row.track.id === 'itunes:1'))
+    ).toBe(true);
+
+    releaseDeezer([]);
+    await pending;
   });
 
   it('expires cached provider results after their TTL', async () => {
