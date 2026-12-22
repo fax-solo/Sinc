@@ -18,6 +18,7 @@ describe('lyricsPreferences', () => {
     expect(state.alignment).toBe('auto');
     expect(state.focusMode).toBe(false);
     expect(state.fontFamily).toBe('system');
+    expect(state.lyricsStyle).toBe('classic');
     expect(state.wordAnimation).toBe(true);
     expect(state.highlightStyle).toBe('fill');
     expect(state.activeWordIntensity).toBe('medium');
@@ -35,6 +36,7 @@ describe('lyricsPreferences', () => {
     store.setAlignment('center');
     store.setFontFamily('serif');
     store.setFocusMode(true);
+    store.setLyricsStyle('experimental');
     store.setWordAnimation(false);
     store.setHighlightStyle('glow');
     store.setActiveWordIntensity('strong');
@@ -50,6 +52,7 @@ describe('lyricsPreferences', () => {
     expect(state.alignment).toBe('center');
     expect(state.fontFamily).toBe('serif');
     expect(state.focusMode).toBe(true);
+    expect(state.lyricsStyle).toBe('experimental');
     expect(state.wordAnimation).toBe(false);
     expect(state.highlightStyle).toBe('glow');
     expect(state.activeWordIntensity).toBe('strong');
@@ -72,8 +75,10 @@ describe('lyricsPreferences', () => {
   it('resets to defaults', () => {
     useLyricsPreferences.getState().setFontSize('small');
     useLyricsPreferences.getState().setBackgroundMode('solid');
+    useLyricsPreferences.getState().setLyricsStyle('experimental');
     useLyricsPreferences.getState().reset();
     expect(useLyricsPreferences.getState().fontSize).toBe('normal');
     expect(useLyricsPreferences.getState().backgroundMode).toBe('artwork');
+    expect(useLyricsPreferences.getState().lyricsStyle).toBe('classic');
   });
 });

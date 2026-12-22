@@ -2,11 +2,9 @@
  * Lyrics appearance and source settings. Extends the existing preferences
  * store rather than creating a second settings system; everything applies live.
  */
-import { useState } from 'react';
 import { Modal, Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '../../components/Text';
-import { Field } from '../../components/Fields';
 import { colors, spacing } from '../../theme';
 import {
   type LyricsBackgroundMode,
@@ -85,16 +83,9 @@ export function LyricsSettingsSheet({
   const insets = useSafeAreaInsets();
   const prefs = useLyricsPreferences();
   const sources = useLyricsSources();
-  const [keyDraft, setKeyDraft] = useState(sources.spicyLyricsKey);
 
   return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="slide"
-      onRequestClose={onClose}
-      onShow={() => setKeyDraft(sources.spicyLyricsKey)}
-    >
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'flex-end' }}>
         <Pressable style={{ flex: 1 }} onPress={onClose} accessibilityLabel="Close settings" />
         <View
@@ -216,6 +207,28 @@ export function LyricsSettingsSheet({
               ]}
             />
 
+            <SectionLabel>Experimental</SectionLabel>
+            <OptionChips
+              label="Lyrics style"
+              options={[
+                {
+                  label: 'Classic',
+                  active: prefs.lyricsStyle === 'classic',
+                  onPress: () => prefs.setLyricsStyle('classic'),
+                },
+                {
+                  label: 'Experimental',
+                  active: prefs.lyricsStyle === 'experimental',
+                  onPress: () => prefs.setLyricsStyle('experimental'),
+                },
+              ]}
+            />
+            <Text variant="caption" style={{ color: 'rgba(255,255,255,0.45)' }}>
+              Experimental is the Spicy-inspired layout: a larger active line, stronger spotlight,
+              smoother word fill and styled backing vocals. The appearance options below still
+              apply.
+            </Text>
+
             <SectionLabel>Highlight</SectionLabel>
             <OptionChips
               label="Word animation"
@@ -328,59 +341,29 @@ export function LyricsSettingsSheet({
               label="AMLL TTML DB"
               options={onOff(sources.amllEnabled, sources.setAmllEnabled)}
             />
-            <Field
-              label="SPICY LYRICS API KEY (OPTIONAL)"
-              value={keyDraft}
-              onChangeText={setKeyDraft}
-              placeholder="sl_sk_… or sl_pk_…"
-              autoCapitalize="none"
-              autoCorrect={false}
-              secureTextEntry
-              hint="Your own key from developers.spicylyrics.org. Stored on this device only, never in a backup."
-            />
-            <View style={{ flexDirection: 'row', gap: spacing.sm }}>
-              <Pressable
-                onPress={() => {
-                  sources.setSpicyLyricsKey(keyDraft);
-                  setKeyDraft(keyDraft.trim());
-                }}
-                accessibilityRole="button"
-                style={{
-                  paddingHorizontal: 14,
-                  paddingVertical: 8,
-                  borderRadius: 999,
-                  backgroundColor: colors.accent,
-                }}
-              >
-                <Text variant="small" style={{ color: colors.onAccent, fontWeight: '800' }}>
-                  Save key
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={() => {
-                  sources.setSpicyLyricsKey('');
-                  setKeyDraft('');
-                }}
-                accessibilityRole="button"
-                style={{
-                  paddingHorizontal: 14,
-                  paddingVertical: 8,
-                  borderRadius: 999,
-                  borderWidth: 1,
-                  borderColor: 'rgba(255,255,255,0.16)',
-                }}
-              >
-                <Text variant="small" style={{ color: 'rgba(255,255,255,0.7)', fontWeight: '700' }}>
-                  Clear
-                </Text>
-              </Pressable>
+            <View
+              style={{
+                borderWidth: 1,
+                borderColor: 'rgba(255,255,255,0.10)',
+                borderRadius: 12,
+                padding: 12,
+                gap: 4,
+              }}
+            >
+              <Text variant="small" style={{ color: 'rgba(255,255,255,0.72)', fontWeight: '700' }}>
+                Spicy Lyrics is not available on mobile
+              </Text>
+              <Text variant="caption" style={{ color: 'rgba(255,255,255,0.45)' }}>
+                Its API has no supported key or sign-in for a native app: server keys must stay on a
+                server, and browser keys only work through the web SDK. Sinc never asks for or
+                stores a Spicy key on this device.
+              </Text>
             </View>
 
             <Pressable
               onPress={() => {
                 prefs.reset();
                 sources.reset();
-                setKeyDraft('');
               }}
               accessibilityRole="button"
               style={{ alignSelf: 'center', paddingVertical: 6, marginTop: spacing.sm }}

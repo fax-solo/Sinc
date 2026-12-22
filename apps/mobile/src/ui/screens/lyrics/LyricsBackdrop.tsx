@@ -21,6 +21,8 @@ export interface LyricsBackdropProps {
   mode: LyricsBackgroundMode;
   blur: LyricsBackgroundBlur;
   reduceMotion: boolean;
+  /** False when the screen is not focused: stops the decorative loop. */
+  active?: boolean;
 }
 
 export const LyricsBackdrop = memo(function LyricsBackdrop({
@@ -28,12 +30,13 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
   mode,
   blur,
   reduceMotion,
+  active = true,
 }: LyricsBackdropProps) {
   const drift = useRef(new Animated.Value(0)).current;
   const { width, height } = useWindowDimensions();
 
   useEffect(() => {
-    if (mode !== 'animated' || reduceMotion) {
+    if (mode !== 'animated' || reduceMotion || !active) {
       drift.setValue(0);
       return;
     }
@@ -45,7 +48,7 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
     );
     loop.start();
     return () => loop.stop();
-  }, [mode, reduceMotion, drift]);
+  }, [mode, reduceMotion, active, drift]);
 
   const blurRadius = BACKGROUND_BLUR_RADIUS[blur];
   const showArtwork = Boolean(artworkUrl) && mode !== 'solid';

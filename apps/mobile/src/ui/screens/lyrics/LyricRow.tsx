@@ -25,6 +25,8 @@ export interface LyricRowProps {
   padding: number;
   showTranslation: boolean;
   showRomanization: boolean;
+  /** Spicy-inspired layout: smaller neighbours, stronger spotlight. */
+  experimental?: boolean;
   onSeek: (timeMs: number) => void;
   onShare: (text: string) => void;
   onLayout: (index: number, y: number) => void;
@@ -40,13 +42,14 @@ export const LyricRow = memo(function LyricRow({
   padding,
   showTranslation,
   showRomanization,
+  experimental = false,
   onSeek,
   onShare,
   onLayout,
 }: LyricRowProps) {
   const backing = (line.background?.length ?? 0) > 0;
-  const fontSize = (backing ? 17 : 23) * fontScale;
-  const opacity = fadeFor(distance) * (backing ? 0.7 : 1);
+  const fontSize = (experimental ? (backing ? 16 : 20) : backing ? 17 : 23) * fontScale;
+  const opacity = fadeFor(distance) * (backing ? 0.7 : 1) * (experimental ? 0.82 : 1);
   const displayText = line.text || '♪';
   const backgroundText = (line.background ?? []).map((word) => word.text).join('');
 
@@ -64,9 +67,10 @@ export const LyricRow = memo(function LyricRow({
         style={{
           fontSize,
           lineHeight: Math.round(fontSize * 1.28),
-          fontWeight: '700',
+          fontWeight: experimental ? '800' : '700',
           textAlign: align,
           color: `rgba(255,255,255,${opacity.toFixed(3)})`,
+          ...(experimental ? { letterSpacing: -0.2 } : {}),
           ...(fontFamily ? { fontFamily } : {}),
         }}
       >

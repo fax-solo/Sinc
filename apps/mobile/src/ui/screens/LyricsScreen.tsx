@@ -26,6 +26,7 @@ import { selectCurrentTrack, usePlayerStore } from '../../services/player/player
 import { usePlayerProgressStore } from '../../services/player/playerProgressStore';
 import { playerService } from '../../services/player/PlayerService';
 import { useLyricsStore, SYNC_MAX_MS } from '../../services/lyrics/lyricsStore';
+import { useLyricsSources } from '../../services/lyrics/lyricsSources';
 import {
   FONT_FAMILY,
   FONT_SCALE,
@@ -34,6 +35,7 @@ import {
 } from '../../services/lyrics/lyricsPreferences';
 import { activeLineIndexAt, synchronizationLevel } from '../../services/lyrics/lyricSync';
 import { isRtlText } from '../../utils/textDirection';
+import { safeExternalUrl } from '../../utils/externalUrl';
 import { formatDuration } from '../../utils/format';
 import { useReduceMotion } from '../../hooks/useReduceMotion';
 import { nativeBridge } from '../../services/native';
@@ -214,6 +216,8 @@ export function LyricsScreen() {
   const setSyncOffset = useLyricsStore((state) => state.setSyncOffset);
   const importTimedLyrics = useLyricsStore((state) => state.importTimedLyrics);
   const prefs = useLyricsPreferences();
+  const sourcesRevision = useLyricsSources((state) => state.revision);
+  const experimental = prefs.lyricsStyle === 'experimental';
   const fontScale = FONT_SCALE[prefs.fontSize];
   const linePadding = LINE_PADDING[prefs.lineSpacing];
   const fontFamily = FONT_FAMILY[prefs.fontFamily];
@@ -235,19 +239,20 @@ export function LyricsScreen() {
   const syncLevel = synchronizationLevel(lyrics);
 
   // Subscribe to the *derived* active index, not the raw position: the screen
-  // re-renders once per line instead of every 500 ms progress tick.
+  // re-renders once per line instead of every 500 ms progress tick. While the
+  // screen is unfocused the index is pinned so nothing scrolls or animates.
   const activeIndex = usePlayerProgressStore((state) =>
-    synced && lyrics ? activeLineIndexAt(lyrics.lines, state.positionMs, offset) : -1
+    focused && synced && lyrics ? activeLineIndexAt(lyrics.lines, state.positionMs, offset) : -1
   );
 
   useEffect(() => {
     linePositions.current = {};
     if (scrollTimer.current) clearTimeout(scrollTimer.current);
     if (!track) return;
-    // Cache first: a cached plain/synced lyric needs no refetch. `attempted`
-    // is derived from `hasLyrics`, so no state update is needed here.
-    const existing = useLyricsStore.getState().cache[track.id];
-    if (existing && (existing.lines.length > 0 || existing.plain)) return;
+    // Cached lyrics render immediately; loadLyrics decides whether a bounded
+    // background re-check is due (lower quality, expired cooldown, or a
+    // changed source setting). The track object identity changes on every
+    // queue reorder, so only the id and the source revision are dependencies.
     let active = true;
     void loadLyrics(track).then(() => {
       if (active) setAttemptedTrackId(track.id);
@@ -255,10 +260,8 @@ export function LyricsScreen() {
     return () => {
       active = false;
     };
-    // Keyed by track id on purpose: a cached lyric needs no refetch, and the
-    // track object identity changes on every queue reorder.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [track?.id, loadLyrics]);
+  }, [track?.id, sourcesRevision, loadLyrics]);
 
   useEffect(
     () => () => {
@@ -266,6 +269,16 @@ export function LyricsScreen() {
     },
     []
   );
+
+  // Leaving the screen cancels the auto-return timer; it would otherwise
+  // animate a list nobody is looking at.
+  useEffect(() => {
+    if (focused) return;
+    if (scrollTimer.current) {
+      clearTimeout(scrollTimer.current);
+      scrollTimer.current = null;
+    }
+  }, [focused]);
 
   const handleLineLayout = useCallback((index: number, y: number) => {
     linePositions.current[index] = y;
@@ -292,10 +305,15 @@ export function LyricsScreen() {
         ? 'center'
         : prefs.alignment === 'left'
           ? 'left'
-          : isRtlText(text)
-            ? 'right'
-            : 'left',
-    [prefs.alignment]
+          : experimental
+            ? // The Spicy-inspired layout is centered unless the user picks
+              // an explicit alignment; RTL text is still centered, not forced
+              // to the wrong edge.
+              'center'
+            : isRtlText(text)
+              ? 'right'
+              : 'left',
+    [prefs.alignment, experimental]
   );
 
   const activeIndexRef = useRef(activeIndex);
@@ -310,11 +328,12 @@ export function LyricsScreen() {
       scrollRef.current?.scrollTo({
         // Keep the active line anchored around the middle of the viewport so
         // the list reads as a stack: sung lines above, upcoming lines below.
-        y: Math.max(0, y - height * (isLandscape ? 0.45 : 0.42)),
+        // The experimental spotlight sits a little more central.
+        y: Math.max(0, y - height * (experimental ? 0.5 : isLandscape ? 0.45 : 0.42)),
         animated: !reduceMotion,
       });
     },
-    [height, isLandscape, reduceMotion]
+    [height, isLandscape, reduceMotion, experimental]
   );
 
   /** Escape hatch from manual scrolling: jump straight back to the sung line. */
@@ -327,6 +346,7 @@ export function LyricsScreen() {
 
   useEffect(() => {
     if (
+      !focused ||
       !shouldFollowActiveLine({
         synced,
         manual,
@@ -337,7 +357,7 @@ export function LyricsScreen() {
       return;
     }
     scrollToActive(activeIndex);
-  }, [activeIndex, synced, manual, prefs.autoScroll, scrollToActive]);
+  }, [focused, activeIndex, synced, manual, prefs.autoScroll, scrollToActive]);
 
   if (!track) {
     return (
@@ -414,16 +434,23 @@ export function LyricsScreen() {
     activeWordIntensity: prefs.activeWordIntensity,
     showTranslation: prefs.showTranslation,
     showRomanization: prefs.showRomanization,
+    experimental,
   };
 
   const openAttribution = (url?: string) => {
-    if (!url) return;
-    void Linking.openURL(url).catch(() => undefined);
+    // Attribution URLs are provider-controlled data: only http(s) may reach
+    // the OS opener (never javascript:, file: or intent:).
+    const safe = safeExternalUrl(url);
+    if (!safe) return;
+    void Linking.openURL(safe).catch(() => undefined);
   };
 
   const attribution = lyrics?.attribution;
   const providerLabel =
     attribution?.provider ?? PROVIDER_LABELS[lyrics?.provider ?? ''] ?? 'Lyrics provider';
+  const sourceUrl = safeExternalUrl(attribution?.sourceUrl);
+  const uploaderUrl = safeExternalUrl(attribution?.uploader?.url);
+  const makerUrl = safeExternalUrl(attribution?.maker?.url);
 
   const attributionFooter = hasLyrics ? (
     <View style={{ marginTop: spacing.xl, paddingBottom: spacing.md, alignItems: 'center' }}>
@@ -431,34 +458,26 @@ export function LyricsScreen() {
         Source: {providerLabel}
         {attribution?.uploader ? ` · uploaded by ${attribution.uploader.name}` : ''}
         {attribution?.maker ? ` · made by ${attribution.maker.name}` : ''}
+        {attribution?.sourceVia ? ` · via ${attribution.sourceVia}` : ''}
       </Text>
-      {attribution?.sourceUrl || attribution?.uploader?.url || attribution?.maker?.url ? (
+      {sourceUrl || uploaderUrl || makerUrl ? (
         <View style={{ flexDirection: 'row', gap: spacing.md, marginTop: 2 }}>
-          {attribution?.sourceUrl ? (
-            <Pressable
-              onPress={() => openAttribution(attribution.sourceUrl)}
-              accessibilityRole="link"
-            >
+          {sourceUrl ? (
+            <Pressable onPress={() => openAttribution(sourceUrl)} accessibilityRole="link">
               <Text variant="caption" style={{ color: colors.accent }}>
                 Provider
               </Text>
             </Pressable>
           ) : null}
-          {attribution?.uploader?.url ? (
-            <Pressable
-              onPress={() => openAttribution(attribution.uploader?.url)}
-              accessibilityRole="link"
-            >
+          {uploaderUrl ? (
+            <Pressable onPress={() => openAttribution(uploaderUrl)} accessibilityRole="link">
               <Text variant="caption" style={{ color: colors.accent }}>
                 Uploader
               </Text>
             </Pressable>
           ) : null}
-          {attribution?.maker?.url ? (
-            <Pressable
-              onPress={() => openAttribution(attribution.maker?.url)}
-              accessibilityRole="link"
-            >
+          {makerUrl ? (
+            <Pressable onPress={() => openAttribution(makerUrl)} accessibilityRole="link">
               <Text variant="caption" style={{ color: colors.accent }}>
                 Maker
               </Text>
@@ -564,7 +583,7 @@ export function LyricsScreen() {
       showsVerticalScrollIndicator={false}
       scrollEventThrottle={16}
       onContentSizeChange={() => {
-        if (activeIndexRef.current >= 0 && !manual && prefs.autoScroll) {
+        if (focused && activeIndexRef.current >= 0 && !manual && prefs.autoScroll) {
           requestAnimationFrame(() => scrollToActive(activeIndexRef.current));
         }
       }}
@@ -619,17 +638,26 @@ export function LyricsScreen() {
                 <View
                   key={`${line.timeMs}-${index}`}
                   onLayout={(event) => handleLineLayout(index, event.nativeEvent.layout.y)}
-                  style={{ paddingVertical: linePadding }}
+                  style={{ paddingVertical: experimental ? linePadding + 4 : linePadding }}
                 >
                   <KaraokeLine
                     line={line}
                     nextLine={lyrics.lines[index + 1]}
                     offset={offset}
-                    fontSize={(line.background?.length ? 17 : 23) * fontScale}
+                    fontSize={
+                      (line.background?.length
+                        ? experimental
+                          ? 21
+                          : 17
+                        : experimental
+                          ? 30
+                          : 23) * fontScale
+                    }
                     fontFamily={fontFamily}
                     align={align}
                     options={karaokeOptions}
                     enabled={focused}
+                    reduceMotion={reduceMotion}
                     onSeek={handleSeekLine}
                     onShare={shareLine}
                   />
@@ -648,6 +676,7 @@ export function LyricsScreen() {
                 padding={linePadding}
                 showTranslation={prefs.showTranslation}
                 showRomanization={prefs.showRomanization}
+                experimental={experimental}
                 onSeek={handleSeekLine}
                 onShare={shareLine}
                 onLayout={handleLineLayout}
@@ -683,6 +712,7 @@ export function LyricsScreen() {
         mode={prefs.backgroundMode}
         blur={prefs.backgroundBlur}
         reduceMotion={reduceMotion}
+        active={focused}
       />
 
       <View

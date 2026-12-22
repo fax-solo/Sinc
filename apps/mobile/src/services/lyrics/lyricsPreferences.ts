@@ -15,6 +15,7 @@ export type LyricsHighlightStyle = 'fill' | 'glow';
 export type LyricsWordIntensity = 'soft' | 'medium' | 'strong';
 export type LyricsBackgroundMode = 'artwork' | 'gradient' | 'solid' | 'animated';
 export type LyricsBackgroundBlur = 'soft' | 'medium' | 'strong';
+export type LyricsStyle = 'classic' | 'experimental';
 
 interface LyricsPreferencesState {
   fontSize: LyricsFontSize;
@@ -23,6 +24,8 @@ interface LyricsPreferencesState {
   fontFamily: LyricsFontFamily;
   /** Reduces chrome (time labels, sync row, import affordances). */
   focusMode: boolean;
+  /** Classic Sinc lyrics, or the Spicy-inspired experimental layout. */
+  lyricsStyle: LyricsStyle;
   /** Continuously fill the current word/syllable as it is sung. */
   wordAnimation: boolean;
   highlightStyle: LyricsHighlightStyle;
@@ -38,6 +41,7 @@ interface LyricsPreferencesState {
   setAlignment: (value: LyricsAlignment) => void;
   setFontFamily: (value: LyricsFontFamily) => void;
   setFocusMode: (value: boolean) => void;
+  setLyricsStyle: (value: LyricsStyle) => void;
   setWordAnimation: (value: boolean) => void;
   setHighlightStyle: (value: LyricsHighlightStyle) => void;
   setActiveWordIntensity: (value: LyricsWordIntensity) => void;
@@ -80,6 +84,7 @@ const DEFAULTS = {
   alignment: 'auto' as LyricsAlignment,
   fontFamily: 'system' as LyricsFontFamily,
   focusMode: false,
+  lyricsStyle: 'classic' as LyricsStyle,
   wordAnimation: true,
   highlightStyle: 'fill' as LyricsHighlightStyle,
   activeWordIntensity: 'medium' as LyricsWordIntensity,
@@ -99,6 +104,7 @@ export const useLyricsPreferences = create<LyricsPreferencesState>()(
       setAlignment: (alignment) => set({ alignment }),
       setFontFamily: (fontFamily) => set({ fontFamily }),
       setFocusMode: (focusMode) => set({ focusMode }),
+      setLyricsStyle: (lyricsStyle) => set({ lyricsStyle }),
       setWordAnimation: (wordAnimation) => set({ wordAnimation }),
       setHighlightStyle: (highlightStyle) => set({ highlightStyle }),
       setActiveWordIntensity: (activeWordIntensity) => set({ activeWordIntensity }),
@@ -122,6 +128,7 @@ export const useLyricsPreferences = create<LyricsPreferencesState>()(
         alignment: state.alignment,
         fontFamily: state.fontFamily,
         focusMode: state.focusMode,
+        lyricsStyle: state.lyricsStyle,
         wordAnimation: state.wordAnimation,
         highlightStyle: state.highlightStyle,
         activeWordIntensity: state.activeWordIntensity,

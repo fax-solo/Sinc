@@ -26,6 +26,8 @@ export interface KaraokeStyleOptions {
   activeWordIntensity: 'soft' | 'medium' | 'strong';
   showTranslation: boolean;
   showRomanization: boolean;
+  /** Spicy-inspired layout instead of the classic one. */
+  experimental: boolean;
 }
 
 const GLOW: Record<KaraokeStyleOptions['activeWordIntensity'], { radius: number; alpha: number }> =
@@ -36,6 +38,7 @@ const GLOW: Record<KaraokeStyleOptions['activeWordIntensity'], { radius: number;
   };
 
 const UPCOMING = 'rgba(255,255,255,0.30)';
+const UPCOMING_EXPERIMENTAL = 'rgba(255,255,255,0.42)';
 const SUNG = '#FFFFFF';
 
 function splitGraphemes(text: string): string[] {
@@ -71,6 +74,7 @@ interface WordUnitProps {
   highlightStyle: KaraokeStyleOptions['highlightStyle'];
   intensity: KaraokeStyleOptions['activeWordIntensity'];
   baseColor: string;
+  experimental: boolean;
 }
 
 /**
@@ -85,18 +89,31 @@ const WordUnit = memo(function WordUnit({
   highlightStyle,
   intensity,
   baseColor,
+  experimental,
 }: WordUnitProps) {
   const glow = GLOW[intensity];
 
   if (status !== 'current') {
-    return <RNText style={{ color: status === 'sung' ? SUNG : baseColor }}>{text}</RNText>;
+    return (
+      <RNText
+        style={{
+          color: status === 'sung' ? SUNG : baseColor,
+          ...(experimental && status === 'sung' ? { opacity: 0.96 } : {}),
+        }}
+      >
+        {text}
+      </RNText>
+    );
   }
 
-  const accent = highlightStyle === 'fill' ? colors.accent : '#FFFFFF';
+  // Experimental keeps the sung text white (no green tint); classic uses the
+  // accent for its fill style.
+  const accent = experimental ? '#FFFFFF' : highlightStyle === 'fill' ? colors.accent : '#FFFFFF';
+  const shadowRgb = experimental ? '255,255,255' : '30,215,96';
   const shadow = {
-    textShadowColor: `rgba(30, 215, 96, ${glow.alpha})`,
+    textShadowColor: `rgba(${shadowRgb}, ${experimental ? Math.min(1, glow.alpha + 0.15) : glow.alpha})`,
     textShadowOffset: { width: 0, height: 0 },
-    textShadowRadius: glow.radius,
+    textShadowRadius: experimental ? glow.radius + 4 : glow.radius,
   };
 
   if (!animate) {
@@ -111,24 +128,16 @@ const WordUnit = memo(function WordUnit({
   const current = letters[cut] ?? '';
   const pending = letters.slice(cut + 1).join('');
 
+  const currentColor = experimental
+    ? `rgba(255,255,255,${(0.45 + 0.55 * sub).toFixed(3)})`
+    : highlightStyle === 'fill'
+      ? `rgba(30, 215, 96, ${(0.35 + 0.65 * sub).toFixed(3)})`
+      : `rgba(255,255,255, ${(0.45 + 0.55 * sub).toFixed(3)})`;
+
   return (
     <RNText>
       {sung ? <RNText style={{ color: accent }}>{sung}</RNText> : null}
-      {current ? (
-        <RNText
-          style={[
-            {
-              color:
-                highlightStyle === 'fill'
-                  ? `rgba(30, 215, 96, ${(0.35 + 0.65 * sub).toFixed(3)})`
-                  : `rgba(255,255,255, ${(0.45 + 0.55 * sub).toFixed(3)})`,
-            },
-            shadow,
-          ]}
-        >
-          {current}
-        </RNText>
-      ) : null}
+      {current ? <RNText style={[{ color: currentColor }, shadow]}>{current}</RNText> : null}
       {pending ? <RNText style={{ color: baseColor }}>{pending}</RNText> : null}
     </RNText>
   );
@@ -151,6 +160,7 @@ function TimedWords({
   highlightStyle,
   intensity,
   baseColor,
+  experimental,
 }: {
   words: LyricWord[];
   state: { index: number; fraction: number };
@@ -158,6 +168,7 @@ function TimedWords({
   highlightStyle: KaraokeStyleOptions['highlightStyle'];
   intensity: KaraokeStyleOptions['activeWordIntensity'];
   baseColor: string;
+  experimental: boolean;
 }) {
   return (
     <>
@@ -171,6 +182,7 @@ function TimedWords({
           highlightStyle={highlightStyle}
           intensity={intensity}
           baseColor={baseColor}
+          experimental={experimental}
         />
       ))}
     </>
@@ -187,6 +199,8 @@ export interface KaraokeLineProps {
   options: KaraokeStyleOptions;
   /** The screen is focused; stops the ticker when navigated away. */
   enabled: boolean;
+  /** Suppresses decorative motion (word fill, enter transition). */
+  reduceMotion?: boolean;
   onSeek: (timeMs: number) => void;
   onShare: (text: string) => void;
 }
@@ -200,22 +214,31 @@ export function KaraokeLine({
   align,
   options,
   enabled,
+  reduceMotion = false,
   onSeek,
   onShare,
 }: KaraokeLineProps) {
   const positionMs = useSmoothedPosition(enabled);
   const position = positionMs + offset;
+  const experimental = options.experimental;
+  const upcomingColor = experimental ? UPCOMING_EXPERIMENTAL : UPCOMING;
   // An Animated.Value is a stable mutable handle, not render state; useMemo
   // keeps it for the component's lifetime without tripping the refs rule.
   const enter = useMemo(() => new Animated.Value(0), []);
 
   useEffect(() => {
-    Animated.timing(enter, {
+    if (reduceMotion) {
+      enter.setValue(1);
+      return;
+    }
+    const animation = Animated.timing(enter, {
       toValue: 1,
       duration: 240,
       useNativeDriver: true,
-    }).start();
-  }, [enter]);
+    });
+    animation.start();
+    return () => animation.stop();
+  }, [enter, reduceMotion]);
 
   const words = useMemo(() => normalizeWords(line.words), [line.words]);
   const backgroundWords = useMemo(() => normalizeWords(line.background), [line.background]);
@@ -244,7 +267,9 @@ export function KaraokeLine({
   }, [wordSynced, displayText, progress]);
 
   const glow = GLOW[options.activeWordIntensity];
-  const lineHeight = Math.round(fontSize * 1.28);
+  const lineHeight = Math.round(fontSize * (experimental ? 1.22 : 1.28));
+  const backingAlign: 'flex-start' | 'center' | 'flex-end' =
+    align === 'right' ? 'flex-end' : align === 'center' ? 'center' : 'flex-start';
 
   return (
     <Animated.View
@@ -252,7 +277,18 @@ export function KaraokeLine({
         opacity: enter,
         transform: [
           {
-            translateY: enter.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }),
+            translateY: enter.interpolate({
+              inputRange: [0, 1],
+              outputRange: [experimental ? 16 : 10, 0],
+            }),
+          },
+          {
+            // No visual change in classic mode; the Spicy-style line settles
+            // into place with a slight scale.
+            scale: enter.interpolate({
+              inputRange: [0, 1],
+              outputRange: [experimental ? 0.96 : 1, 1],
+            }),
           },
         ],
       }}
@@ -268,23 +304,25 @@ export function KaraokeLine({
           style={{
             fontSize,
             lineHeight,
-            fontWeight: '800',
+            fontWeight: experimental ? '900' : '800',
             textAlign: align,
             ...(fontFamily ? { fontFamily } : {}),
+            ...(experimental ? { letterSpacing: -0.4 } : {}),
             color: '#FFFFFF',
             textShadowColor: 'rgba(255,255,255,0.18)',
             textShadowOffset: { width: 0, height: 0 },
-            textShadowRadius: 14,
+            textShadowRadius: experimental ? 18 : 14,
           }}
         >
           {wordSynced ? (
             <TimedWords
               words={words}
               state={wordState}
-              animate={options.wordAnimation}
+              animate={options.wordAnimation && !reduceMotion}
               highlightStyle={options.highlightStyle}
               intensity={options.activeWordIntensity}
-              baseColor={UPCOMING}
+              baseColor={upcomingColor}
+              experimental={experimental}
             />
           ) : (
             <>
@@ -292,8 +330,16 @@ export function KaraokeLine({
               {lineFill?.current ? (
                 <RNText
                   style={{
-                    color: `rgba(30, 215, 96, ${(0.35 + 0.65 * lineFill.sub).toFixed(3)})`,
-                    textShadowColor: `rgba(30, 215, 96, ${glow.alpha})`,
+                    color: reduceMotion
+                      ? experimental
+                        ? '#FFFFFF'
+                        : colors.accent
+                      : experimental
+                        ? `rgba(255,255,255,${(0.45 + 0.55 * lineFill.sub).toFixed(3)})`
+                        : `rgba(30, 215, 96, ${(0.35 + 0.65 * lineFill.sub).toFixed(3)})`,
+                    textShadowColor: experimental
+                      ? `rgba(255,255,255,${glow.alpha})`
+                      : `rgba(30, 215, 96, ${glow.alpha})`,
                     textShadowOffset: { width: 0, height: 0 },
                     textShadowRadius: glow.radius,
                   }}
@@ -301,43 +347,83 @@ export function KaraokeLine({
                   {lineFill.current}
                 </RNText>
               ) : null}
-              <RNText style={{ color: UPCOMING }}>{lineFill?.pending}</RNText>
+              <RNText style={{ color: upcomingColor }}>{lineFill?.pending}</RNText>
             </>
           )}
         </RNText>
 
         {backgroundWords.length > 0 ? (
-          <RNText
-            style={{
-              fontSize: Math.max(13, fontSize * 0.66),
-              lineHeight: Math.round(Math.max(13, fontSize * 0.66) * 1.3),
-              fontWeight: '600',
-              color: 'rgba(255,255,255,0.5)',
-              textAlign: align,
-              marginTop: 2,
-              ...(fontFamily ? { fontFamily } : {}),
-            }}
-          >
-            <TimedWords
-              words={backgroundWords}
-              state={backgroundState}
-              animate={options.wordAnimation}
-              highlightStyle={options.highlightStyle}
-              intensity="soft"
-              baseColor="rgba(255,255,255,0.34)"
-            />
-          </RNText>
+          experimental ? (
+            <View
+              style={{
+                alignSelf: backingAlign,
+                maxWidth: '100%',
+                marginTop: 5,
+                paddingHorizontal: 9,
+                paddingVertical: 3,
+                borderRadius: 10,
+                backgroundColor: 'rgba(255,255,255,0.05)',
+                borderWidth: 1,
+                borderColor: 'rgba(255,255,255,0.07)',
+              }}
+            >
+              <RNText
+                style={{
+                  fontSize: Math.max(12, fontSize * 0.55),
+                  lineHeight: Math.round(Math.max(12, fontSize * 0.55) * 1.3),
+                  fontWeight: '600',
+                  fontStyle: 'italic',
+                  color: 'rgba(255,255,255,0.58)',
+                  textAlign: align,
+                  ...(fontFamily ? { fontFamily } : {}),
+                }}
+              >
+                <TimedWords
+                  words={backgroundWords}
+                  state={backgroundState}
+                  animate={options.wordAnimation && !reduceMotion}
+                  highlightStyle={options.highlightStyle}
+                  intensity="soft"
+                  baseColor="rgba(255,255,255,0.38)"
+                  experimental
+                />
+              </RNText>
+            </View>
+          ) : (
+            <RNText
+              style={{
+                fontSize: Math.max(13, fontSize * 0.66),
+                lineHeight: Math.round(Math.max(13, fontSize * 0.66) * 1.3),
+                fontWeight: '600',
+                color: 'rgba(255,255,255,0.5)',
+                textAlign: align,
+                marginTop: 2,
+                ...(fontFamily ? { fontFamily } : {}),
+              }}
+            >
+              <TimedWords
+                words={backgroundWords}
+                state={backgroundState}
+                animate={options.wordAnimation && !reduceMotion}
+                highlightStyle={options.highlightStyle}
+                intensity="soft"
+                baseColor="rgba(255,255,255,0.34)"
+                experimental={false}
+              />
+            </RNText>
+          )
         ) : null}
 
         {options.showRomanization && line.romanization ? (
           <RNText
             style={{
-              fontSize: Math.max(12, fontSize * 0.6),
-              lineHeight: Math.round(Math.max(12, fontSize * 0.6) * 1.3),
-              fontWeight: '500',
-              color: 'rgba(255,255,255,0.55)',
+              fontSize: Math.max(12, fontSize * (experimental ? 0.54 : 0.6)),
+              lineHeight: Math.round(Math.max(12, fontSize * (experimental ? 0.54 : 0.6)) * 1.3),
+              fontWeight: experimental ? '600' : '500',
+              color: experimental ? 'rgba(255,255,255,0.5)' : 'rgba(255,255,255,0.55)',
               textAlign: align,
-              marginTop: 2,
+              marginTop: experimental ? 4 : 2,
+              ...(experimental ? { letterSpacing: 0.3 } : {}),
               ...(fontFamily ? { fontFamily } : {}),
             }}
           >
@@ -348,13 +434,13 @@ export function KaraokeLine({
         {options.showTranslation && line.translation ? (
           <RNText
             style={{
-              fontSize: Math.max(12, fontSize * 0.58),
-              lineHeight: Math.round(Math.max(12, fontSize * 0.58) * 1.35),
+              fontSize: Math.max(12, fontSize * (experimental ? 0.52 : 0.58)),
+              lineHeight: Math.round(Math.max(12, fontSize * (experimental ? 0.52 : 0.58)) * 1.35),
               fontWeight: '500',
               fontStyle: 'italic',
-              color: 'rgba(255,255,255,0.6)',
+              color: experimental ? 'rgba(255,255,255,0.58)' : 'rgba(255,255,255,0.6)',
               textAlign: align,
-              marginTop: 2,
+              marginTop: experimental ? 3 : 2,
               ...(fontFamily ? { fontFamily } : {}),
             }}
           >
