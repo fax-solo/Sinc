@@ -164,16 +164,58 @@ export function synchronizationLevel(
 }
 
 /**
- * Playback rate estimated from two position samples. Seeks (backwards or a
- * large forward jump) reset to 1x instead of poisoning the estimate.
+ * Coarse quality ladder used by the cache: 0 = nothing, 1 = static/plain,
+ * 2 = line-synced, 3 = word/syllable-synced. It is derived from the data, so a
+ * line-only document can never be labelled word-synced by mistake.
+ */
+export function lyricsQualityRank(
+  lyrics: Pick<TrackLyrics, 'synced' | 'lines' | 'plain'> | null | undefined
+): 0 | 1 | 2 | 3 {
+  if (!lyrics) return 0;
+  const level = synchronizationLevel(lyrics);
+  if (level === 'word') return 3;
+  if (level === 'line') return 2;
+  return lyrics.plain || lyrics.lines.length > 0 ? 1 : 0;
+}
+
+/** True when a candidate is a genuine upgrade over what is cached. */
+export function isBetterLyrics(
+  candidate: Pick<TrackLyrics, 'synced' | 'lines' | 'plain'> | null | undefined,
+  current: Pick<TrackLyrics, 'synced' | 'lines' | 'plain'> | null | undefined
+): boolean {
+  return lyricsQualityRank(candidate) > lyricsQualityRank(current);
+}
+
+/**
+ * Largest deviation from 1x accepted as genuine playback. The player has no
+ * speed control, so a bigger apparent rate is a seek, a track change or a
+ * stale tick - re-anchor at 1x instead of extrapolating wildly.
+ */
+export const MAX_PLAUSIBLE_PLAYBACK_RATE = 1.25;
+export const MIN_PLAUSIBLE_PLAYBACK_RATE = 0.75;
+
+/**
+ * Playback rate estimated from two position samples. Seeks (backwards, a large
+ * forward jump, or a small forward seek that looks like 2x+) reset to 1x.
  */
 export function estimatePlaybackRate(previous: ProgressSample, next: ProgressSample): number {
   const dt = next.atMs - previous.atMs;
   const delta = next.positionMs - previous.positionMs;
   if (!Number.isFinite(dt) || dt <= 0) return 1;
-  if (!Number.isFinite(delta) || delta < 0 || delta > 5000) return 1;
+  if (!Number.isFinite(delta) || delta < 0) return 1;
+  // A real 1x tick advances by dt; allow a quarter-second of jitter so a
+  // slightly late native callback still estimates 1x, but a +1s jump over a
+  // 500ms tick is recognised as a seek instead of 3x playback.
+  const tolerance = Math.max(120, dt * 0.25);
+  if (Math.abs(delta - dt) > tolerance) return 1;
   const rate = delta / dt;
-  if (!Number.isFinite(rate) || rate <= 0.1 || rate > 4) return 1;
+  if (
+    !Number.isFinite(rate) ||
+    rate < MIN_PLAUSIBLE_PLAYBACK_RATE ||
+    rate > MAX_PLAUSIBLE_PLAYBACK_RATE
+  ) {
+    return 1;
+  }
   return Math.round(rate * 100) / 100;
 }
 
@@ -185,4 +227,22 @@ export function extrapolatePosition(
 ): number {
   const elapsed = Math.min(Math.max(0, nowMs - anchor.atMs), maxAheadMs);
   return anchor.positionMs + elapsed * anchor.rate;
+}
+
+export interface PlaybackAnchor extends ProgressSample {
+  rate: number;
+}
+
+/**
+ * Next smoothing anchor for a progress sample. A discontinuity (explicit seek,
+ * track change, pause/resume) re-anchors at 1x; otherwise the rate is estimated
+ * from the previous sample, with implausible jumps treated as seeks.
+ */
+export function nextPlaybackAnchor(
+  previous: PlaybackAnchor | null,
+  sample: ProgressSample,
+  discontinuity = false
+): PlaybackAnchor {
+  if (!previous || discontinuity) return { ...sample, rate: 1 };
+  return { ...sample, rate: estimatePlaybackRate(previous, sample) };
 }

@@ -8,6 +8,7 @@ import {
   hasUsefulWordTiming,
   lineProgressAt,
   lineWindow,
+  nextPlaybackAnchor,
   normalizeWords,
   synchronizationLevel,
   wordStateAt,
@@ -161,13 +162,24 @@ describe('synchronizationLevel', () => {
 });
 
 describe('playback-rate estimation', () => {
-  it('estimates 1x and 2x playback from position samples', () => {
+  it('estimates normal playback and small jitter', () => {
     expect(
       estimatePlaybackRate({ positionMs: 1000, atMs: 0 }, { positionMs: 1500, atMs: 500 })
     ).toBe(1);
     expect(
+      estimatePlaybackRate({ positionMs: 1000, atMs: 0 }, { positionMs: 1600, atMs: 500 })
+    ).toBe(1.2);
+  });
+
+  it('treats a small forward seek as a seek, not unusually fast playback', () => {
+    // +1s over a 500ms tick would look like 2x to a naive estimator.
+    expect(
       estimatePlaybackRate({ positionMs: 1000, atMs: 0 }, { positionMs: 2000, atMs: 500 })
-    ).toBe(2);
+    ).toBe(1);
+    // +1.5s over 500ms would look like 3x.
+    expect(
+      estimatePlaybackRate({ positionMs: 1000, atMs: 0 }, { positionMs: 2500, atMs: 500 })
+    ).toBe(1);
   });
 
   it('resets to 1x on a seek instead of poisoning the estimate', () => {
@@ -200,5 +212,44 @@ describe('extrapolatePosition', () => {
     expect(extrapolatePosition({ ...anchor, rate: 2 }, 1200)).toBe(1400);
     // Clock going backwards never subtracts.
     expect(extrapolatePosition(anchor, 0)).toBe(1000);
+  });
+});
+
+describe('nextPlaybackAnchor', () => {
+  it('keeps 1x through normal ticks and jitter', () => {
+    expect(nextPlaybackAnchor(null, { positionMs: 1000, atMs: 0 })).toEqual({
+      positionMs: 1000,
+      atMs: 0,
+      rate: 1,
+    });
+    const anchor = nextPlaybackAnchor(
+      { positionMs: 1000, atMs: 0, rate: 1 },
+      { positionMs: 1500, atMs: 500 }
+    );
+    expect(anchor.rate).toBe(1);
+    expect(anchor.positionMs).toBe(1500);
+  });
+
+  it('re-anchors on a small forward seek instead of estimating fast playback', () => {
+    const anchor = nextPlaybackAnchor(
+      { positionMs: 1000, atMs: 0, rate: 1 },
+      { positionMs: 2000, atMs: 500 }
+    );
+    expect(anchor.rate).toBe(1);
+    expect(anchor.positionMs).toBe(2000);
+  });
+
+  it('re-anchors on an explicit seek, track change or pause/resume even when the delta looks plausible', () => {
+    const previous = { positionMs: 1000, atMs: 0, rate: 1 };
+    expect(nextPlaybackAnchor(previous, { positionMs: 1500, atMs: 500 }, true).rate).toBe(1);
+  });
+
+  it('never extrapolates backwards after a backwards seek', () => {
+    const anchor = nextPlaybackAnchor(
+      { positionMs: 40_000, atMs: 0, rate: 1 },
+      { positionMs: 1000, atMs: 500 }
+    );
+    expect(anchor).toEqual({ positionMs: 1000, atMs: 500, rate: 1 });
+    expect(extrapolatePosition(anchor, 800)).toBe(1300);
   });
 });

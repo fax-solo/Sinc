@@ -12,6 +12,22 @@ import type { LyricLine, LyricWord, TrackLyrics } from '@sinc/shared';
 /** Hard cap on an imported document; a lyrics file larger than this is not one. */
 export const MAX_LYRICS_DOCUMENT_BYTES = 5 * 1024 * 1024;
 
+/** Longest timestamp a lyrics document may carry (24 hours), in ms. */
+export const MAX_LYRICS_TIME_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * UTF-8 byte length. `String#length` counts UTF-16 code units, so a document of
+ * emoji or CJK text would slip past a byte-based limit if compared directly.
+ */
+export function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    bytes += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
+  }
+  return bytes;
+}
+
 const ENTITIES: Record<string, string> = {
   amp: '&',
   lt: '<',
@@ -21,15 +37,33 @@ const ENTITIES: Record<string, string> = {
   nbsp: ' ',
 };
 
+/**
+ * XML code points that JavaScript can represent. Surrogate halves and values
+ * above U+10FFFF make `String.fromCodePoint` throw, so they are rejected before
+ * the call and the malformed entity is left as literal text.
+ */
+function isXmlCodePoint(value: number): boolean {
+  if (!Number.isInteger(value) || value < 0 || value > 0x10ffff) return false;
+  if (value >= 0xd800 && value <= 0xdfff) return false;
+  return (
+    value === 0x9 ||
+    value === 0xa ||
+    value === 0xd ||
+    (value >= 0x20 && value <= 0xd7ff) ||
+    (value >= 0xe000 && value <= 0xfffd) ||
+    value >= 0x10000
+  );
+}
+
 function decodeEntities(text: string): string {
   return text.replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (match, code: string) => {
     if (/^#x/i.test(code)) {
       const value = Number.parseInt(code.slice(2), 16);
-      return Number.isFinite(value) ? String.fromCodePoint(value) : match;
+      return isXmlCodePoint(value) ? String.fromCodePoint(value) : match;
     }
     if (code.startsWith('#')) {
       const value = Number.parseInt(code.slice(1), 10);
-      return Number.isFinite(value) ? String.fromCodePoint(value) : match;
+      return isXmlCodePoint(value) ? String.fromCodePoint(value) : match;
     }
     return ENTITIES[code.toLowerCase()] ?? match;
   });
@@ -44,6 +78,26 @@ function clean(text: string): string {
   return normalizeInline(text).trim();
 }
 
+/** Scripts written without spaces between words; never inject one there. */
+const NO_SPACE_SCRIPT =
+  /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u0e00-\u0e7f\u1000-\u109f]/;
+const CLOSING_PUNCTUATION = /^[.,!?;:)\]}、。！？…」』】〉》]/;
+const OPENING_PUNCTUATION = /[({[「『【〈《]$/;
+
+/** Joins two text fragments, adding a space only where the script wants one. */
+function joinText(left: string, right: string): string {
+  if (!left) return right;
+  if (!right) return left;
+  if (/\s$/.test(left) || /^\s/.test(right)) return left + right;
+  const leftChar = left.slice(-1);
+  const rightChar = right.slice(0, 1);
+  if (NO_SPACE_SCRIPT.test(leftChar) && NO_SPACE_SCRIPT.test(rightChar)) return left + right;
+  if (CLOSING_PUNCTUATION.test(rightChar) || OPENING_PUNCTUATION.test(leftChar)) {
+    return left + right;
+  }
+  return `${left} ${right}`;
+}
+
 function attr(attributes: string, name: string): string | undefined {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const re = new RegExp(`(?:^|\\s)${escaped}\\s*=\\s*["']([^"']*)["']`, 'i');
@@ -55,18 +109,26 @@ export function parseTtmlTime(value: string | undefined | null): number | null {
   if (!value) return null;
   const text = value.trim();
   if (!text) return null;
+  let ms: number;
   const numeric = /^(\d+(?:\.\d+)?)(ms|s|m|h)?$/i.exec(text);
   if (numeric) {
     const amount = Number(numeric[1]);
     const unit = (numeric[2] ?? 's').toLowerCase();
     const factor = unit === 'ms' ? 1 : unit === 'm' ? 60_000 : unit === 'h' ? 3_600_000 : 1000;
-    return Math.round(amount * factor);
+    ms = Math.round(amount * factor);
+  } else {
+    const parts = text.split(':').map((part) => Number(part));
+    if (parts.some((part) => !Number.isFinite(part))) return null;
+    if (parts.length === 3) {
+      ms = Math.round(((parts[0] ?? 0) * 3600 + (parts[1] ?? 0) * 60 + (parts[2] ?? 0)) * 1000);
+    } else if (parts.length === 2) {
+      ms = Math.round(((parts[0] ?? 0) * 60 + (parts[1] ?? 0)) * 1000);
+    } else {
+      return null;
+    }
   }
-  const parts = text.split(':').map((part) => Number(part));
-  if (parts.some((part) => !Number.isFinite(part))) return null;
-  if (parts.length === 3) return Math.round((parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000);
-  if (parts.length === 2) return Math.round((parts[0] * 60 + parts[1]) * 1000);
-  return null;
+  if (!Number.isFinite(ms) || ms < 0 || ms > MAX_LYRICS_TIME_MS) return null;
+  return ms;
 }
 
 interface SpanFrame {
@@ -120,11 +182,7 @@ function parseLineBody(body: string, lineSpeaker?: string): ParsedLineBody {
     else outer += chunk;
   };
 
-  const appendPart = (current: string, text: string): string => {
-    if (!text) return current;
-    if (!current) return text;
-    return /\s$/.test(current) || /^\s/.test(text) ? current + text : `${current} ${text}`;
-  };
+  const appendPart = (current: string, text: string): string => joinText(current, text);
 
   const closeFrame = (frame: SpanFrame): void => {
     const raw = normalizeInline(frame.text);
@@ -149,6 +207,11 @@ function parseLineBody(body: string, lineSpeaker?: string): ParsedLineBody {
           background: true,
           ...(frame.speaker ? { speaker: frame.speaker } : {}),
         });
+      } else if (frame.start == null && raw) {
+        // Untimed background text is not a timed unit; keep the words in the
+        // line text rather than dropping them.
+        if (parent) parent.text += raw;
+        else outer += raw;
       }
       return;
     }
@@ -220,7 +283,12 @@ export function normalizeWordTimings(
     if (!word) continue;
     const next = valid[index + 1];
     if (word.endMs == null || !Number.isFinite(word.endMs) || word.endMs < word.timeMs) {
-      word.endMs = next && next.timeMs > word.timeMs ? next.timeMs : (fallbackEnd ?? undefined);
+      word.endMs =
+        next && next.timeMs > word.timeMs
+          ? next.timeMs
+          : fallbackEnd != null && fallbackEnd > word.timeMs
+            ? fallbackEnd
+            : undefined;
     }
   }
   return valid;
@@ -278,9 +346,13 @@ export interface ParsedTtmlDocument {
 export function parseTtmlDocument(ttml: string): ParsedTtmlDocument {
   const lines: LyricLine[] = [];
   const rootLanguage = /<tt\b[^>]*xml:lang\s*=\s*["']([^"']+)["']/i.exec(ttml)?.[1];
-  const pRe = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi;
+  // Comments can contain fake <p> tags; an unclosed comment is cut off.
+  const xml = ttml.replace(/<!--[\s\S]*?-->/g, '').replace(/<!--[\s\S]*$/, '');
+  // The closing tag is optional: malformed/incomplete documents still yield
+  // their timed paragraphs instead of silently losing every line.
+  const pRe = /<p\b([^>]*)>([\s\S]*?)(?=<\/p\s*>|<p\b|$)/gi;
   let pMatch: RegExpExecArray | null;
-  while ((pMatch = pRe.exec(ttml))) {
+  while ((pMatch = pRe.exec(xml))) {
     const attributes = pMatch[1] ?? '';
     const start = parseTtmlTime(attr(attributes, 'begin'));
     const end = parseTtmlTime(attr(attributes, 'end'));
@@ -302,16 +374,26 @@ export function parseTtmlDocument(ttml: string): ParsedTtmlDocument {
       if (last && text) last.romanization = text;
       continue;
     }
-    if (start == null) continue;
 
-    const timedWords = normalizeWordTimings(words, end);
+    // A paragraph without begin still has real child timings sometimes; using
+    // the earliest child start is not an invented timestamp.
+    const firstTimed = Math.min(
+      ...[...words, ...background]
+        .map((entry) => entry.timeMs)
+        .filter((time) => Number.isFinite(time) && time >= 0)
+    );
+    const lineStart = start ?? (Number.isFinite(firstTimed) && firstTimed >= 0 ? firstTimed : null);
+    if (lineStart == null) continue;
+    const lineEnd = end != null && end > lineStart ? end : undefined;
+
+    const timedWords = normalizeWordTimings(words, lineEnd ?? null);
     const coveredWords = timedWords.length > 0 ? coverLineText(text, timedWords) : null;
-    const timedBackground = normalizeWordTimings(background, end);
+    const timedBackground = normalizeWordTimings(background, lineEnd ?? null);
     const instrumental = !text || /^[♪♫.\s]+$/.test(text);
     lines.push({
-      timeMs: start,
+      timeMs: lineStart,
       text,
-      ...(end != null ? { endMs: end } : {}),
+      ...(lineEnd != null ? { endMs: lineEnd } : {}),
       ...(coveredWords && coveredWords.length > 0 ? { words: coveredWords } : {}),
       ...(timedBackground.length > 0 ? { background: timedBackground } : {}),
       ...(translation ? { translation } : {}),
@@ -482,7 +564,7 @@ export function hasWordStamps(lrc: string): boolean {
  * TTML keeps its full word timing; LRC keeps enhanced word stamps when present.
  */
 export function parseTimedLyrics(raw: string, trackId: string): TrackLyrics | null {
-  if (raw.length > MAX_LYRICS_DOCUMENT_BYTES) return null;
+  if (utf8ByteLength(raw) > MAX_LYRICS_DOCUMENT_BYTES) return null;
   const text = raw.replace(/^\uFEFF/, '').trim();
   if (!text) return null;
 

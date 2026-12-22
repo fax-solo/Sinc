@@ -418,9 +418,10 @@ class PlayerService {
       } catch {
         // Tracker fail-safe
       }
+      const target = Math.max(0, positionMs);
       const progress = usePlayerProgressStore.getState();
-      progress.setProgress(positionMs, progress.durationMs);
-      await nativeBridge.player.seekTo(positionMs);
+      progress.markSeek(target);
+      await nativeBridge.player.seekTo(target);
     });
   }
 

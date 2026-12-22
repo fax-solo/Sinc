@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_LYRICS_DOCUMENT_BYTES,
   parseEnhancedLrc,
   parseTimedLyrics,
   parseTtml,
   parseTtmlDocument,
   parseTtmlTime,
+  utf8ByteLength,
 } from './importLyrics';
 
 describe('parseTtmlTime', () => {
@@ -15,6 +17,14 @@ describe('parseTtmlTime', () => {
     expect(parseTtmlTime('500ms')).toBe(500);
     expect(parseTtmlTime('')).toBeNull();
     expect(parseTtmlTime('nope')).toBeNull();
+  });
+
+  it('rejects negative, non-finite and absurd timestamps', () => {
+    expect(parseTtmlTime('-1')).toBeNull();
+    expect(parseTtmlTime('-1:00.000')).toBeNull();
+    expect(parseTtmlTime('999999:00.000')).toBeNull();
+    expect(parseTtmlTime('NaN:00')).toBeNull();
+    expect(parseTtmlTime('1:2:3:4')).toBeNull();
   });
 });
 
@@ -72,6 +82,84 @@ describe('parseTtml', () => {
   it('decodes XML entities', () => {
     const lines = parseTtml('<p begin="1" end="2">Rock &amp; Roll &#9835;</p>');
     expect(lines[0].text).toBe('Rock & Roll ♫');
+    expect(parseTtml('<p begin="1" end="2">&#x1F600;</p>')[0]?.text).toBe('😀');
+  });
+
+  it('never crashes on malformed numeric entities', () => {
+    const lines = parseTtml(
+      '<p begin="1" end="2">a &#9999999999; b &#xD800; c &#x110000; d &#; e</p>'
+    );
+    expect(lines[0]?.text).toBe('a &#9999999999; b &#xD800; c &#x110000; d &#; e');
+  });
+
+  it('ignores commented-out paragraphs and handles incomplete XML', () => {
+    const commented = parseTtml('<!-- <p begin="1">fake</p> --><p begin="2" end="3">real</p>');
+    expect(commented.map((line) => line.text)).toEqual(['real']);
+
+    const incomplete = parseTtml('<p begin="1" end="3"><span begin="1" end="2">Hello ');
+    expect(incomplete[0]?.text).toBe('Hello');
+    expect(incomplete[0]?.words?.[0]?.timeMs).toBe(1000);
+  });
+
+  it('drops an end that is not after the start', () => {
+    const lines = parseTtml('<p begin="5" end="4">Backwards</p>');
+    expect(lines[0]?.timeMs).toBe(5000);
+    expect(lines[0]?.endMs).toBeUndefined();
+  });
+
+  it('preserves untimed words instead of discarding them for a word label', () => {
+    const lines = parseTtml(
+      '<p begin="10" end="14"><span begin="10" end="11">Timed</span> untimed words</p>'
+    );
+    expect(lines[0]?.text).toBe('Timed untimed words');
+    expect(lines[0]?.words).toBeUndefined();
+  });
+
+  it('parses the mixed second/clock timestamps real AMLL files use', () => {
+    // Shape taken from amll-ttml-db: spans in seconds, later ones in m:ss.SSS.
+    const lines = parseTtml(
+      '<p begin="20.519" end="23.530">' +
+        '<span begin="20.519" end="20.942">a</span>' +
+        '<span begin="20.942" end="23.530">b</span></p>' +
+        '<p begin="57.561" end="1:01.519">' +
+        '<span begin="57.561" end="1:00.191">c</span>' +
+        '<span begin="1:00.191" end="1:01.519">d</span></p>'
+    );
+    expect(lines[0]?.timeMs).toBe(20_519);
+    expect(lines[1]?.timeMs).toBe(57_561);
+    expect(lines[1]?.endMs).toBe(61_519);
+    expect(lines[1]?.words?.map((word) => word.text)).toEqual(['c', 'd']);
+  });
+
+  it('joins translated spans without injecting spaces into CJK', () => {
+    const lines = parseTtml(
+      '<p begin="1" end="3"><span begin="1" end="2">x</span>' +
+        '<span ttm:role="x-translation">こん</span>' +
+        '<span ttm:role="x-translation">にちは</span></p>'
+    );
+    expect(lines[0]?.translation).toBe('こんにちは');
+
+    const arabic = parseTtml(
+      '<p begin="1" end="3"><span begin="1" end="2">x</span>' +
+        '<span ttm:role="x-translation">مرحبا</span>' +
+        '<span ttm:role="x-translation">بالعالم</span></p>'
+    );
+    expect(arabic[0]?.translation).toBe('مرحبا بالعالم');
+  });
+});
+
+describe('document size limit', () => {
+  it('counts UTF-8 bytes, not UTF-16 code units', () => {
+    expect(utf8ByteLength('abc')).toBe(3);
+    expect(utf8ByteLength('é')).toBe(2);
+    expect(utf8ByteLength('歌')).toBe(3);
+    expect(utf8ByteLength('😀')).toBe(4);
+  });
+
+  it('rejects a document that is under the limit in code units but over it in bytes', () => {
+    const emoji = '😀'.repeat(MAX_LYRICS_DOCUMENT_BYTES / 4 + 1);
+    expect(emoji.length).toBeLessThan(MAX_LYRICS_DOCUMENT_BYTES);
+    expect(parseTimedLyrics(emoji, 'track-1')).toBeNull();
   });
 });
 

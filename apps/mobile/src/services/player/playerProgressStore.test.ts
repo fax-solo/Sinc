@@ -22,9 +22,26 @@ describe('usePlayerProgressStore', () => {
     expect(usePlayerProgressStore.getState()).toMatchObject({ positionMs: 0, durationMs: 0 });
   });
 
-  it('resets to zero', () => {
-    usePlayerProgressStore.setState({ positionMs: 5000, durationMs: 300000 });
+  it('marks explicit seeks but not ordinary progress ticks', () => {
+    usePlayerProgressStore.setState({ positionMs: 0, durationMs: 300000, seekSerial: 0 });
+    usePlayerProgressStore.getState().setProgress(500, 300000);
+    expect(usePlayerProgressStore.getState().seekSerial).toBe(0);
+    usePlayerProgressStore.getState().markSeek(30_000);
+    expect(usePlayerProgressStore.getState()).toMatchObject({
+      positionMs: 30_000,
+      seekSerial: 1,
+    });
+    usePlayerProgressStore.getState().markSeek(-5);
+    expect(usePlayerProgressStore.getState()).toMatchObject({ positionMs: 0, seekSerial: 2 });
+  });
+
+  it('resets to zero and invalidates smoothing anchors', () => {
+    usePlayerProgressStore.setState({ positionMs: 5000, durationMs: 300000, seekSerial: 7 });
     usePlayerProgressStore.getState().reset();
-    expect(usePlayerProgressStore.getState()).toMatchObject({ positionMs: 0, durationMs: 0 });
+    expect(usePlayerProgressStore.getState()).toMatchObject({
+      positionMs: 0,
+      durationMs: 0,
+      seekSerial: 8,
+    });
   });
 });

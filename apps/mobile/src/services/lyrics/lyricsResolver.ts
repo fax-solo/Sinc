@@ -2,10 +2,16 @@
  * Keyless-first lyrics resolution chain.
  *
  * Providers are independent modules with their own timeouts and failure
- * semantics. Word-level sources (AMLL TTML DB, Spicy Lyrics when the user has
- * configured a key) are preferred over line-synced ones, and LRCLIB remains the
- * dependable line-synced / plain fallback. A provider that has nothing never
- * prevents the remaining providers from being checked.
+ * semantics. The policy is explicit:
+ *
+ * 1. Prefer genuine word timing over line timing, and line timing over plain.
+ * 2. Try the dependable line/plain sources (LRCLIB) first so something is
+ *    always held, then the word-capable community sources (AMLL, then Spicy).
+ * 3. Stop as soon as word-synced lyrics are held. On this client Spicy cannot
+ *    run at all (no supported credential for a native app), so AMLL word timing
+ *    is the best result available and skipping Spicy is not skipping a
+ *    configured provider.
+ * 4. Never replace a better held result with a worse one.
  *
  * A total transport failure throws, so the store does not stamp a week-long
  * negative cache entry after a network blip.
@@ -17,7 +23,7 @@ import { fetchSpicyLyrics } from '../providers/spicyLyrics';
 import { providerFetchJson } from '../providers/http';
 import { useLyricsSources } from './lyricsSources';
 import { pickBestLyricsCandidate } from './matchLyricsCandidate';
-import { synchronizationLevel } from './lyricSync';
+import { lyricsQualityRank } from './lyricSync';
 
 const NETEASE_TIMEOUT_MS = 5_000;
 const OVH_TIMEOUT_MS = 5_000;
@@ -49,22 +55,18 @@ interface ProviderAttempt {
 
 interface LyricsProvider {
   readonly name: string;
+  /** Providers that can produce word/syllable timing. */
+  readonly wordCapable?: boolean;
   fetch(track: CanonicalTrack): Promise<ProviderAttempt>;
 }
 
-/** 0 = miss, 1 = plain, 2 = line-synced, 3 = word-synced. */
-function lyricsRank(lyrics: TrackLyrics | null): number {
-  if (!lyrics || lyrics.provider === 'none') return 0;
-  const level = synchronizationLevel(lyrics);
-  if (level === 'word') return 3;
-  if (level === 'line') return 2;
-  return lyrics.lines.length > 0 || lyrics.plain ? 1 : 0;
-}
-
-function prefer(current: TrackLyrics | null, candidate: TrackLyrics | null): TrackLyrics | null {
+export function preferLyrics(
+  current: TrackLyrics | null,
+  candidate: TrackLyrics | null
+): TrackLyrics | null {
   if (!candidate) return current;
   if (!current) return candidate;
-  return lyricsRank(candidate) > lyricsRank(current) ? candidate : current;
+  return lyricsQualityRank(candidate) > lyricsQualityRank(current) ? candidate : current;
 }
 
 const lrclibProvider: LyricsProvider = {
@@ -81,6 +83,7 @@ const lrclibProvider: LyricsProvider = {
 
 const amllProvider: LyricsProvider = {
   name: 'amll-ttml-db',
+  wordCapable: true,
   async fetch(track) {
     if (!useLyricsSources.getState().amllEnabled) return { lyrics: null, answered: false };
     const lyrics = await fetchAmllLyrics(track);
@@ -88,8 +91,13 @@ const amllProvider: LyricsProvider = {
   },
 };
 
+/**
+ * Kept in the chain for a future server-backed deployment. On Android it is a
+ * no-op: `fetchSpicyLyrics` never reads a credential and never requests.
+ */
 const spicyProvider: LyricsProvider = {
   name: 'spicy-lyrics',
+  wordCapable: true,
   async fetch(track) {
     const lyrics = await fetchSpicyLyrics(track);
     return { lyrics, answered: lyrics != null };
@@ -182,7 +190,10 @@ const lyricsOvhProvider: LyricsProvider = {
   },
 };
 
-/** Resolution order. Word-capable providers are tried before line-only ones. */
+/**
+ * Resolution order. LRCLIB first for a dependable fallback, then the
+ * word-capable community sources, then line/plain-only sources.
+ */
 const PROVIDERS: LyricsProvider[] = [
   lrclibProvider,
   amllProvider,
@@ -190,6 +201,9 @@ const PROVIDERS: LyricsProvider[] = [
   neteaseProvider,
   lyricsOvhProvider,
 ];
+
+/** The actual order, for documentation and tests (never a second list). */
+export const LYRICS_PROVIDER_ORDER = PROVIDERS.map((provider) => provider.name);
 
 /**
  * Best available lyrics for a track, or null when nothing definitive is known.
@@ -205,17 +219,16 @@ export async function resolveLyrics(track: CanonicalTrack): Promise<TrackLyrics 
     const attempt = await provider.fetch(track);
     answered = answered || attempt.answered;
     if (!attempt.lyrics) continue;
-    best = prefer(best, attempt.lyrics);
-    // Genuine word timing wins outright; line/plain results keep the loop
-    // going only when a later provider might do better.
-    if (lyricsRank(best) >= 3) return best;
-    if (lyricsRank(best) >= 2 && provider === lrclibProvider) {
-      // A line-synced LRCLIB hit still allows the word-capable providers to
-      // try; the fallback is already held in `best`.
-      continue;
-    }
-    if (lyricsRank(best) >= 2 && provider !== amllProvider && provider !== spicyProvider) {
-      return best;
+    best = preferLyrics(best, attempt.lyrics);
+    // Word timing is the best result any provider can return: stop.
+    if (lyricsQualityRank(best) >= 3) return best;
+    // A line-synced result keeps the loop going only while a later provider
+    // could still return word timing.
+    if (lyricsQualityRank(best) >= 2 && !provider.wordCapable) {
+      const remainingWordCapable = PROVIDERS.slice(PROVIDERS.indexOf(provider) + 1).some(
+        (next) => next.wordCapable
+      );
+      if (!remainingWordCapable) return best;
     }
   }
 

@@ -4,13 +4,27 @@
  * the cache eagerly, and the lyrics screen falls back to the cache before
  * hitting the network. Per-track sync offsets let the user nudge lyric
  * timing to match the audio.
+ *
+ * Cached entries are not final: a line-synced document can be upgraded to a
+ * word-synced one when a better provider answer arrives. Upgrades are bounded
+ * by a per-quality cooldown (and a short failure cooldown), re-checked when the
+ * source settings change, and never downgrade or overwrite a user import.
  */
 import { create } from 'zustand';
-import type { CanonicalTrack, LyricLine, LyricWord, TrackLyrics } from '@sinc/shared';
+import type {
+  CanonicalTrack,
+  LyricLine,
+  LyricsAttribution,
+  LyricWord,
+  TrackLyrics,
+} from '@sinc/shared';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
+import { safeExternalUrl } from '../../utils/externalUrl';
 import { track as trackAnalytics } from '../analytics/analytics';
 import { parseTimedLyrics } from './importLyrics';
 import { resolveLyrics } from './lyricsResolver';
+import { useLyricsSources } from './lyricsSources';
+import { lyricsQualityRank } from './lyricSync';
 
 export const SYNC_STEP_MS = 250;
 export const SYNC_MAX_MS = 5000;
@@ -19,6 +33,9 @@ export const SYNC_MAX_MS = 5000;
 export const MAX_CACHED_LINES = 2000;
 export const MAX_WORDS_PER_LINE = 500;
 
+/** Provider name marking lyrics the user imported; never auto-replaced. */
+export const IMPORTED_PROVIDER = 'imported';
+
 interface LyricsState {
   cache: Record<string, TrackLyrics>;
   loading: Record<string, boolean>;
@@ -26,7 +43,7 @@ interface LyricsState {
   offsets: Record<string, number>;
   getCached: (trackId: string) => TrackLyrics | null;
   getOffset: (trackId: string) => number;
-  /** Resolves (and caches) lyrics for a track, skipping fresh misses. */
+  /** Resolves (and caches) lyrics for a track, refreshing stale lower-quality entries. */
   loadLyrics: (track: CanonicalTrack) => Promise<TrackLyrics | null>;
   /**
    * Sequences low-priority warm-ups (queue-ahead) so several future tracks
@@ -130,12 +147,7 @@ export function sanitizeLyrics(value: unknown, fallbackTrackId = ''): TrackLyric
     return { trackId, provider, synced: false, lines: [] };
   }
 
-  const attribution =
-    raw.attribution &&
-    typeof raw.attribution === 'object' &&
-    typeof raw.attribution.provider === 'string'
-      ? raw.attribution
-      : undefined;
+  const attribution = sanitizeAttribution(raw.attribution);
   const confidence = finite(raw.confidence);
 
   return {
@@ -157,6 +169,38 @@ function readOffsets(): Record<string, number> {
   return storage.getObject<Record<string, number>>(STORAGE_KEYS.LYRICS_OFFSETS) ?? {};
 }
 
+function attributionPerson(value: unknown): { name: string; url?: string } | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const person = value as { name?: unknown; url?: unknown };
+  if (typeof person.name !== 'string' || !person.name.trim()) return undefined;
+  const url = safeExternalUrl(typeof person.url === 'string' ? person.url : undefined);
+  return { name: person.name.trim(), ...(url ? { url } : {}) };
+}
+
+/**
+ * Validates cached attribution. Uploader/maker credit is community-only: a
+ * commercial source never renders it, even if a corrupt cache or backup tries.
+ */
+function sanitizeAttribution(value: unknown): LyricsAttribution | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const raw = value as Partial<LyricsAttribution>;
+  if (typeof raw.provider !== 'string' || !raw.provider.trim()) return undefined;
+  const source = typeof raw.source === 'string' && raw.source ? raw.source : undefined;
+  const sourceVia = typeof raw.sourceVia === 'string' && raw.sourceVia ? raw.sourceVia : undefined;
+  const sourceUrl = safeExternalUrl(raw.sourceUrl);
+  const community = source === undefined || source === 'spicy_lyrics';
+  const uploader = community ? attributionPerson(raw.uploader) : undefined;
+  const maker = community ? attributionPerson(raw.maker) : undefined;
+  return {
+    provider: raw.provider.trim(),
+    ...(sourceUrl ? { sourceUrl } : {}),
+    ...(source ? { source } : {}),
+    ...(sourceVia ? { sourceVia } : {}),
+    ...(uploader ? { uploader } : {}),
+    ...(maker ? { maker } : {}),
+  };
+}
+
 function persistOffsets(offsets: Record<string, number>): void {
   storage.setObject(STORAGE_KEYS.LYRICS_OFFSETS, offsets);
 }
@@ -171,8 +215,127 @@ export const LYRICS_MISS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** Upper bound on cached entries; oldest track ids are evicted past this. */
 export const LYRICS_CACHE_MAX = 400;
 
+/** How long a cached entry of a given quality is left alone before a recheck. */
+export const LYRICS_REFRESH_COOLDOWN_MS = {
+  /** Static/plain text: cheap to improve, but not on every screen open. */
+  plain: 6 * 60 * 60 * 1000,
+  /** Line-synced: word timing may exist upstream. */
+  line: 12 * 60 * 60 * 1000,
+} as const;
+
+/** A transport failure gets a short cool-down, not a week-long miss stamp. */
+export const LYRICS_REFRESH_FAILURE_COOLDOWN_MS = 60 * 1000;
+
+export interface LyricsRefreshStamp {
+  at: number;
+  /** Quality rank of the cached entry when we last asked. */
+  rank: number;
+  /** Source-configuration revision at that time. */
+  revision: number;
+  outcome: 'ok' | 'failed';
+}
+
 function readMisses(): Record<string, number> {
   return storage.getObject<Record<string, number>>(STORAGE_KEYS.LYRICS_MISSES) ?? {};
+}
+
+function readRefreshStamps(): Record<string, LyricsRefreshStamp> {
+  return storage.getObject<Record<string, LyricsRefreshStamp>>(STORAGE_KEYS.LYRICS_REFRESHES) ?? {};
+}
+
+function writeRefreshStamp(trackId: string, stamp: LyricsRefreshStamp): void {
+  const stamps = readRefreshStamps();
+  stamps[trackId] = stamp;
+  const entries = Object.entries(stamps);
+  if (entries.length > LYRICS_CACHE_MAX) {
+    entries.sort((a, b) => b[1].at - a[1].at);
+    storage.setObject(
+      STORAGE_KEYS.LYRICS_REFRESHES,
+      Object.fromEntries(entries.slice(0, LYRICS_CACHE_MAX))
+    );
+    return;
+  }
+  storage.setObject(STORAGE_KEYS.LYRICS_REFRESHES, stamps);
+}
+
+function forgetRefreshStamp(trackId: string): void {
+  const stamps = readRefreshStamps();
+  if (stamps[trackId] === undefined) return;
+  delete stamps[trackId];
+  storage.setObject(STORAGE_KEYS.LYRICS_REFRESHES, stamps);
+}
+
+/** User-imported lyrics are authoritative until the user replaces them. */
+export function isProtectedLyrics(lyrics: TrackLyrics | null | undefined): boolean {
+  return lyrics?.provider === IMPORTED_PROVIDER;
+}
+
+/**
+ * Whether a cached entry should be served as-is or rechecked. Pure so the
+ * policy (cooldowns, settings revision, protected imports, negative cache) can
+ * be tested without the store or the network.
+ */
+export function shouldRefreshLyrics(input: {
+  existing: TrackLyrics | null;
+  missAt?: number;
+  stamp?: LyricsRefreshStamp;
+  revision: number;
+  now: number;
+}): boolean {
+  const { existing, missAt, stamp, revision, now } = input;
+  if (!existing) {
+    if (missAt && now - missAt < LYRICS_MISS_TTL_MS) return false;
+    return true;
+  }
+  if (isProtectedLyrics(existing)) return false;
+
+  const rank = lyricsQualityRank(existing);
+  if (rank >= 3) return false;
+
+  // A cached miss is governed by the negative-cache TTL, unless the source
+  // configuration changed (a newly enabled provider may have lyrics now).
+  // A transport failure must not extend that TTL.
+  if (rank === 0) {
+    if (stamp && stamp.revision !== revision) return true;
+    if (missAt && now - missAt < LYRICS_MISS_TTL_MS) return false;
+    return true;
+  }
+
+  const stampFresh = stamp != null;
+  if (stampFresh) {
+    if (stamp.outcome === 'failed' && now - stamp.at < LYRICS_REFRESH_FAILURE_COOLDOWN_MS) {
+      return false;
+    }
+    // A settings change is an explicit reason to re-check, even inside the
+    // normal cooldown.
+    if (stamp.revision !== revision) return true;
+  }
+
+  const cooldown = rank === 2 ? LYRICS_REFRESH_COOLDOWN_MS.line : LYRICS_REFRESH_COOLDOWN_MS.plain;
+  if (stampFresh && now - stamp.at < cooldown) return false;
+  return true;
+}
+
+/** Evicts the oldest ids past the cap so one JSON write never grows without limit. */
+function boundedCache(cache: Record<string, TrackLyrics>): Record<string, TrackLyrics> {
+  const keys = Object.keys(cache);
+  if (keys.length <= LYRICS_CACHE_MAX) return cache;
+  return Object.fromEntries(
+    keys.slice(keys.length - LYRICS_CACHE_MAX).map((key) => [key, cache[key] as TrackLyrics])
+  );
+}
+
+/**
+ * Invalidates in-flight resolutions for one track. Clearing or importing
+ * lyrics bumps it, so a slow request that finishes later cannot restore data
+ * the user just removed or replace a file they just imported.
+ */
+const loadGenerations: Record<string, number> = {};
+
+function bumpLoadGeneration(trackId: string): number {
+  const next = (loadGenerations[trackId] ?? 0) + 1;
+  loadGenerations[trackId] = next;
+  return next;
 }
 
 export const useLyricsStore = create<LyricsState>()((set, get) => ({
@@ -185,52 +348,100 @@ export const useLyricsStore = create<LyricsState>()((set, get) => ({
   getOffset: (trackId) => get().offsets[trackId] ?? 0,
 
   loadLyrics: async (track) => {
-    const existing = get().cache[track.id];
-    if (existing && existing.lines.length > 0) return existing;
-    // Plain-only lyrics are not a miss: keep trying so a synced version can
-    // replace them later instead of being suppressed for a week.
-    if (existing && existing.lines.length === 0 && !existing.plain) {
-      const missedAt = readMisses()[track.id] ?? 0;
-      if (Date.now() - missedAt < LYRICS_MISS_TTL_MS) return existing;
-    }
-    if (get().loading[track.id]) return null;
+    const existing = get().cache[track.id] ?? null;
+    const revision = useLyricsSources.getState().revision;
+    const now = Date.now();
+    const refreshable = shouldRefreshLyrics({
+      existing,
+      missAt: readMisses()[track.id],
+      stamp: readRefreshStamps()[track.id],
+      revision,
+      now,
+    });
+    if (!refreshable) return existing;
+    // A refresh is already running: keep the cached lyrics (never return null
+    // and make the screen think the track has none).
+    if (get().loading[track.id]) return existing;
 
+    const generation = loadGenerations[track.id] ?? 0;
     set({ loading: { ...get().loading, [track.id]: true } });
     try {
       const resolved = await resolveLyrics(track);
-      const lyrics = resolved ? sanitizeLyrics(resolved, track.id) : null;
-      if (!lyrics) return null;
-      const grown = { ...get().cache, [track.id]: lyrics };
-      // Bound the blob: evict oldest ids past the cap so one JSON write
-      // never grows without limit.
-      const keys = Object.keys(grown);
-      const nextCache =
-        keys.length > LYRICS_CACHE_MAX
-          ? Object.fromEntries(keys.slice(keys.length - LYRICS_CACHE_MAX).map((k) => [k, grown[k]]))
-          : grown;
-      set({ cache: nextCache });
-      storage.setObject(STORAGE_KEYS.LYRICS, nextCache);
-      const misses = readMisses();
-      if (lyrics.lines.length > 0 || lyrics.plain) {
-        trackAnalytics('lyrics:matched', track.id, { synced: lyrics.synced });
+      const incoming = resolved ? sanitizeLyrics(resolved, track.id) : null;
+
+      // The user cleared or imported lyrics while this request was in flight.
+      if ((loadGenerations[track.id] ?? 0) !== generation) {
+        return get().cache[track.id] ?? null;
+      }
+
+      const latest = get().cache[track.id] ?? null;
+      const incomingRank = lyricsQualityRank(incoming);
+      const latestRank = lyricsQualityRank(latest);
+
+      if (incoming && incomingRank > latestRank) {
+        const nextCache = boundedCache({ ...get().cache, [track.id]: incoming });
+        set({ cache: nextCache });
+        storage.setObject(STORAGE_KEYS.LYRICS, nextCache);
+        const misses = readMisses();
         if (misses[track.id] !== undefined) {
           delete misses[track.id];
           storage.setObject(STORAGE_KEYS.LYRICS_MISSES, misses);
         }
-      } else {
-        // Genuine "no lyrics exist" - the provider only reports this when
-        // LRCLIB itself answered, so stamping the week-long negative cache
-        // here is safe. Transport failures throw instead of reaching this
-        // branch, so a weak-network blip never silences a track for 7 days.
-        misses[track.id] = Date.now();
-        storage.setObject(STORAGE_KEYS.LYRICS_MISSES, misses);
-        trackAnalytics('lyrics:missed', track.id);
+        writeRefreshStamp(track.id, {
+          at: now,
+          rank: incomingRank,
+          revision,
+          outcome: 'ok',
+        });
+        trackAnalytics('lyrics:matched', track.id, { synced: incoming.synced });
+        return incoming;
       }
-      return lyrics;
-    } catch {
+
+      if (latest && latestRank > 0) {
+        // No upgrade arrived: keep the better cached copy and cool down so the
+        // same lower-quality answer is not requested on every screen open.
+        writeRefreshStamp(track.id, {
+          at: now,
+          rank: latestRank,
+          revision,
+          outcome: 'ok',
+        });
+        return latest;
+      }
+
+      if (incoming) {
+        // A definitive miss with nothing cached: keep it and stamp the
+        // negative cache exactly like before.
+        const nextCache = boundedCache({ ...get().cache, [track.id]: incoming });
+        set({ cache: nextCache });
+        storage.setObject(STORAGE_KEYS.LYRICS, nextCache);
+        const misses = readMisses();
+        misses[track.id] = now;
+        storage.setObject(STORAGE_KEYS.LYRICS_MISSES, misses);
+        writeRefreshStamp(track.id, { at: now, rank: 0, revision, outcome: 'ok' });
+        trackAnalytics('lyrics:missed', track.id);
+        return incoming;
+      }
+
+      // No definitive lyrics object: preserve the old behaviour of not
+      // stamping a miss (the resolver may have had nothing to say).
       return null;
+    } catch {
+      // Transport failure: keep any cached lyrics and use a short cool-down
+      // instead of the week-long negative cache.
+      writeRefreshStamp(track.id, {
+        at: now,
+        rank: lyricsQualityRank(get().cache[track.id] ?? existing),
+        revision,
+        outcome: 'failed',
+      });
+      return get().cache[track.id] ?? existing;
     } finally {
-      set({ loading: { ...get().loading, [track.id]: false } });
+      // Only the load that owns the current generation may clear the flag; a
+      // superseded request must not hide a newer one's spinner.
+      if ((loadGenerations[track.id] ?? 0) === generation) {
+        set({ loading: { ...get().loading, [track.id]: false } });
+      }
     }
   },
 
@@ -238,10 +449,11 @@ export const useLyricsStore = create<LyricsState>()((set, get) => ({
     let warmed = 0;
     for (let index = 0; index < tracks.length && warmed < Math.max(0, maxAhead); index += 1) {
       const next = tracks[index];
+      if (!next) continue;
       const state = get();
       const existing = state.cache[next.id];
       if (existing && (existing.lines.length > 0 || existing.plain)) continue;
-      if (existing && existing.lines.length === 0) {
+      if (existing && existing.lines.length === 0 && !existing.plain) {
         const missedAt = readMisses()[next.id] ?? 0;
         if (Date.now() - missedAt < LYRICS_MISS_TTL_MS) continue;
       }
@@ -254,29 +466,33 @@ export const useLyricsStore = create<LyricsState>()((set, get) => ({
   },
 
   clearLyrics: (trackId) => {
+    bumpLoadGeneration(trackId);
     const nextCache = { ...get().cache };
     delete nextCache[trackId];
-    set({ cache: nextCache });
+    set({ cache: nextCache, loading: { ...get().loading, [trackId]: false } });
     storage.setObject(STORAGE_KEYS.LYRICS, nextCache);
     const misses = readMisses();
     if (misses[trackId] !== undefined) {
       delete misses[trackId];
       storage.setObject(STORAGE_KEYS.LYRICS_MISSES, misses);
     }
+    forgetRefreshStamp(trackId);
   },
 
   importTimedLyrics: (trackId, raw) => {
     const parsed = parseTimedLyrics(raw, trackId);
     const imported = parsed ? sanitizeLyrics(parsed, trackId) : null;
     if (!imported) return false;
-    const nextCache = { ...get().cache, [trackId]: imported };
-    set({ cache: nextCache });
+    bumpLoadGeneration(trackId);
+    const nextCache = boundedCache({ ...get().cache, [trackId]: imported });
+    set({ cache: nextCache, loading: { ...get().loading, [trackId]: false } });
     storage.setObject(STORAGE_KEYS.LYRICS, nextCache);
     const misses = readMisses();
     if (misses[trackId] !== undefined) {
       delete misses[trackId];
       storage.setObject(STORAGE_KEYS.LYRICS_MISSES, misses);
     }
+    forgetRefreshStamp(trackId);
     return true;
   },
 

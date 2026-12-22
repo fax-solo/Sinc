@@ -499,6 +499,16 @@ describe('buildBackupPayload', () => {
     expect(storage.getString('sinc.lock.pin')).toBe('pin-hash-secret');
   });
 
+  it('never exports a legacy Spicy credential from lyrics source storage', () => {
+    storage.setString(
+      STORAGE_KEYS.LYRICS_SOURCES,
+      JSON.stringify({ state: { amllEnabled: true, spicyLyricsKey: 'sl_sk_backup_leak' } })
+    );
+    const serialized = JSON.stringify(buildBackupPayload());
+    expect(serialized).not.toContain('sl_sk_');
+    expect(BACKUP_EXCLUDED_STORAGE_KEYS).toContain(STORAGE_KEYS.LYRICS_SOURCES);
+  });
+
   it('defaults missing lock-related fields on normalize and strips injected lock data', () => {
     const normalized = normalizeBackupPayload({
       ...rawV2Payload(),

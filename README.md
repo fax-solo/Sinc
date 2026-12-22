@@ -126,10 +126,11 @@ Sinc is crafted with a quiet, refined dark-charcoal foundation (`#0B0F0E`), emer
 
 ### 🎤 Synchronized Real-Time Lyrics
 
-- **Millisecond Precision**: Powered by the open LRCLIB database, automatically scrolling line-by-line as the song plays.
+- **Millisecond Precision**: LRCLIB line sync plus word-level AMLL TTML DB and imported TTML/enhanced LRC, scrolling with the song as it plays.
 - **Interactive Line Seeking**: Tap any lyric line in the full-screen view to seek directly to that exact moment in the track.
 - **Linguistic Normalization (Arabic & Multi-Lingual)**: Normalizes Arabic character variants (Alef `أ/إ/آ` $\to$ `ا`, Yeh `ى` $\to$ `ي`, Teh Marbuta `ة` $\to$ `ه`) and strips diacritics (tashkeel) so Arabic and Middle Eastern tracks match lyrics reliably.
 - **Plain Text Fallback**: Displays static lyrics whenever synchronized time stamps are not available.
+- **No Client-Side API Secrets**: Spicy Lyrics is unavailable in the Android app because its API has no supported credential for a native client (server keys must stay on a server; browser keys only work through the web SDK). Sinc never stores one on the device.
 
 ---
 

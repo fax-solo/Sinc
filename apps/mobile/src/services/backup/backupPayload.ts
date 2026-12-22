@@ -36,7 +36,9 @@ export const BACKUP_VERSION = 2;
  * state, PIN hash/salt, attempt counters and biometric secret are deliberately
  * excluded so a restored app starts with the lock disabled until the user
  * re-enables it. Biometric credentials live in the platform keychain and are
- * never read here either.
+ * never read here either. Lyrics source settings are excluded too: older
+ * builds kept a Spicy API key there, and a credential must never travel in a
+ * backup file.
  */
 export const BACKUP_EXCLUDED_STORAGE_KEYS = [
   STORAGE_KEYS.LOCK,
@@ -44,6 +46,7 @@ export const BACKUP_EXCLUDED_STORAGE_KEYS = [
   'sinc.lock.pin',
   'sinc.lock.attempts',
   'sinc.lock.lockoutUntil',
+  STORAGE_KEYS.LYRICS_SOURCES,
 ] as const;
 
 export interface BackupCustomAvatar {

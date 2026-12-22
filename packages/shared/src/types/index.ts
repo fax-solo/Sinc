@@ -194,10 +194,14 @@ export interface LyricLine {
 
 /** Where a lyric document came from, for on-screen credit. */
 export interface LyricsAttribution {
-  /** Human-readable provider name, e.g. "Spicy Lyrics". */
+  /** Human-readable provider name, e.g. "Spicy Lyrics" or "Apple Music". */
   provider: string;
   /** Provider or repository link. */
   sourceUrl?: string;
+  /** Raw source identifier from the provider (e.g. "spicy_lyrics"). */
+  source?: string;
+  /** Raw intermediary identifier when the provider reports one. */
+  sourceVia?: string;
   uploader?: { name: string; url?: string };
   maker?: { name: string; url?: string };
 }
