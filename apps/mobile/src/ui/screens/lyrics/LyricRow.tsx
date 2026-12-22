@@ -6,6 +6,7 @@ import { memo } from 'react';
 import { Pressable } from 'react-native';
 import type { LyricLine } from '@sinc/shared';
 import { Text } from '../../components/Text';
+import { isShapingSensitive } from './karaokeText';
 
 /** Lines fade with distance from the active one, like a spotlight. */
 export function fadeFor(distance: number): number {
@@ -70,7 +71,7 @@ export const LyricRow = memo(function LyricRow({
           fontWeight: experimental ? '800' : '700',
           textAlign: align,
           color: `rgba(255,255,255,${opacity.toFixed(3)})`,
-          ...(experimental ? { letterSpacing: -0.2 } : {}),
+          ...(experimental && !isShapingSensitive(displayText) ? { letterSpacing: -0.2 } : {}),
           ...(fontFamily ? { fontFamily } : {}),
         }}
       >

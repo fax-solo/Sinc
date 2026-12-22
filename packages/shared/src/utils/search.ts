@@ -411,8 +411,9 @@ export function rankNamedEntities<T>(
  * "Did you mean" over a local vocabulary (library, downloads, followed
  * artists...). Only tokens long enough for a typo to be meaningful are
  * corrected, and only when the match is clearly better than the input.
- * Returns null when nothing should change, so callers never issue a
- * redundant provider request.
+ * Prefixes/extensions are different words, not misspellings, and an exact
+ * vocabulary spelling always wins. Returns null when nothing should change,
+ * so callers never issue a redundant provider request.
  */
 export function suggestSpelling(
   query: string,
@@ -436,17 +437,29 @@ export function suggestSpelling(
   let changed = false;
   const corrected = tokens.map((token) => {
     if (token.length < 4) return token;
+    // The word already exists as spelled: never "correct" it away.
+    if (candidates.has(token)) return token;
     let best = token;
-    let bestSimilarity = 0.8;
+    let bestSimilarity = 0;
+    let secondSimilarity = 0;
     for (const candidate of candidates) {
       if (Math.abs(candidate.length - token.length) > 2) continue;
+      // Partial words and extensions are not misspellings here: a vocabulary
+      // has no provider evidence to justify expanding "light" to "lights".
+      if (candidate.startsWith(token) || token.startsWith(candidate)) continue;
       const similarity = tokenSimilarity(token, candidate);
       if (similarity > bestSimilarity) {
+        secondSimilarity = bestSimilarity;
         bestSimilarity = similarity;
         best = candidate;
+      } else if (similarity > secondSimilarity) {
+        secondSimilarity = similarity;
       }
     }
-    if (best !== token) changed = true;
+    if (bestSimilarity <= 0.8) return token;
+    // Two equally plausible spellings are ambiguous: do not guess.
+    if (bestSimilarity - secondSimilarity < 0.05) return token;
+    changed = true;
     return best;
   });
 
@@ -837,14 +850,43 @@ export function deriveQueryCorrection(
   candidates: Iterable<CorrectionCandidate>,
   vocabulary?: Iterable<string>
 ): QueryCorrection | null {
-  const tokens = normalizeText(query).split(' ').filter(Boolean);
+  const queryNorm = normalizeText(query);
+  const tokens = queryNorm.split(' ').filter(Boolean);
   if (tokens.length === 0) return null;
 
   const counts = new Map<string, number>();
   const popularity = new Map<string, number>();
   const positions = new Map<string, number>();
+  // Whole phrases are kept separately: a multi-word typo is best explained
+  // against a complete candidate title/artist, not one token at a time.
+  const phrases = new Map<
+    string,
+    { text: string; popularity: number; position: number; count: number }
+  >();
+  // The query itself was returned by a provider (or exists in the library):
+  // its spelling is real, so phrase correction must never rewrite it.
+  let exactPhraseSeen = false;
   const addText = (text: string, pop?: number, position?: number) => {
-    for (const token of normalizeText(text).split(' ')) {
+    const norm = normalizeText(text);
+    if (!norm) return;
+    if (norm === queryNorm) {
+      exactPhraseSeen = true;
+    } else {
+      const phrase = phrases.get(norm);
+      if (phrase) {
+        phrase.count += 1;
+        if (pop !== undefined) phrase.popularity = Math.max(phrase.popularity, pop);
+        if (position !== undefined) phrase.position = Math.min(phrase.position, position);
+      } else {
+        phrases.set(norm, {
+          text: text.trim(),
+          popularity: pop ?? 0.5,
+          position: position ?? Number.POSITIVE_INFINITY,
+          count: 1,
+        });
+      }
+    }
+    for (const token of norm.split(' ')) {
       if (token.length < 4) continue;
       counts.set(token, (counts.get(token) ?? 0) + 1);
       if (pop !== undefined) popularity.set(token, Math.max(popularity.get(token) ?? 0, pop));
@@ -862,15 +904,55 @@ export function deriveQueryCorrection(
 
   // A provider's own order is meaningful but decays fast: #1 is strong
   // evidence, #20 barely matters.
-  const positionScore = (token: string): number => {
-    const position = positions.get(token);
-    return position === undefined ? 0 : Math.exp(-position / 8);
-  };
+  const positionScore = (position: number | undefined): number =>
+    position === undefined || !Number.isFinite(position) ? 0 : Math.exp(-position / 8);
   // Missing popularity is neutral (0.5), matching the ranking lift.
   const popularityScore = (token: string): number =>
     popularity.has(token) ? (popularity.get(token) ?? 0) : 0.5;
   const evidence = (similarity: number, token: string): number =>
-    similarity + 0.8 * popularityScore(token) + 0.5 * positionScore(token);
+    similarity + 0.8 * popularityScore(token) + 0.5 * positionScore(positions.get(token));
+
+  /**
+   * Whole-query correction against same-length phrases. This is what turns
+   * "blnding lghts" into "Blinding Lights" when each token alone is too short
+   * or too ambiguous to correct safely. Requires a unique, strong winner:
+   * two equally close phrases mean the query is ambiguous, not misspelled.
+   */
+  const derivePhraseCorrection = (): QueryCorrection | null => {
+    if (tokens.length < 2 || queryNorm.length < 6 || exactPhraseSeen) return null;
+    let best: { text: string; score: number; similarity: number } | undefined;
+    let runnerUp = 0;
+    for (const [norm, info] of phrases) {
+      const phraseTokens = norm.split(' ').filter(Boolean);
+      // Never collapse or invent words: the phrase must keep the same shape.
+      if (phraseTokens.length !== tokens.length) continue;
+      const maxLen = Math.max(queryNorm.length, norm.length);
+      const budget = maxLen <= 8 ? 1 : maxLen <= 14 ? 2 : maxLen <= 22 ? 3 : 4;
+      if (Math.abs(norm.length - queryNorm.length) > budget) continue;
+      const distance = damerauLevenshteinDistance(queryNorm, norm, budget);
+      if (distance === 0 || distance > budget) continue;
+      const similarity = 1 - distance / maxLen;
+      if (similarity < 0.84) continue;
+      const score =
+        similarity +
+        0.8 * info.popularity +
+        0.5 * positionScore(Number.isFinite(info.position) ? info.position : undefined);
+      if (!best || score > best.score) {
+        runnerUp = best?.score ?? 0;
+        best = { text: info.text, score, similarity };
+      } else if (score > runnerUp) {
+        runnerUp = score;
+      }
+    }
+    if (!best) return null;
+    if (runnerUp > 0 && best.score - runnerUp < 0.05) return null;
+    return {
+      corrected: best.text,
+      confidence: Math.min(1, Math.max(0.35, 0.35 + (best.similarity - 0.84) * 4)),
+      from: query.trim(),
+      to: best.text,
+    };
+  };
 
   let correctedAny = false;
   let confidenceSum = 0;
@@ -884,37 +966,58 @@ export function deriveQueryCorrection(
     const literalEvidence = (counts.has(token) ? evidence(1, token) : 1) + 0.02;
     let bestToken = token;
     let bestScore = 0;
+    let secondScore = 0;
     for (const [candidate, count] of counts) {
       if (candidate === token) continue;
       if (Math.abs(candidate.length - token.length) > 2) continue;
-      // Partial words and extensions are not misspellings.
-      if (candidate.startsWith(token) || token.startsWith(candidate)) continue;
+      // Partial words are not misspellings. Extensions are allowed only with
+      // strong provider evidence: "مكانكك" -> "مكانك" is a typo, while
+      // expanding "blind" to "blinding" just because it is a prefix is not.
+      const prefixRelation = candidate.startsWith(token) || token.startsWith(candidate);
+      if (prefixRelation) {
+        const shorter = Math.min(token.length, candidate.length);
+        const strongEvidence =
+          count >= 2 ||
+          positionScore(positions.get(candidate)) >= 0.5 ||
+          (popularity.get(candidate) ?? 0) >= 0.7;
+        if (Math.abs(candidate.length - token.length) > 2 || shorter < 5 || !strongEvidence) {
+          continue;
+        }
+      }
       const maxLen = Math.max(token.length, candidate.length);
       const budget = typoBudget(maxLen);
       if (budget === 0) continue;
       const distance = damerauLevenshteinDistance(token, candidate, budget);
       if (distance === 0 || distance > budget) continue;
       const similarity = 1 - distance / maxLen;
+      // Short words need a near-perfect match: one edit in five letters is
+      // usually a different word ("hello" vs "halo").
       if (similarity <= 0.8) continue;
-      // Evidence: repeated spelling, a single edit on a long word, or a
-      // clearly more popular candidate than the literal token.
+      // Evidence: repeated spelling, a single edit on a long word, a clearly
+      // more popular candidate, or a high provider position.
       const support =
         count >= 2 ||
         (distance === 1 && Math.min(token.length, candidate.length) >= 6) ||
-        (popularity.get(candidate) ?? 0) >= (popularity.get(token) ?? 0) + 0.2;
+        (popularity.get(candidate) ?? 0) >= (popularity.get(token) ?? 0) + 0.2 ||
+        positionScore(positions.get(candidate)) >= 0.5;
       if (!support) continue;
       const score = evidence(similarity, candidate);
       if (score <= literalEvidence) continue;
       if (score > bestScore) {
+        secondScore = bestScore;
         bestScore = score;
         bestToken = candidate;
+      } else if (score > secondScore) {
+        secondScore = score;
       }
     }
+    // Two spellings explain the typo equally well: keep the original.
+    if (bestToken !== token && bestScore - secondScore < 0.05) return token;
     if (bestToken !== token) {
       correctedAny = true;
       // Confidence is the evidence margin over the literal spelling, not the
       // raw score: a barely-better candidate must not act like a certain one.
-      const margin = Math.max(0, bestScore - literalEvidence);
+      const margin = Math.max(0, bestScore - Math.max(literalEvidence, secondScore));
       confidenceSum += Math.min(1, margin * 6);
       confidenceCount += 1;
       if (!strongest || bestScore > strongest.score) {
@@ -923,6 +1026,11 @@ export function deriveQueryCorrection(
     }
     return bestToken;
   });
+
+  // A complete phrase match is more specific than token patches ("blnding
+  // lghts" -> "Blinding Lights" instead of "blinding lghts").
+  const phraseCorrection = derivePhraseCorrection();
+  if (phraseCorrection) return phraseCorrection;
 
   if (!correctedAny || !strongest) return null;
   const chosen: { from: string; to: string; score: number } = strongest;

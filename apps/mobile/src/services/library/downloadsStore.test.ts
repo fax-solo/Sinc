@@ -1387,6 +1387,22 @@ describe('downloadsStore (local)', () => {
     expect(useDownloadsStore.getState().getDownload('itunes:1')?.phase).toBe('completed');
   });
 
+  it('increments the attempt generation so stale reports are identifiable', async () => {
+    const t = track('itunes:generation');
+    findArchive.mockResolvedValue(null);
+    ytMock.available.mockReturnValue(false);
+    await useDownloadsStore.getState().downloadTrack(t);
+    const first = useDownloadsStore.getState().getDownload('itunes:generation');
+    expect(first?.phase).toBe('failed');
+    expect(first?.attemptGeneration).toBe(1);
+
+    ytMock.available.mockReturnValue(true);
+    await useDownloadsStore.getState().retryDownload(jobIdForTrack(t));
+    const second = useDownloadsStore.getState().getDownload('itunes:generation');
+    expect(second?.phase).toBe('completed');
+    expect(second?.attemptGeneration).toBe(2);
+  });
+
   it('formats transfer speeds for display', () => {
     expect(formatSpeed(null)).toBeNull();
     expect(formatSpeed(0)).toBeNull();

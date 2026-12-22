@@ -4,6 +4,7 @@ import { normalizeText } from '@sinc/shared';
 import { musicApi, type SearchResults, type SearchType } from '../../api/music';
 import { getCachedSearch, setCachedSearch } from '../../api/resultCache';
 import { mergeSearchPages } from './mergeSearchPages';
+import { initialDataUpdatedAtFor, shouldKeepPreviousSearchResults } from './searchCachePolicy';
 import { track } from '../../services/analytics/analytics';
 import { MIN_QUERY_CHARS } from './searchStore';
 
@@ -45,7 +46,9 @@ export function useSearch(
       // with a thinner partial.
       const streamPartials =
         page === 1 && !signal.aborted && queryClient.getQueryData(queryKey) === undefined;
-      const results = await musicApi.search(trimmed, type, signal, {
+      const existingFirstPage =
+        queryClient.getQueryData<InfiniteData<SearchResults>>(queryKey)?.pages[0];
+      const fetched = await musicApi.search(trimmed, type, signal, {
         page,
         mode,
         ...(streamPartials
@@ -60,7 +63,14 @@ export function useSearch(
             }
           : {}),
       });
-      if (!signal.aborted && page === 1) {
+      // A partial refresh is not allowed to downgrade a complete page that is
+      // already on screen (or cached): keep the good rows, provider failures
+      // are retried on the next mount.
+      const results =
+        page === 1 && !signal.aborted && shouldKeepPreviousSearchResults(existingFirstPage, fetched)
+          ? (existingFirstPage as SearchResults)
+          : fetched;
+      if (!signal.aborted && page === 1 && results === fetched) {
         setCachedSearch(normalizedKey, type, results, mode);
       }
       const total =
@@ -83,7 +93,10 @@ export function useSearch(
       return nextPage !== undefined ? nextPage + 1 : undefined;
     },
     initialData: cached ? { pages: [cached.data], pageParams: [1] } : undefined,
-    initialDataUpdatedAt: cached?.at,
+    // Complete cache entries stay fresh for five minutes; partial ones are
+    // immediately stale so reopening the search refreshes them in the
+    // background while the cached rows remain visible.
+    initialDataUpdatedAt: initialDataUpdatedAtFor(cached),
     enabled: ready,
     staleTime: 5 * 60 * 1000,
     retry: 1,

@@ -151,6 +151,11 @@ export interface DownloadRecord {
   publishedName?: string;
   /** Actual MediaStore URI; preferred over name-based cleanup. */
   publishedUri?: string;
+  /**
+   * Monotonic attempt counter for this job. A report from a superseded
+   * attempt is identifiable instead of being mistaken for the latest one.
+   */
+  attemptGeneration?: number;
 }
 
 /**
@@ -1169,6 +1174,7 @@ export const useDownloadsStore = create<DownloadsState>()(
               retryAt: undefined,
               allowEngine,
               requestType,
+              attemptGeneration: (existing?.attemptGeneration ?? 0) + 1,
             },
             ...get().downloads.filter((d) => d.jobId !== jobId),
           ];

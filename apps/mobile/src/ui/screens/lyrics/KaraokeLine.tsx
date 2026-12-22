@@ -19,6 +19,7 @@ import {
   wordStateAt,
 } from '../../../services/lyrics/lyricSync';
 import { useSmoothedPosition } from './useSmoothedPosition';
+import { highlightSegments, interpolateAlpha, isShapingSensitive } from './karaokeText';
 
 export interface KaraokeStyleOptions {
   wordAnimation: boolean;
@@ -40,28 +41,6 @@ const GLOW: Record<KaraokeStyleOptions['activeWordIntensity'], { radius: number;
 const UPCOMING = 'rgba(255,255,255,0.30)';
 const UPCOMING_EXPERIMENTAL = 'rgba(255,255,255,0.42)';
 const SUNG = '#FFFFFF';
-
-function splitGraphemes(text: string): string[] {
-  const Segmenter = (
-    Intl as unknown as {
-      Segmenter?: new (
-        locale?: string,
-        options?: { granularity: string }
-      ) => { segment(input: string): Iterable<{ segment: string }> };
-    }
-  ).Segmenter;
-  if (Segmenter) {
-    try {
-      return Array.from(
-        new Segmenter(undefined, { granularity: 'grapheme' }).segment(text),
-        (part) => part.segment
-      );
-    } catch {
-      // Fall through to code points.
-    }
-  }
-  return Array.from(text);
-}
 
 type WordStatus = 'sung' | 'current' | 'upcoming';
 
@@ -120,13 +99,22 @@ const WordUnit = memo(function WordUnit({
     return <RNText style={[{ color: accent }, shadow]}>{text}</RNText>;
   }
 
-  const letters = splitGraphemes(text);
-  const scaled = Math.min(1, Math.max(0, fraction)) * letters.length;
-  const cut = Math.min(letters.length, Math.floor(scaled));
-  const sub = cut < letters.length ? scaled - cut : 1;
-  const sung = letters.slice(0, cut).join('');
-  const current = letters[cut] ?? '';
-  const pending = letters.slice(cut + 1).join('');
+  // Arabic and other joining scripts must never be split into per-letter
+  // Text nodes: each fragment would lose its contextual glyph forms. Animate
+  // the whole word's colour instead, keeping the run shaped by the platform.
+  if (isShapingSensitive(text)) {
+    const alpha = interpolateAlpha(fraction, 0.45, 1);
+    const color = experimental
+      ? `rgba(255,255,255,${alpha.toFixed(3)})`
+      : highlightStyle === 'fill'
+        ? `rgba(30, 215, 96, ${alpha.toFixed(3)})`
+        : `rgba(255,255,255,${alpha.toFixed(3)})`;
+    return <RNText style={[{ color }, shadow]}>{text}</RNText>;
+  }
+
+  const segments = highlightSegments(text, fraction);
+  if (!segments) return <RNText style={[{ color: accent }, shadow]}>{text}</RNText>;
+  const { sung, current, pending, sub } = segments;
 
   const currentColor = experimental
     ? `rgba(255,255,255,${(0.45 + 0.55 * sub).toFixed(3)})`
@@ -255,16 +243,11 @@ export function KaraokeLine({
 
   const lineFill = useMemo(() => {
     if (wordSynced) return null;
-    const letters = splitGraphemes(displayText);
-    const scaled = Math.min(1, Math.max(0, progress)) * letters.length;
-    const cut = Math.min(letters.length, Math.floor(scaled));
-    return {
-      sung: letters.slice(0, cut).join(''),
-      current: letters[cut] ?? '',
-      pending: letters.slice(cut + 1).join(''),
-      sub: cut < letters.length ? scaled - cut : 0,
-    };
+    return highlightSegments(displayText, progress);
   }, [wordSynced, displayText, progress]);
+  // Arabic (and other joining scripts) cannot be split for a progressive fill:
+  // render the complete line and interpolate its colour instead.
+  const wholeRunLine = !wordSynced && isShapingSensitive(displayText);
 
   const glow = GLOW[options.activeWordIntensity];
   const lineHeight = Math.round(fontSize * (experimental ? 1.22 : 1.28));
@@ -307,7 +290,9 @@ export function KaraokeLine({
             fontWeight: experimental ? '900' : '800',
             textAlign: align,
             ...(fontFamily ? { fontFamily } : {}),
-            ...(experimental ? { letterSpacing: -0.4 } : {}),
+            // Letter spacing breaks Arabic joining; only apply it to runs the
+            // platform shapes per character anyway.
+            ...(experimental && !isShapingSensitive(displayText) ? { letterSpacing: -0.4 } : {}),
             color: '#FFFFFF',
             textShadowColor: 'rgba(255,255,255,0.18)',
             textShadowOffset: { width: 0, height: 0 },
@@ -324,6 +309,23 @@ export function KaraokeLine({
               baseColor={upcomingColor}
               experimental={experimental}
             />
+          ) : wholeRunLine ? (
+            <RNText
+              style={{
+                color: reduceMotion
+                  ? '#FFFFFF'
+                  : experimental
+                    ? `rgba(255,255,255,${interpolateAlpha(progress).toFixed(3)})`
+                    : `rgba(30, 215, 96, ${interpolateAlpha(progress, 0.35, 1).toFixed(3)})`,
+                textShadowColor: experimental
+                  ? `rgba(255,255,255,${glow.alpha})`
+                  : `rgba(30, 215, 96, ${glow.alpha})`,
+                textShadowOffset: { width: 0, height: 0 },
+                textShadowRadius: glow.radius,
+              }}
+            >
+              {displayText}
+            </RNText>
           ) : (
             <>
               <RNText style={{ color: SUNG }}>{lineFill?.sung}</RNText>

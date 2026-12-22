@@ -110,29 +110,63 @@ export function isAudioMismatchError(err: unknown): boolean {
   return errorMatches(err, AUDIO_MISMATCH_CODES);
 }
 
-interface ParsedValidationDiagnostic {
+export interface ParsedDownloadDiagnostic {
+  status?: string;
   reason?: string;
   fileReadable?: boolean;
   hasAudioStream?: boolean;
+  metadataAvailable?: boolean;
+  /** Catalog duration in seconds, when the native validator knew it. */
+  sourceDurationSec?: number;
+  /** Duration the native probe actually read from the downloaded file. */
+  downloadedDurationSec?: number;
+  differenceSec?: number;
+  differencePercentage?: number;
+  validationPolicy?: string;
+  message?: string;
 }
 
-/** Native rejects `DOWNLOAD_UNVERIFIED` with the diagnostic JSON as message. */
-function parseValidationDiagnostic(err: unknown): ParsedValidationDiagnostic {
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+/**
+ * Native rejects `DOWNLOAD_UNVERIFIED` with the validation diagnostic JSON as
+ * the message. Parse it tolerantly: an app-upgrade boundary means the bridge
+ * may hand us a truncated or older shape, and the user-facing category must
+ * still be right.
+ */
+export function parseDownloadDiagnostic(err: unknown): ParsedDownloadDiagnostic {
   const message = err instanceof Error ? err.message : String(err ?? '');
   const start = message.indexOf('{');
   if (start >= 0) {
     try {
       const parsed = JSON.parse(message.slice(start)) as Record<string, unknown>;
       return {
+        status: typeof parsed.status === 'string' ? parsed.status : undefined,
         reason: typeof parsed.reason === 'string' ? parsed.reason : undefined,
         fileReadable: typeof parsed.fileReadable === 'boolean' ? parsed.fileReadable : undefined,
         hasAudioStream:
           typeof parsed.hasAudioStream === 'boolean' ? parsed.hasAudioStream : undefined,
+        metadataAvailable:
+          typeof parsed.metadataAvailable === 'boolean' ? parsed.metadataAvailable : undefined,
+        sourceDurationSec: finiteNumber(parsed.sourceDuration),
+        downloadedDurationSec: finiteNumber(parsed.downloadedDuration),
+        differenceSec: finiteNumber(parsed.difference),
+        differencePercentage: finiteNumber(parsed.differencePercentage),
+        validationPolicy:
+          typeof parsed.validationPolicy === 'string' ? parsed.validationPolicy : undefined,
+        message: typeof parsed.message === 'string' ? parsed.message : undefined,
       };
     } catch {
       // Fall through to the tolerant field scan below.
     }
   }
+  const numberField = (name: string): number | undefined => {
+    const match = new RegExp(`"${name}"\\s*:\\s*(-?[0-9.]+)`).exec(message);
+    const value = match ? Number(match[1]) : Number.NaN;
+    return Number.isFinite(value) ? value : undefined;
+  };
   const reason = /"reason"\s*:\s*"([^"]+)"/.exec(message)?.[1];
   const fileReadable = /"fileReadable"\s*:\s*(true|false)/.exec(message)?.[1];
   const hasAudioStream = /"hasAudioStream"\s*:\s*(true|false)/.exec(message)?.[1];
@@ -140,6 +174,10 @@ function parseValidationDiagnostic(err: unknown): ParsedValidationDiagnostic {
     reason,
     fileReadable: fileReadable === undefined ? undefined : fileReadable === 'true',
     hasAudioStream: hasAudioStream === undefined ? undefined : hasAudioStream === 'true',
+    sourceDurationSec: numberField('sourceDuration'),
+    downloadedDurationSec: numberField('downloadedDuration'),
+    differenceSec: numberField('difference'),
+    differencePercentage: numberField('differencePercentage'),
   };
 }
 
@@ -174,7 +212,7 @@ export function classifyDownloadFailure(err: unknown): DownloadFailureCategory {
     lower.includes('download_unverified') ||
     lower.startsWith('{')
   ) {
-    const diagnostic = parseValidationDiagnostic(err);
+    const diagnostic = parseDownloadDiagnostic(err);
     switch (diagnostic.reason) {
       case 'ffprobe_failure':
       case 'missing_metadata':
@@ -244,7 +282,7 @@ export function downloadFailureMessage(err: unknown, category: DownloadFailureCa
     case 'METADATA_UNAVAILABLE':
       return 'The audio downloaded, but its duration metadata could not be read. It will not be downloaded again automatically.';
     case 'DURATION_MISMATCH': {
-      const diagnostic = parseValidationDiagnostic(err);
+      const diagnostic = parseDownloadDiagnostic(err);
       const detail = diagnostic.reason?.replace(/_/g, ' ');
       return detail
         ? `The downloaded audio length does not match this song (${detail}).`

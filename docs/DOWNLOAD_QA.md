@@ -27,6 +27,23 @@ adb logcat -s ReactNativeJS SincDownloads SincDownloaderModule SincYtModule
 Record the device model, Android version, source (Wi-Fi/mobile), track name and
 approximate file size for every failure.
 
+## 0. Capturing a failure report
+
+A failed row has a **Details** action next to Retry/Remove. It opens the system
+share sheet with a sanitized report that can be pasted into an issue:
+
+- job id and attempt generation (which attempt failed, not just the song);
+- pipeline stage, provider, failure category and whether it is retryable;
+- HTTP status, validation reason and expected/actual duration when the native
+  layer reported them;
+- downloaded byte count, verification state and whether publication happened;
+- the categorized user message.
+
+The report never contains signed URLs, authorization headers, API keys, local
+file paths or MediaStore URIs. Retry the song first: a transient 5xx/429 or a
+dropped connection is expected to recover automatically, and a second failure
+is much more informative than the first.
+
 ## 1. Authorized sources and matching
 
 - [ ] An Internet Archive track downloads through the native direct path and

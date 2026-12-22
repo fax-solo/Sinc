@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CanonicalTrack } from '@sinc/shared';
+import type { CanonicalArtist, CanonicalTrack } from '@sinc/shared';
 import { clearAllProviderCaches, PROVIDER_CACHE_TTL_MS } from '../providers/cache';
 import { audius } from '../providers/audius';
 import { deezer } from '../providers/deezer';
@@ -21,6 +21,66 @@ function track(
     durationMs: 259_000,
     providerIds: { [provider]: id },
     explicit: false,
+  };
+}
+
+function artist(
+  id: string,
+  provider: 'itunes' | 'deezer' | 'audius',
+  name = 'After Dark'
+): CanonicalArtist {
+  return { id: `${provider}:${id}`, name, providerIds: { [provider]: id }, genres: [] };
+}
+
+function categoryMocks() {
+  return {
+    tracks: {
+      itunes: vi.spyOn(itunes, 'searchTracks').mockResolvedValue([track('t1', 'itunes')]),
+      deezer: vi.spyOn(deezer, 'searchTracks').mockResolvedValue([track('t2', 'deezer')]),
+      audius: vi.spyOn(audius, 'searchTracks').mockResolvedValue([]),
+    },
+    artists: {
+      itunes: vi.spyOn(itunes, 'searchArtists').mockResolvedValue([artist('a1', 'itunes')]),
+      deezer: vi.spyOn(deezer, 'searchArtists').mockResolvedValue([]),
+      audius: vi.spyOn(audius, 'searchArtists').mockResolvedValue([]),
+    },
+    albums: {
+      itunes: vi.spyOn(itunes, 'searchAlbums').mockResolvedValue([
+        {
+          id: 'itunes:al1',
+          title: 'After Dark',
+          artist: artist('al1', 'itunes'),
+          trackCount: 8,
+          providerIds: { itunes: 'al1' },
+          type: 'album',
+        },
+      ]),
+      deezer: vi.spyOn(deezer, 'searchAlbums').mockResolvedValue([
+        {
+          id: 'deezer:al2',
+          title: 'After Dark',
+          artist: artist('al2', 'deezer'),
+          trackCount: 8,
+          providerIds: { deezer: 'al2' },
+          type: 'album',
+        },
+      ]),
+    },
+    playlists: {
+      deezer: vi.spyOn(deezer, 'searchPlaylists').mockResolvedValue([
+        {
+          id: 'deezer:p1',
+          name: 'After Dark',
+          owner: { id: 'u1', name: 'Sinc' },
+          isCollaborative: false,
+          trackCount: 12,
+          providerIds: { deezer: 'p1' },
+          createdAt: '',
+          updatedAt: '',
+        },
+      ]),
+      audius: vi.spyOn(audius, 'searchPlaylists').mockResolvedValue([]),
+    },
   };
 }
 
@@ -449,5 +509,228 @@ describe('searchEngine', () => {
     expect(first.tracks?.data.map((entry) => entry.track.id)).toEqual(
       second.tracks?.data.map((entry) => entry.track.id)
     );
+  });
+
+  it('live search keeps All and Songs tracks-only', async () => {
+    const mocks = categoryMocks();
+
+    const all = await searchCatalog('After Dark', 'all', undefined, { mode: 'live' });
+    expect(mocks.tracks.itunes).toHaveBeenCalledTimes(1);
+    expect(mocks.artists.itunes).not.toHaveBeenCalled();
+    expect(mocks.artists.deezer).not.toHaveBeenCalled();
+    expect(mocks.albums.deezer).not.toHaveBeenCalled();
+    expect(mocks.playlists.deezer).not.toHaveBeenCalled();
+    expect(all.tracks?.data.length).toBeGreaterThan(0);
+    expect(all.artists).toBeUndefined();
+    expect(all.albums).toBeUndefined();
+    expect(all.playlists).toBeUndefined();
+
+    clearAllProviderCaches();
+    resetSearchEngineState();
+    mocks.tracks.itunes.mockClear();
+    mocks.artists.itunes.mockClear();
+    const songs = await searchCatalog('After Dark', 'tracks', undefined, { mode: 'live' });
+    expect(mocks.tracks.itunes).toHaveBeenCalledTimes(1);
+    expect(mocks.artists.itunes).not.toHaveBeenCalled();
+    expect(songs.tracks?.data.length).toBeGreaterThan(0);
+  });
+
+  it('live search fetches the selected Artists category', async () => {
+    const mocks = categoryMocks();
+
+    const results = await searchCatalog('After Dark', 'artists', undefined, { mode: 'live' });
+
+    expect(mocks.artists.itunes).toHaveBeenCalledTimes(1);
+    expect(mocks.artists.deezer).toHaveBeenCalledTimes(1);
+    expect(mocks.artists.audius).toHaveBeenCalledTimes(1);
+    expect(mocks.tracks.itunes).not.toHaveBeenCalled();
+    expect(mocks.albums.deezer).not.toHaveBeenCalled();
+    expect(mocks.playlists.deezer).not.toHaveBeenCalled();
+    expect(results.artists?.data[0]?.name).toBe('After Dark');
+    expect(results.tracks).toBeUndefined();
+  });
+
+  it('live search fetches the selected Albums category', async () => {
+    const mocks = categoryMocks();
+
+    const results = await searchCatalog('After Dark', 'albums', undefined, { mode: 'live' });
+
+    expect(mocks.albums.itunes).toHaveBeenCalledTimes(1);
+    expect(mocks.albums.deezer).toHaveBeenCalledTimes(1);
+    expect(mocks.tracks.itunes).not.toHaveBeenCalled();
+    expect(mocks.artists.deezer).not.toHaveBeenCalled();
+    expect(mocks.playlists.deezer).not.toHaveBeenCalled();
+    expect(results.albums?.data.length).toBeGreaterThan(0);
+    expect(results.tracks).toBeUndefined();
+  });
+
+  it('live search fetches the selected Playlists category', async () => {
+    const mocks = categoryMocks();
+
+    const results = await searchCatalog('After Dark', 'playlists', undefined, { mode: 'live' });
+
+    expect(mocks.playlists.deezer).toHaveBeenCalledTimes(1);
+    expect(mocks.playlists.audius).toHaveBeenCalledTimes(1);
+    expect(mocks.tracks.itunes).not.toHaveBeenCalled();
+    expect(mocks.artists.deezer).not.toHaveBeenCalled();
+    expect(mocks.albums.deezer).not.toHaveBeenCalled();
+    expect(results.playlists?.data[0]?.name).toBe('After Dark');
+    expect(results.tracks).toBeUndefined();
+  });
+
+  it('full search still fetches every category', async () => {
+    const mocks = categoryMocks();
+
+    const results = await searchCatalog('After Dark', 'all', undefined, { mode: 'full' });
+
+    expect(mocks.tracks.itunes).toHaveBeenCalled();
+    expect(mocks.artists.deezer).toHaveBeenCalled();
+    expect(mocks.albums.deezer).toHaveBeenCalled();
+    expect(mocks.playlists.deezer).toHaveBeenCalled();
+    expect(results.tracks).toBeDefined();
+    expect(results.artists).toBeDefined();
+    expect(results.albums).toBeDefined();
+    expect(results.playlists).toBeDefined();
+  });
+
+  it('cancels a live category request when the category changes', async () => {
+    const mocks = categoryMocks();
+    let releaseArtists: ((value: CanonicalArtist[]) => void) | undefined;
+    const artistGate = new Promise<CanonicalArtist[]>((resolve) => {
+      releaseArtists = resolve;
+    });
+    mocks.artists.itunes.mockImplementation(() => artistGate);
+    mocks.artists.deezer.mockImplementation(() => artistGate);
+    mocks.artists.audius.mockImplementation(() => artistGate);
+
+    const controller = new AbortController();
+    const liveArtists = searchCatalog('After Dark', 'artists', controller.signal, {
+      mode: 'live',
+    });
+    const albums = searchCatalog('After Dark', 'albums', undefined, { mode: 'live' });
+
+    controller.abort();
+    await expect(liveArtists).resolves.toEqual({});
+
+    const albumResults = await albums;
+    expect(albumResults.albums?.data.length).toBeGreaterThan(0);
+
+    releaseArtists?.([]);
+    await Promise.resolve();
+  });
+
+  it('submitting a full query while a live request runs keeps the full results', async () => {
+    const mocks = categoryMocks();
+    let releaseTracks: ((value: CanonicalTrack[]) => void) | undefined;
+    const trackGate = new Promise<CanonicalTrack[]>((resolve) => {
+      releaseTracks = resolve;
+    });
+    mocks.tracks.itunes.mockImplementation(() => trackGate);
+    mocks.tracks.deezer.mockImplementation(() => trackGate);
+    mocks.tracks.audius.mockImplementation(() => trackGate);
+
+    const controller = new AbortController();
+    const live = searchCatalog('After Dark', 'tracks', controller.signal, { mode: 'live' });
+    const full = searchCatalog('After Dark', 'all', undefined, { mode: 'full' });
+
+    controller.abort();
+    await expect(live).resolves.toEqual({});
+
+    releaseTracks?.([track('t1', 'itunes')]);
+    const results = await full;
+    expect(results.tracks?.data.length).toBeGreaterThan(0);
+    expect(results.artists).toBeDefined();
+  });
+
+  it('retrieves a multi-word typo through one corrected provider round', async () => {
+    const target = {
+      ...track('bl', 'itunes', 'Blinding Lights'),
+      artists: [{ id: 'a-weeknd', name: 'The Weeknd', providerIds: {}, genres: [] }],
+    };
+    const itunesMock = vi
+      .spyOn(itunes, 'searchTracks')
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([target]);
+    vi.spyOn(deezer, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+
+    const results = await searchCatalog('blnding lghts', 'tracks', undefined, {
+      vocabulary: () => ['Blinding Lights'],
+    });
+
+    expect(itunesMock).toHaveBeenCalledTimes(2);
+    expect(itunesMock.mock.calls[1]?.[0]).toBe('Blinding Lights');
+    expect(results.tracks?.data[0]?.track.title).toBe('Blinding Lights');
+    expect(results.correction).toEqual({
+      original: 'blnding lghts',
+      corrected: 'Blinding Lights',
+    });
+  });
+
+  it('fails gracefully without provider results or vocabulary', async () => {
+    const itunesMock = vi.spyOn(itunes, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(deezer, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+
+    const results = await searchCatalog('zzzqqq', 'tracks');
+
+    expect(itunesMock).toHaveBeenCalledTimes(1);
+    expect(results.correction).toBeUndefined();
+    expect(results.tracks?.data).toEqual([]);
+  });
+
+  it('keeps an exact spelling unchanged', async () => {
+    const pool = mamasotaPool();
+    const itunesMock = vi.spyOn(itunes, 'searchTracks').mockResolvedValue(pool);
+    vi.spyOn(deezer, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+
+    const results = await searchCatalog('MamaZota', 'tracks');
+
+    expect(results.correction).toBeUndefined();
+    expect(itunesMock).toHaveBeenCalledTimes(1);
+    expect(results.tracks?.data[0]?.track.title).toBe('MamaZota');
+  });
+
+  it('corrects a misspelled artist name from provider candidates', async () => {
+    vi.spyOn(itunes, 'searchArtists').mockResolvedValue([]);
+    vi.spyOn(deezer, 'searchArtists').mockResolvedValue([artist('a1', 'deezer', 'Arlene MC')]);
+    vi.spyOn(audius, 'searchArtists').mockResolvedValue([]);
+
+    const results = await searchCatalog('arlen mc', 'artists');
+
+    expect(results.artists?.data[0]?.name).toBe('Arlene MC');
+  });
+
+  it('retrieves an Arabic typo from provider candidates', async () => {
+    vi.spyOn(itunes, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(deezer, 'searchTracks').mockResolvedValue([track('ar', 'deezer', 'مكانك')]);
+    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+
+    const results = await searchCatalog('مكانكك', 'tracks');
+
+    expect(results.tracks?.data[0]?.track.title).toBe('مكانك');
+    expect(results.correction?.corrected).toBe('مكانك');
+  });
+
+  it('keeps track results when only the artist category fails', async () => {
+    vi.spyOn(itunes, 'searchTracks').mockResolvedValue([track('t1', 'itunes')]);
+    vi.spyOn(deezer, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(itunes, 'searchArtists').mockResolvedValue([]);
+    vi.spyOn(deezer, 'searchArtists').mockRejectedValue(
+      new ProviderError('artist endpoint down', 503, 'unavailable')
+    );
+    vi.spyOn(audius, 'searchArtists').mockResolvedValue([]);
+    vi.spyOn(itunes, 'searchAlbums').mockResolvedValue([]);
+    vi.spyOn(deezer, 'searchAlbums').mockResolvedValue([]);
+    vi.spyOn(deezer, 'searchPlaylists').mockResolvedValue([]);
+    vi.spyOn(audius, 'searchPlaylists').mockResolvedValue([]);
+
+    const results = await searchCatalog('After Dark', 'all', undefined, { mode: 'full' });
+
+    expect(results.tracks?.data.length).toBeGreaterThan(0);
+    expect(results.partial).toBe(true);
+    expect(results.providers?.deezer?.error).toContain('artist endpoint down');
   });
 });

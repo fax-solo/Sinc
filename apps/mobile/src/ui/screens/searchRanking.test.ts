@@ -78,4 +78,15 @@ describe('rankSearchTracks', () => {
     );
     expect(result.rows[0]?.track.id).toBe('1');
   });
+
+  it('downranks a disliked track without removing it', () => {
+    const result = rankSearchTracks(
+      [track('1', 'After Dark', 'Mr.Kitty'), track('2', 'After Dark', 'Other')],
+      'After Dark',
+      signals({ thumbsDownTrackIds: new Set(['2']) }),
+      true
+    );
+    expect(result.rows[0]?.track.id).toBe('1');
+    expect(result.rows.map((row) => row.track.id)).toContain('2');
+  });
 });

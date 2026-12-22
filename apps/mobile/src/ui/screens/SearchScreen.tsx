@@ -1056,7 +1056,8 @@ export function SearchScreen() {
                 >
                   <Ionicons name="sparkles-outline" size={14} color={colors.textMuted} />
                   <Text variant="small" style={{ color: colors.textSecondary, flex: 1 }}>
-                    Showing results for “{data.correction.corrected}”
+                    Showing results for “{data.correction.corrected}” · searched “
+                    {data.correction.original}”
                   </Text>
                 </View>
               ) : null}

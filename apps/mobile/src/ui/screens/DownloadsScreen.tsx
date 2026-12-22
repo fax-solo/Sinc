@@ -1,5 +1,13 @@
 import { useMemo, useState } from 'react';
-import { ActivityIndicator, FlatList, Modal, Pressable, TextInput, View } from 'react-native';
+import {
+  ActivityIndicator,
+  FlatList,
+  Modal,
+  Pressable,
+  Share,
+  TextInput,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation } from '@react-navigation/native';
@@ -19,6 +27,7 @@ import {
   type DownloadRecord,
 } from '../../services/library/downloadsStore';
 import { useDownloadProgressStore } from '../../services/library/downloadProgressStore';
+import { buildDownloadFailureReport } from '../../services/library/downloadDiagnostic';
 import { selectCurrentTrack, usePlayerStore } from '../../services/player/playerStore';
 import { playerService } from '../../services/player/PlayerService';
 import { openSongMenu } from '../songMenu/songMenuStore';
@@ -85,6 +94,16 @@ export function DownloadsScreen() {
     void pending.catch((error: unknown) => {
       toast(error instanceof Error ? error.message : 'Retry failed', 'error');
     });
+  };
+
+  /**
+   * Opens the system share sheet with a sanitized report (stage, provider,
+   * HTTP status, validation numbers - never URLs, tokens or paths). Sharing is
+   * also how the user copies it to the clipboard on Android.
+   */
+  const shareFailureReport = (record: DownloadRecord) => {
+    const message = buildDownloadFailureReport({ record });
+    void Share.share({ message }).catch(() => toast('Could not open the share sheet', 'error'));
   };
 
   const togglePause = async (record: DownloadRecord) => {
@@ -326,6 +345,11 @@ export function DownloadsScreen() {
                 </View>
               </View>
               <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.md }}>
+                <TextButton
+                  label="Details"
+                  color={colors.textSecondary}
+                  onPress={() => shareFailureReport(record)}
+                />
                 <TextButton
                   label="Remove"
                   color={colors.textSecondary}

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CanonicalTrack } from '../types/index.js';
 import {
+  deriveQueryCorrection,
   detectVersion,
   extractBaseStem,
   levenshteinDistance,
@@ -9,6 +10,7 @@ import {
   rankPersonalizedTracks,
   scoreTrack,
   stringSimilarity,
+  suggestSpelling,
 } from './search.js';
 import {
   compactText,
@@ -254,5 +256,89 @@ describe('Arabic to Latin transliteration', () => {
   it('builds consonant skeletons', () => {
     expect(transliterationKey('عمرو دياب')).toBe('mr db');
     expect(transliterationKey('Amr Diab')).toBe('mr db');
+  });
+});
+
+describe('Typo correction derivation', () => {
+  it('corrects a multi-word title typo as a whole phrase', () => {
+    const correction = deriveQueryCorrection('blnding lghts', [
+      { texts: ['Blinding Lights'], popularity: 0.9, providerPosition: 0 },
+      { texts: ['Blinding Lights (Remix)'], popularity: 0.4, providerPosition: 3 },
+    ]);
+    expect(correction?.corrected).toBe('Blinding Lights');
+    expect(correction?.confidence).toBeGreaterThan(0.3);
+  });
+
+  it('keeps an exact spelling even when a near miss is popular', () => {
+    expect(
+      deriveQueryCorrection('Mamazota', [
+        { texts: ['MamaZota'], popularity: 1, providerPosition: 0 },
+        { texts: ['Mamasota'], popularity: 0.8, providerPosition: 1 },
+      ])
+    ).toBeNull();
+  });
+
+  it('keeps an exact multi-word spelling even when a near miss exists', () => {
+    expect(
+      deriveQueryCorrection('Blinding Lights', [
+        { texts: ['Blinding Lights'], popularity: 0.8, providerPosition: 0 },
+        { texts: ['Blinding Light'], popularity: 0.9, providerPosition: 1 },
+      ])
+    ).toBeNull();
+  });
+
+  it('does not correct when two candidates are equally plausible', () => {
+    expect(
+      deriveQueryCorrection('mamazota', [{ texts: ['mamasota'] }, { texts: ['mamazoto'] }])
+    ).toBeNull();
+  });
+
+  it('does not invent a correction without provider or vocabulary evidence', () => {
+    expect(deriveQueryCorrection('mamasota', [])).toBeNull();
+    expect(deriveQueryCorrection('mamasota', [], [])).toBeNull();
+  });
+
+  it('corrects an Arabic typo without changing script', () => {
+    const correction = deriveQueryCorrection('مكانكك', [{ texts: ['مكانك'], providerPosition: 0 }]);
+    expect(correction?.corrected).toBe('مكانك');
+  });
+
+  it('leaves mixed Arabic/Latin queries alone when nothing is misspelled', () => {
+    expect(
+      deriveQueryCorrection('Amr Diab مكانك', [
+        { texts: ['Amr Diab'], providerPosition: 0 },
+        { texts: ['مكانك'], providerPosition: 1 },
+      ])
+    ).toBeNull();
+  });
+
+  it('corrects a misspelled artist name from the candidate pool', () => {
+    const correction = deriveQueryCorrection('arlen mc', [
+      { texts: ['Arlene MC'], popularity: 0.9, providerPosition: 0 },
+      { texts: ['Arlie Cole'], popularity: 0.4, providerPosition: 4 },
+    ]);
+    expect(correction?.corrected.toLowerCase()).toContain('arlene');
+  });
+});
+
+describe('Spotting suggestions from a local vocabulary', () => {
+  it('suggests a bounded fix for a two-word typo', () => {
+    expect(suggestSpelling('blnding lghts', ['Blinding Lights'])).toBe('blinding lights');
+  });
+
+  it('never shortens a word to its prefix', () => {
+    expect(suggestSpelling('blinding', ['blind'])).toBeNull();
+  });
+
+  it('keeps an exact vocabulary spelling', () => {
+    expect(suggestSpelling('weekend', ['Weekend', 'The Weeknd'])).toBeNull();
+  });
+
+  it('does not guess between two equally plausible spellings', () => {
+    expect(suggestSpelling('mamazota', ['mamasota', 'mamazoto'])).toBeNull();
+  });
+
+  it('ignores tokens too short to be meaningful', () => {
+    expect(suggestSpelling('cat', ['car', 'cut'])).toBeNull();
   });
 });

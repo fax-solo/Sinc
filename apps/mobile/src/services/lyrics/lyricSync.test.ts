@@ -50,7 +50,7 @@ describe('activeLineIndex', () => {
 });
 
 describe('normalizeWords', () => {
-  it('sorts, drops invalid rows and fills missing ends from the next start', () => {
+  it('sorts, drops invalid rows and fills missing ends with a bounded estimate', () => {
     const normalized = normalizeWords([
       word(2000),
       word(-5, 10, 'bad'),
@@ -59,9 +59,24 @@ describe('normalizeWords', () => {
       word(900, 800, 'inverted'),
     ]);
     expect(normalized.map((entry) => entry.text)).toEqual(['first', 'inverted', 'w']);
+    // The next start caps the estimate but never stretches it.
     expect(normalized[0]?.endMs).toBe(900);
-    expect(normalized[1]?.endMs).toBe(2000);
-    expect(normalized[2]?.endMs).toBeUndefined();
+    expect(normalized[1]?.endMs).toBe(1700);
+    expect(normalized[2]?.endMs).toBe(2310);
+  });
+
+  it('never stretches a word across a long silence until the next word', () => {
+    const [first] = normalizeWords([
+      word(1000, undefined, 'short'),
+      word(11_000, undefined, 'far'),
+    ]);
+    expect(first?.endMs).toBe(1000 + 240 + 5 * 70);
+    expect(first?.endMs).toBeLessThan(11_000);
+  });
+
+  it('preserves explicit ends, even a long held note', () => {
+    const [held] = normalizeWords([word(1000, 5000, 'held'), word(6000, 6500, 'next')]);
+    expect(held?.endMs).toBe(5000);
   });
 
   it('returns an empty list for missing data', () => {
@@ -101,20 +116,43 @@ describe('wordStateAt', () => {
   it('handles zero-length words without dividing by zero', () => {
     expect(wordStateAt([word(1000, 1000, 'z')], 1000)).toEqual({ index: 0, fraction: 1 });
   });
+
+  it('finishes a missing-end word instead of stretching it through silence', () => {
+    const sparse = [word(1000, undefined, 'quick'), word(11_000, 11_500, 'later')];
+    // Estimate: 1000 + 240 + 5*70 = 1590 ms.
+    expect(wordStateAt(sparse, 1200).fraction).toBeLessThan(0.5);
+    expect(wordStateAt(sparse, 2000)).toEqual({ index: 0, fraction: 1 });
+    expect(wordStateAt(sparse, 10_500)).toEqual({ index: 0, fraction: 1 });
+  });
 });
 
 describe('lineWindow / lineProgressAt', () => {
   const line: LyricLine = { timeMs: 10_000, endMs: 14_000, text: 'hello' };
 
-  it('prefers an explicit end, then the next line start, then a bounded estimate', () => {
+  it('prefers an explicit end, then a bounded estimate capped by the next line', () => {
     expect(lineWindow(line, 20_000)).toEqual({ startMs: 10_000, endMs: 14_000 });
+    // "hello" estimates to 1.2 s; a distant next line must not stretch it.
     expect(lineWindow({ timeMs: 10_000, text: 'hello' }, 20_000)).toEqual({
       startMs: 10_000,
-      endMs: 20_000,
+      endMs: 11_200,
+    });
+    // A nearby next line still caps the window.
+    expect(lineWindow({ timeMs: 10_000, text: 'a longer lyric line here' }, 10_500)).toEqual({
+      startMs: 10_000,
+      endMs: 10_500,
     });
     const estimated = lineWindow({ timeMs: 0, text: 'hello' }, undefined);
     expect(estimated.endMs).toBeGreaterThanOrEqual(1200);
     expect(estimated.endMs).toBeLessThanOrEqual(8000);
+  });
+
+  it('does not keep a completed line filling through a ten-second silence', () => {
+    const short: LyricLine = { timeMs: 2000, text: 'I would die for you' };
+    const nextStart = 12_000;
+    expect(lineProgressAt(short, 2500, nextStart)).toBeLessThan(1);
+    // The bounded estimate finishes long before the next line.
+    expect(lineProgressAt(short, 5000, nextStart)).toBe(1);
+    expect(lineProgressAt(short, 11_500, nextStart)).toBe(1);
   });
 
   it('clamps progress to 0..1', () => {

@@ -93,8 +93,9 @@ export interface SearchEngineOptions {
   page?: number;
   limit?: number;
   /**
-   * `live` is the typing mode: tracks only (local results render instantly in
-   * the UI). `full` fetches every entity type for a submitted query.
+   * `live` is the typing mode: only the currently selected category is
+   * fetched (`all` stays tracks-only). `full` fetches every entity type the
+   * submitted query asks for.
    */
   mode?: 'live' | 'full';
   /**
@@ -134,12 +135,14 @@ export async function searchCatalog(
   const suffix = `${normalized}:${page}:${fetchLimit}`;
 
   const needTracks = type === 'all' || type === 'tracks';
-  // While typing, only tracks are fetched: artists/albums/playlists cost six
-  // more provider requests for content the user isn't looking at yet.
+  // While typing, only the selected category is fetched. `all` stays
+  // tracks-only (the lightweight typing view); a specific tab (artists,
+  // albums, playlists) must still get live remote results instead of an
+  // empty shelf. A submitted query ("full") fetches every requested category.
   const full = options?.mode !== 'live';
-  const needArtists = full && (type === 'all' || type === 'artists');
-  const needAlbums = full && (type === 'all' || type === 'albums');
-  const needPlaylists = full && (type === 'all' || type === 'playlists');
+  const needArtists = type === 'artists' || (full && type === 'all');
+  const needAlbums = type === 'albums' || (full && type === 'all');
+  const needPlaylists = type === 'playlists' || (full && type === 'all');
 
   const trackTasks: Array<Promise<ProviderOutcome<CanonicalTrack[]>>> = [];
   const artistTasks: Array<Promise<ProviderOutcome<CanonicalArtist[]>>> = [];

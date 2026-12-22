@@ -56,7 +56,51 @@ function finiteTime(value: number | undefined): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-/** Valid timed words, sorted, with missing ends filled from the next start. */
+/**
+ * Display-only duration policy for a timed unit whose source gave no end.
+ *
+ * Providers that only emit word starts (plain enhanced LRC, some syllable
+ * payloads) would otherwise stretch a word until the next word begins - a
+ * ten-second instrumental gap would keep the previous word slowly filling for
+ * ten seconds, which is not what the artist sang. The estimate below is a
+ * bounded reading-speed guess, never written back to the lyrics document and
+ * never presented as genuine end timing:
+ *   - 240 ms + 70 ms per character, clamped to 300..1600 ms.
+ * An explicit `endMs` always wins; a next start can only shorten the window.
+ */
+export const MIN_ESTIMATED_WORD_MS = 300;
+export const MAX_ESTIMATED_WORD_MS = 1600;
+
+export function estimatedWordEndMs(word: Pick<LyricWord, 'timeMs' | 'text'>): number {
+  const characters = Array.from(word.text.trim()).length;
+  const duration = Math.min(
+    MAX_ESTIMATED_WORD_MS,
+    Math.max(MIN_ESTIMATED_WORD_MS, 240 + characters * 70)
+  );
+  return word.timeMs + duration;
+}
+
+/**
+ * Bounded display window for a line without an explicit end: 600 ms + 70 ms
+ * per non-space character, clamped to 1.2..8 s. The next line's start caps it,
+ * but a distant next line never stretches it.
+ */
+export const MIN_ESTIMATED_LINE_MS = 1200;
+export const MAX_ESTIMATED_LINE_MS = 8000;
+
+export function estimatedLineEndMs(line: Pick<LyricLine, 'timeMs' | 'text'>): number {
+  const letters = line.text.replace(/\s+/g, '').length;
+  return (
+    line.timeMs +
+    Math.min(MAX_ESTIMATED_LINE_MS, Math.max(MIN_ESTIMATED_LINE_MS, 600 + letters * 70))
+  );
+}
+
+/**
+ * Valid timed words, sorted, with missing ends filled by the bounded display
+ * estimate. The returned words are display copies: the source document is not
+ * modified, so an estimate can never be mistaken for provider timing later.
+ */
 export function normalizeWords(words: ReadonlyArray<LyricWord> | undefined): LyricWord[] {
   if (!words || words.length === 0) return [];
   const valid = words
@@ -69,7 +113,8 @@ export function normalizeWords(words: ReadonlyArray<LyricWord> | undefined): Lyr
     const next = valid[index + 1];
     const end = finiteTime(word.endMs);
     if (end == null || end < word.timeMs) {
-      word.endMs = next && next.timeMs > word.timeMs ? next.timeMs : undefined;
+      const estimate = estimatedWordEndMs(word);
+      word.endMs = next && next.timeMs > word.timeMs ? Math.min(next.timeMs, estimate) : estimate;
     }
   }
   return valid;
@@ -105,16 +150,21 @@ export function wordStateAt(words: ReadonlyArray<LyricWord>, positionMs: number)
   const word = words[index];
   if (!word) return { index: -1, fraction: 0 };
   const next = words[index + 1];
-  const end =
-    finiteTime(word.endMs) ?? (next && next.timeMs > word.timeMs ? next.timeMs : word.timeMs);
+  let end = finiteTime(word.endMs);
+  if (end == null || end < word.timeMs) {
+    const estimate = estimatedWordEndMs(word);
+    end = next && next.timeMs > word.timeMs ? Math.min(next.timeMs, estimate) : estimate;
+  }
   if (end <= word.timeMs) return { index, fraction: positionMs >= word.timeMs ? 1 : 0 };
   const fraction = Math.min(1, Math.max(0, (positionMs - word.timeMs) / (end - word.timeMs)));
   return { index, fraction };
 }
 
 /**
- * Visual window of a line: its explicit end, else the next line's start, else a
- * bounded estimate. Derived only for display; nothing is written back.
+ * Visual window of a line: its explicit end, else a bounded estimate capped by
+ * the next line's start. The next line can shorten the animation but never
+ * stretch it across a long instrumental gap. Derived only for display; nothing
+ * is written back.
  */
 export function lineWindow(
   line: Pick<LyricLine, 'timeMs' | 'endMs' | 'text'>,
@@ -122,11 +172,10 @@ export function lineWindow(
 ): { startMs: number; endMs: number } {
   const startMs = line.timeMs;
   const explicit = finiteTime(line.endMs);
-  const next = finiteTime(nextLineStartMs);
   if (explicit != null && explicit > startMs) return { startMs, endMs: explicit };
-  if (next != null && next > startMs) return { startMs, endMs: next };
-  const letters = line.text.replace(/\s+/g, '').length;
-  return { startMs, endMs: startMs + Math.min(8000, Math.max(1200, 600 + letters * 70)) };
+  const estimate = estimatedLineEndMs(line);
+  const next = finiteTime(nextLineStartMs);
+  return { startMs, endMs: next != null && next > startMs ? Math.min(next, estimate) : estimate };
 }
 
 /** 0..1 progress through a line, clamped. */

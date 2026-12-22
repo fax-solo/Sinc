@@ -13,7 +13,7 @@ const MAX_SEARCH_ENTRIES = 24;
 /** Cached search pages older than this are treated as misses. */
 const SEARCH_CACHE_TTL_MS = 15 * 60_000;
 
-interface CacheEntry<T> {
+export interface CacheEntry<T> {
   at: number;
   data: T;
 }
@@ -75,6 +75,14 @@ export function setCachedSearch(
   // A total provider outage must never be persisted as if it were "no results".
   if (results.allProvidersFailed) return;
   const key = searchKey(query, type, mode);
+  const existing = read<SearchResults>(key);
+  // A partial refresh (one provider down) must never downgrade a complete
+  // entry: the user would keep incomplete results for the whole TTL even
+  // after the failing provider recovers. Partial data is still stored when
+  // there is nothing better, so offline/search-again keeps useful rows.
+  if (results.partial && existing && !existing.data.partial && !existing.data.allProvidersFailed) {
+    return;
+  }
   const entry: CacheEntry<SearchResults> = { at: Date.now(), data: results };
   storage.setString(key, JSON.stringify(entry));
 
