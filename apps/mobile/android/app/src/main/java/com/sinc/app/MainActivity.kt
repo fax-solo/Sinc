@@ -1,6 +1,9 @@
 package com.sinc.app
 
 import android.os.Bundle
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
@@ -16,6 +19,47 @@ class MainActivity : ReactActivity() {
    */
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(null)
+    hideStatusBar()
+  }
+
+  /**
+   * Hiding is a per-window request: coming back from another activity (image
+   * picker, permission screen) or losing/regaining focus can restore the bar.
+   * Re-applying on resume and focus regain keeps it hidden across those
+   * transitions and across activity recreation.
+   */
+  override fun onResume() {
+    super.onResume()
+    hideStatusBar()
+  }
+
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (hasFocus) hideStatusBar()
+  }
+
+  /**
+   * Sinc is a fullscreen music app: ONLY the status bar is hidden, and the
+   * navigation bar is deliberately left visible.
+   *
+   * Why the insets controller instead of FLAG_FULLSCREEN / windowFullscreen:
+   * Android documents that adjustResize is ignored when the window has
+   * FLAG_FULLSCREEN, which would let the soft keyboard cover text fields
+   * (profile editing and onboarding both type into inputs). The insets
+   * controller hides the bar without that flag, so keyboard resizing keeps
+   * working. No other window flags are touched, and nothing is hidden on the
+   * navigation bar, so back/home/recents stay usable.
+   *
+   * This also behaves correctly on Android 15: only the top inset disappears,
+   * so react-native-safe-area-context reports a zero top inset (minus any
+   * display cutout) and screens reclaim the space without an empty gap.
+   */
+  private fun hideStatusBar() {
+    val controller: WindowInsetsControllerCompat =
+        WindowCompat.getInsetsController(window, window.decorView)
+    controller.systemBarsBehavior =
+        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    controller.hide(WindowInsetsCompat.Type.statusBars())
   }
 
   /**

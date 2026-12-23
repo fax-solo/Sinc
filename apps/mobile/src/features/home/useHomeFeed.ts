@@ -55,16 +55,10 @@ export function composeHomeSections(
     find(personalized, (section) => section.kind === 'quick-access');
   const savedSection =
     find(local, (section) => section.kind === 'tracks' && section.title === 'Saved for you') ??
-    find(
-      personalized,
-      (section) => section.kind === 'tracks' && section.title === 'Saved for you'
-    );
+    find(personalized, (section) => section.kind === 'tracks' && section.title === 'Saved for you');
   const repeatSection =
     find(local, (section) => section.kind === 'tracks' && section.title === 'On repeat') ??
-    find(
-      personalized,
-      (section) => section.kind === 'tracks' && section.title === 'On repeat'
-    );
+    find(personalized, (section) => section.kind === 'tracks' && section.title === 'On repeat');
 
   const base = personalized.length > 0 ? personalized : local;
   const rest = base.filter(
@@ -85,9 +79,7 @@ export function composeHomeSections(
     savedSection,
     repeatSection,
     ...rest,
-    ...(personalized.length === 0
-      ? global.filter((section) => section.kind !== 'mixes')
-      : []),
+    ...(personalized.length === 0 ? global.filter((section) => section.kind !== 'mixes') : []),
   ].filter((section): section is HomeSection => section != null);
 
   return dedupeSections(ordered);
@@ -203,6 +195,10 @@ export function useHomeFeed() {
   const discoveryPreference = useLibraryStore((s) => s.discoveryPreference);
   const personalizationEnabled = usePersonalizationStore((s) => s.enabled);
   const discoveryMode = usePersonalizationStore((s) => s.discoveryMode);
+  // Onboarding picks are cold-start signals for the local engine; including
+  // them in the key makes the first Home feed reflect them immediately.
+  const seedGenres = usePersonalizationStore((s) => s.initialFavoriteGenres);
+  const seedArtists = usePersonalizationStore((s) => s.initialFavoriteArtists);
   const completedDownloads = downloads.filter(
     (record) => record.phase === 'completed' && record.localUri
   ).length;
@@ -211,7 +207,7 @@ export function useHomeFeed() {
   // must refresh immediately instead of waiting for a later natural fetch.
   const libraryVersion = useMemo(
     () =>
-      `${playlists.length}:${recentlyPlayedPlaylistIds.length}:${followedArtists.length}:${followedAlbums.length}:${favoriteTracks.length}:${downloads.length}:${completedDownloads}:${Object.keys(thumbsUp).length}:${Object.keys(thumbsDown).length}:${hiddenTrackIds.length}:${hiddenArtistNames.length}:${discoveryPreference.toFixed(2)}:${personalizationEnabled}:${discoveryMode}`,
+      `${playlists.length}:${recentlyPlayedPlaylistIds.length}:${followedArtists.length}:${followedAlbums.length}:${favoriteTracks.length}:${downloads.length}:${completedDownloads}:${Object.keys(thumbsUp).length}:${Object.keys(thumbsDown).length}:${hiddenTrackIds.length}:${hiddenArtistNames.length}:${discoveryPreference.toFixed(2)}:${personalizationEnabled}:${discoveryMode}:${seedGenres.join('+')}:${seedArtists.join('+')}`,
     [
       playlists,
       recentlyPlayedPlaylistIds,
@@ -227,6 +223,8 @@ export function useHomeFeed() {
       discoveryPreference,
       personalizationEnabled,
       discoveryMode,
+      seedGenres,
+      seedArtists,
     ]
   );
 
@@ -276,13 +274,7 @@ export function useHomeFeed() {
       hiddenArtistNames
     );
     return composeHomeSections(personal, localSections, global);
-  }, [
-    personalized.data,
-    home.data,
-    localSections,
-    blockedTrackIds,
-    hiddenArtistNames,
-  ]);
+  }, [personalized.data, home.data, localSections, blockedTrackIds, hiddenArtistNames]);
 
   return {
     home,

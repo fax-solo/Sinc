@@ -27,6 +27,7 @@ import { useProfileStore } from '../../features/profile/profileStore';
 import { ProfileAvatar } from '../components/ProfileAvatar';
 import { TastePickerModal } from '../components/TastePickerModal';
 import { usePersonalizationStore } from '../../services/local/personalizationStore';
+import { useOnboardingStore } from '../../features/onboarding/onboardingStore';
 import type { RootStackParamList } from '../../app/navigation/types';
 
 function greeting(): string {
@@ -72,10 +73,14 @@ export function HomeScreen() {
   const currentTrack = usePlayerStore(selectCurrentTrack);
   const status = usePlayerStore((state) => state.status);
   const onboardingCompleted = usePersonalizationStore((state) => state.onboardingCompleted);
+  // The full first-launch flow also lives above Home; never stack the old
+  // taste picker behind it.
+  const fullOnboardingVisible = useOnboardingStore((state) => state.record?.status === 'pending');
   const [pickerDismissed, setPickerDismissed] = useState(false);
 
   const showTastePicker =
     !onboardingCompleted &&
+    !fullOnboardingVisible &&
     !pickerDismissed &&
     recentlyPlayed.length === 0 &&
     favoriteTracks.length === 0;

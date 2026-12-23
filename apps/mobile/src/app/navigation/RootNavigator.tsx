@@ -30,6 +30,7 @@ import { AddSongsScreen } from '../../ui/screens/AddSongsScreen';
 import { SongMenuHost } from '../../ui/songMenu/SongMenuHost';
 import { ToastHost } from '../../ui/components/Overlays';
 import { RestorePromptHost } from '../../ui/components/RestorePromptHost';
+import { OnboardingGate } from '../../ui/onboarding/OnboardingGate';
 import { navigationRef } from '../../ui/navigation/navigation';
 import { linking } from './linking';
 import { navigationTheme } from './navigationTheme';
@@ -71,43 +72,45 @@ const styles = StyleSheet.create({
 export function RootNavigator() {
   return (
     <LockGate>
-      <NavigationContainer ref={navigationRef} theme={navigationTheme} linking={linking}>
-        <Stack.Navigator
-          screenOptions={{
-            headerShown: false,
-            contentStyle: { backgroundColor: navigationTheme.colors.background },
-          }}
-        >
-          <Stack.Screen name="Main" component={MainTabs} />
-          <Stack.Screen
-            name="Player"
-            component={PlayerScreen}
-            options={{ animation: 'slide_from_bottom' }}
-          />
-          <Stack.Screen name="Lyrics" component={LyricsScreen} />
-          <Stack.Screen name="Queue" component={QueueScreen} />
-          <Stack.Screen name="Album" component={AlbumScreen} />
-          <Stack.Screen name="Artist" component={ArtistHubScreen} />
-          <Stack.Screen name="Playlist" component={PlaylistScreen} />
-          <Stack.Screen name="LocalPlaylist" component={LocalPlaylistScreen} />
-          <Stack.Screen name="Mix" component={MixScreen} />
-          <Stack.Screen name="Profile" component={ProfileScreen} />
-          <Stack.Screen name="EditProfile" component={EditProfileScreen} />
-          <Stack.Screen name="Appearance" component={AppearanceScreen} />
-          <Stack.Screen name="StorageDownloads" component={StorageDownloadsScreen} />
-          <Stack.Screen name="Notifications" component={NotificationsScreen} />
-          <Stack.Screen name="Downloads" component={DownloadsScreen} />
-          <Stack.Screen name="Settings" component={SettingsScreen} />
-          <Stack.Screen name="Security" component={SecurityScreen} />
-          <Stack.Screen name="About" component={AboutScreen} />
-          <Stack.Screen name="SpotifyImport" component={SpotifyImportScreen} />
-          <Stack.Screen name="RecentlyPlayed" component={RecentlyPlayedScreen} />
-          <Stack.Screen name="BrowseCategory" component={BrowseCategoryScreen} />
-          <Stack.Screen name="PlaylistEditor" component={PlaylistEditorScreen} />
-          <Stack.Screen name="AddSongs" component={AddSongsScreen} />
-        </Stack.Navigator>
-      </NavigationContainer>
-      <SongMenuHost />
+      <OnboardingGate>
+        <NavigationContainer ref={navigationRef} theme={navigationTheme} linking={linking}>
+          <Stack.Navigator
+            screenOptions={{
+              headerShown: false,
+              contentStyle: { backgroundColor: navigationTheme.colors.background },
+            }}
+          >
+            <Stack.Screen name="Main" component={MainTabs} />
+            <Stack.Screen
+              name="Player"
+              component={PlayerScreen}
+              options={{ animation: 'slide_from_bottom' }}
+            />
+            <Stack.Screen name="Lyrics" component={LyricsScreen} />
+            <Stack.Screen name="Queue" component={QueueScreen} />
+            <Stack.Screen name="Album" component={AlbumScreen} />
+            <Stack.Screen name="Artist" component={ArtistHubScreen} />
+            <Stack.Screen name="Playlist" component={PlaylistScreen} />
+            <Stack.Screen name="LocalPlaylist" component={LocalPlaylistScreen} />
+            <Stack.Screen name="Mix" component={MixScreen} />
+            <Stack.Screen name="Profile" component={ProfileScreen} />
+            <Stack.Screen name="EditProfile" component={EditProfileScreen} />
+            <Stack.Screen name="Appearance" component={AppearanceScreen} />
+            <Stack.Screen name="StorageDownloads" component={StorageDownloadsScreen} />
+            <Stack.Screen name="Notifications" component={NotificationsScreen} />
+            <Stack.Screen name="Downloads" component={DownloadsScreen} />
+            <Stack.Screen name="Settings" component={SettingsScreen} />
+            <Stack.Screen name="Security" component={SecurityScreen} />
+            <Stack.Screen name="About" component={AboutScreen} />
+            <Stack.Screen name="SpotifyImport" component={SpotifyImportScreen} />
+            <Stack.Screen name="RecentlyPlayed" component={RecentlyPlayedScreen} />
+            <Stack.Screen name="BrowseCategory" component={BrowseCategoryScreen} />
+            <Stack.Screen name="PlaylistEditor" component={PlaylistEditorScreen} />
+            <Stack.Screen name="AddSongs" component={AddSongsScreen} />
+          </Stack.Navigator>
+        </NavigationContainer>
+        <SongMenuHost />
+      </OnboardingGate>
     </LockGate>
   );
 }

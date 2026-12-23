@@ -6,23 +6,10 @@ import { Text } from './Text';
 import { PrimaryButton, TextButton } from './Buttons';
 import { colors, radii, spacing } from '../theme';
 import { usePersonalizationStore } from '../../services/local/personalizationStore';
+import { STARTER_GENRES } from '../../features/onboarding/genres';
 
-export const STARTER_GENRES = [
-  'Pop',
-  'Rock',
-  'Hip-Hop',
-  'Electronic',
-  'R&B',
-  'Indie',
-  'Alternative',
-  'Jazz',
-  'Classical',
-  'Metal',
-  'Folk',
-  'Dance',
-  'Latin',
-  'K-Pop',
-];
+// Re-exported for callers that already import the catalog from this module.
+export { STARTER_GENRES };
 
 export const STARTER_ARTISTS = [
   'The Weeknd',
@@ -127,7 +114,14 @@ export function TastePickerModal({ visible, onDismiss }: TastePickerModalProps) 
             >
               Favorite Genres
             </Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.lg }}>
+            <View
+              style={{
+                flexDirection: 'row',
+                flexWrap: 'wrap',
+                gap: spacing.xs,
+                marginBottom: spacing.lg,
+              }}
+            >
               {STARTER_GENRES.map((genre) => {
                 const active = selectedGenres.includes(genre);
                 return (
@@ -168,7 +162,14 @@ export function TastePickerModal({ visible, onDismiss }: TastePickerModalProps) 
             >
               Favorite Artists
             </Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.lg }}>
+            <View
+              style={{
+                flexDirection: 'row',
+                flexWrap: 'wrap',
+                gap: spacing.xs,
+                marginBottom: spacing.lg,
+              }}
+            >
               {STARTER_ARTISTS.map((artist) => {
                 const active = selectedArtists.includes(artist);
                 return (
