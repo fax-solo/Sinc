@@ -100,6 +100,27 @@ describe('searchTitle', () => {
       )
     ).toBe(true);
   });
+
+  it('keeps compound slow/reverb identity through query and validation', () => {
+    const requested = searchTitle('Song (Slowed + Reverb)');
+    expect(requested).toBe('Song (Slowed + Reverb)');
+    expect(
+      validateDownloadHit(
+        requested,
+        'Artist',
+        'Song - Slowed and Reverb',
+        'Artist',
+        200_000,
+        200_000
+      )
+    ).toBe(true);
+    expect(
+      validateDownloadHit(requested, 'Artist', 'Song (Slowed)', 'Artist', 200_000, 200_000)
+    ).toBe(false);
+    expect(validateDownloadHit(requested, 'Artist', 'Song', 'Artist', 200_000, 200_000)).toBe(
+      false
+    );
+  });
 });
 
 describe('pickArchiveFile', () => {
@@ -319,6 +340,68 @@ describe('pickArchiveTrack', () => {
       'Ariana Grande'
     );
     expect(picked?.file.name).toBe('Daylight.mp3');
+  });
+
+  it('selects the exact requested variant over the plain recording', () => {
+    const picked = pickArchiveTrack(
+      [
+        {
+          name: 'song.mp3',
+          format: 'VBR MP3',
+          title: 'Song',
+          artist: 'Artist',
+          length: '3:20',
+        },
+        {
+          name: 'song-slowed-reverb.mp3',
+          format: 'VBR MP3',
+          title: 'Song (Slowed + Reverb)',
+          artist: 'Artist',
+          length: '3:20',
+        },
+      ],
+      track('Song (Slowed + Reverb)', 'Artist', 200_000)
+    );
+    expect(picked?.file.name).toBe('song-slowed-reverb.mp3');
+  });
+
+  it('rejects an item that only has the altered version when the original was requested', () => {
+    const picked = pickArchiveTrack(
+      [
+        {
+          name: 'song-slowed.mp3',
+          format: 'VBR MP3',
+          title: 'Song (Slowed + Reverb)',
+          artist: 'Artist',
+          length: '3:20',
+        },
+      ],
+      track('Song', 'Artist', 200_000)
+    );
+    expect(picked).toBeNull();
+  });
+
+  it('prefers the exact recording over a remaster of it', () => {
+    const picked = pickArchiveTrack(
+      [
+        {
+          name: 'song-remaster.mp3',
+          format: 'VBR MP3',
+          title: 'Song (Remaster)',
+          artist: 'Artist',
+          length: '3:20',
+        },
+        {
+          name: 'song.mp3',
+          format: 'VBR MP3',
+          title: 'Song',
+          artist: 'Artist',
+          length: '3:20',
+        },
+      ],
+      track('Song', 'Artist', 200_000)
+    );
+    expect(picked?.file.name).toBe('song.mp3');
   });
 });
 

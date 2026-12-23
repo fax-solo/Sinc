@@ -33,8 +33,10 @@ import {
 import { resolvePreviewUrl } from '../providers/preview';
 import { useProfileStore } from '../../features/profile/profileStore';
 import { validateDownloadDuration } from './downloadValidation';
+import { variantIdentityKey } from './trackVariant';
 export * from './downloadValidation';
 import {
+  backoffDelayMs,
   classifyDownloadFailure,
   downloadFailureMessage,
   DOWNLOAD_FAILURE_CATEGORIES,
@@ -636,7 +638,8 @@ export function trackForImportedUrl(url: string, title?: string): CanonicalTrack
 
 /** Tries direct keyless/keyed sources in order (Archive -> Jamendo -> FMA). */
 async function findDirectSourceUncached(
-  track: CanonicalTrack
+  track: CanonicalTrack,
+  excludeUrls: ReadonlySet<string> = new Set()
 ): Promise<LocalDownloadSource | null> {
   const failures: unknown[] = [];
   const attempt = async (
@@ -651,15 +654,17 @@ async function findDirectSourceUncached(
   };
 
   const archive = await attempt(() =>
-    findArchiveSource(track, useProfileStore.getState().downloadQuality)
+    findArchiveSource(track, useProfileStore.getState().downloadQuality, excludeUrls)
   );
   if (archive) return archive;
-  const jamendo = await attempt(() => findJamendoSource(track, config.jamendoClientId));
+  const jamendo = await attempt(() =>
+    findJamendoSource(track, config.jamendoClientId, excludeUrls)
+  );
   if (jamendo) return jamendo;
-  const fma = await attempt(() => findFmaSource(track, config.fmaApiKey));
+  const fma = await attempt(() => findFmaSource(track, config.fmaApiKey, excludeUrls));
   if (fma) return fma;
   // Free, artist-uploaded catalog; only probed when the track came from there.
-  const audiusSource = await attempt(() => findAudiusSource(track));
+  const audiusSource = await attempt(() => findAudiusSource(track, excludeUrls));
   if (audiusSource) return audiusSource;
 
   // A provider outage is not a proven miss. Throwing keeps the 20-minute miss
@@ -695,15 +700,25 @@ const directMissAt = new Map<string, number>();
  */
 const directJobSources = new Map<string, LocalDownloadSource>();
 
+/**
+ * jobId → direct URLs that already failed identity/availability checks in this
+ * process. The next attempt must not re-request them; it falls through to the
+ * next eligible candidate instead of replaying the same rejected file.
+ */
+const rejectedDirectUrls = new Map<string, Set<string>>();
+
 /** Cache-aware miss wrapper: a track with no direct source must not re-probe
  * for 20 minutes — retries and re-taps go straight to the yt-dlp engine. */
-export async function findDirectSource(track: CanonicalTrack): Promise<LocalDownloadSource | null> {
-  // Quality is part of the key: a miss for one quality tier must not hide a
-  // different tier's better container for 20 minutes.
-  const missKey = `${track.id}:${useProfileStore.getState().downloadQuality}`;
+export async function findDirectSource(
+  track: CanonicalTrack,
+  excludeUrls?: ReadonlySet<string>
+): Promise<LocalDownloadSource | null> {
+  // Quality and variant are part of the key: a miss for one quality tier or
+  // one version must not hide a different tier's/version's better source.
+  const missKey = `${track.id}:${useProfileStore.getState().downloadQuality}:${variantIdentityKey(track.title)}`;
   const missAt = directMissAt.get(missKey);
   if (missAt && Date.now() - missAt < DIRECT_MISS_TTL_MS) return null;
-  const source = await findDirectSourceUncached(track);
+  const source = await findDirectSourceUncached(track, excludeUrls);
   if (source) directMissAt.delete(missKey);
   else directMissAt.set(missKey, Date.now());
   return source;
@@ -713,6 +728,7 @@ export async function findDirectSource(track: CanonicalTrack): Promise<LocalDown
 export function resetDirectSourceMissCache(): void {
   directMissAt.clear();
   directJobSources.clear();
+  rejectedDirectUrls.clear();
 }
 
 /** Human-readable transfer rate: "512 B/s", "214 KiB/s", "3.2 MiB/s". */
@@ -1018,6 +1034,7 @@ export const useDownloadsStore = create<DownloadsState>()(
           ...patch,
         });
         useDownloadProgressStore.getState().clearProgress(jobId);
+        rejectedDirectUrls.delete(jobId);
         ackNativeJob(jobId);
       };
 
@@ -1271,7 +1288,7 @@ export const useDownloadsStore = create<DownloadsState>()(
               ensurePreview(),
               skipDirectAfterFingerprint || directSourceRejected
                 ? Promise.resolve(null)
-                : (cachedDirect ?? findDirectSource(track)),
+                : (cachedDirect ?? findDirectSource(track, rejectedDirectUrls.get(jobId))),
             ]);
             if (stopped()) throw new Error('Download stopped');
             if (direct && !cachedDirect) directJobSources.set(jobId, direct);
@@ -1349,6 +1366,9 @@ export const useDownloadsStore = create<DownloadsState>()(
                 directSourceRejected = true;
                 if (audioMismatch) skipDirectAfterFingerprint = true;
                 directJobSources.delete(jobId);
+                const rejected = rejectedDirectUrls.get(jobId) ?? new Set<string>();
+                rejected.add(direct.url);
+                rejectedDirectUrls.set(jobId, rejected);
                 console.warn('Sinc direct source rejected, falling back:', jobId, code || message);
               }
               if (result) {
@@ -1378,6 +1398,9 @@ export const useDownloadsStore = create<DownloadsState>()(
                   ackNativeJob(jobId);
                   directSourceRejected = true;
                   directJobSources.delete(jobId);
+                  const rejected = rejectedDirectUrls.get(jobId) ?? new Set<string>();
+                  rejected.add(direct.url);
+                  rejectedDirectUrls.set(jobId, rejected);
                   // fall through to the yt-dlp tier below
                 } else {
                   directJobSources.delete(jobId);
@@ -1589,7 +1612,7 @@ export const useDownloadsStore = create<DownloadsState>()(
                   failureCategory === 'DOWNLOAD_FAILED' &&
                   isTransientDownloadError(err)
                 ) {
-                  const delayMs = RETRY_DELAYS_MS[attemptIndex] ?? RETRY_DELAYS_MS[0];
+                  const delayMs = backoffDelayMs(attemptIndex, RETRY_DELAYS_MS, err);
                   const nextAttempt = attemptIndex + 1;
                   upsert(jobId, {
                     phase: 'source',
@@ -1611,6 +1634,7 @@ export const useDownloadsStore = create<DownloadsState>()(
                 }
                 waitingForConnection.delete(jobId);
                 directJobSources.delete(jobId);
+                rejectedDirectUrls.delete(jobId);
                 useDownloadProgressStore.getState().clearProgress(jobId);
                 const message = downloadFailureMessage(err, failureCategory);
                 upsert(jobId, {
@@ -1688,6 +1712,7 @@ export const useDownloadsStore = create<DownloadsState>()(
           const wasRunning = hasRunningDownload(jobId) || waitingForConnection.has(jobId);
           clearRetryTimer(jobId);
           directJobSources.delete(jobId);
+          rejectedDirectUrls.delete(jobId);
           launchToken.set(jobId, (launchToken.get(jobId) ?? 0) + 1);
           const pausedIds = new Set(get().pausedIds);
           pausedIds.delete(jobId);
@@ -1873,6 +1898,7 @@ export const useDownloadsStore = create<DownloadsState>()(
           if (!record) return;
           clearRetryTimer(jobId);
           directJobSources.delete(jobId);
+          rejectedDirectUrls.delete(jobId);
           // Stop any in-flight transfer or park loop FIRST. The old code only
           // cleaned up completed files — an in-flight job kept transferring,
           // and on finish published the "deleted" song into Music/Sinc. After

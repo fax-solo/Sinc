@@ -129,7 +129,13 @@ object SincAudioPublication {
       var lossless = false
       var converted = false
       val tried = mutableSetOf<AudioContainer>()
-      while (!SincAudioContainer.isPlatformPublishable(format, platform)) {
+      // WebM is never handed to MediaStore even when the platform's
+      // MimeTypeMap claims to know audio/webm: the audio collection rejects it
+      // on many devices ("Unsupported MIME type audio/webm"). Convert first.
+      while (
+        format.container == AudioContainer.WEBM ||
+        !SincAudioContainer.isPlatformPublishable(format, platform)
+      ) {
         val target = conversionTargets(format.container, platform, tried).firstOrNull()
           ?: return null
         val conversion = convert(current, format, target, jobId, generation)
@@ -274,20 +280,55 @@ object SincAudioPublication {
       val temp = File(dir, "$base.tmp-$suffix.$extension")
       temp.delete()
 
-      val baseArgs = mutableListOf("-nostdin", "-y", "-i", source.absolutePath, "-map", "0:a:0", "-vn")
+      val baseArgs = mutableListOf("-nostdin", "-y", "-i", source.absolutePath, "-map", "0:a:0")
+      // Keep an embedded cover when the target container supports one. The
+      // optional map means a source without artwork is not an error; if the
+      // cover mux fails, the retry below runs without it.
+      val coverArgs =
+        if (target == AudioContainer.M4A || target == AudioContainer.MP3) {
+          listOf("-map", "0:v?", "-c:v", "copy", "-disposition:v:0", "attached_pic")
+        } else {
+          listOf("-vn")
+        }
       when (target) {
-        AudioContainer.OGG -> baseArgs += listOf("-c:a", "copy")
-        AudioContainer.M4A -> baseArgs += listOf("-c:a", "aac", "-b:a", TRANSCODE_BITRATE, "-movflags", "+faststart")
-        AudioContainer.MP3 -> baseArgs += listOf("-c:a", "libmp3lame", "-b:a", TRANSCODE_BITRATE)
+        AudioContainer.OGG ->
+          // Only codecs that Ogg can actually carry are remuxed losslessly.
+          baseArgs += if (format.codec != null && format.codec in setOf("opus", "vorbis", "flac")) {
+            listOf("-c:a", "copy")
+          } else {
+            return null
+          }
+        AudioContainer.M4A ->
+          baseArgs += if (format.codec == "aac") {
+            listOf("-c:a", "copy", "-movflags", "+faststart")
+          } else {
+            listOf("-c:a", "aac", "-b:a", TRANSCODE_BITRATE, "-movflags", "+faststart")
+          }
+        AudioContainer.MP3 ->
+          baseArgs += if (format.codec == "mp3") {
+            listOf("-c:a", "copy", "-id3v2_version", "3")
+          } else {
+            listOf("-c:a", "libmp3lame", "-b:a", TRANSCODE_BITRATE, "-id3v2_version", "3")
+          }
         else -> return null
       }
       val timeout = if (target == AudioContainer.OGG) REMUX_TIMEOUT_MS else TRANSCODE_TIMEOUT_MS
-      var result = runFfmpeg(baseArgs + listOf("-map_metadata", "0", temp.absolutePath), timeout)
-      if (result.code != 0 || !isValidConversion(temp, sourceDuration)) {
+      val expectedCodec = when (target) {
+        AudioContainer.OGG -> format.codec
+        AudioContainer.M4A -> "aac"
+        AudioContainer.MP3 -> "mp3"
+        else -> null
+      }
+      var result = runFfmpeg(
+        baseArgs + coverArgs + listOf("-map_metadata", "0", temp.absolutePath),
+        timeout,
+      )
+      if (result.code != 0 || !isValidConversion(temp, sourceDuration, expectedCodec)) {
         temp.delete()
-        // Exotic Matroska/WebM metadata tags can make MP4/M4A muxers fail; retry without -map_metadata.
+        // Second attempt drops the cover (a webp/png attached picture can make
+        // some muxers fail) and the source metadata (exotic Matroska tags).
         result = runFfmpeg(baseArgs + listOf(temp.absolutePath), timeout)
-        if (result.code != 0 || !isValidConversion(temp, sourceDuration)) {
+        if (result.code != 0 || !isValidConversion(temp, sourceDuration, expectedCodec)) {
           temp.delete()
           return null
         }
@@ -315,27 +356,39 @@ object SincAudioPublication {
         return null
       }
       source.delete()
-      val convertedFormat =
-        SincAudioContainer.detectFormat(final).withCodec(
-          if (target == AudioContainer.OGG) format.codec else "aac",
-        )
+      val outputCodec = when (target) {
+        AudioContainer.OGG -> format.codec
+        AudioContainer.M4A -> "aac"
+        AudioContainer.MP3 -> "mp3"
+        else -> null
+      }
+      val convertedFormat = SincAudioContainer.detectFormat(final).withCodec(outputCodec)
       return Conversion(
         final,
         convertedFormat,
-        lossless = target == AudioContainer.OGG,
+        lossless =
+          target == AudioContainer.OGG ||
+            (target == AudioContainer.M4A && format.codec == "aac") ||
+            (target == AudioContainer.MP3 && format.codec == "mp3"),
         converted = true,
       )
     }
 
     /**
      * A converted file is accepted only when it is readable audio with a real
-     * stream and a duration consistent with the source. Zero duration is
-     * treated as unverified, never as success.
+     * stream, the expected codec (when the probe can tell), and a duration
+     * consistent with the source. Zero duration is treated as unverified,
+     * never as success.
      */
-    private fun isValidConversion(candidate: File, sourceDurationMs: Long): Boolean {
+    private fun isValidConversion(
+      candidate: File,
+      sourceDurationMs: Long,
+      expectedCodec: String? = null,
+    ): Boolean {
       if (!candidate.isFile || candidate.length() == 0L) return false
       val probed = probe(candidate)
       if (!probed.readable || !probed.hasAudioStream || probed.durationMs <= 0L) return false
+      if (expectedCodec != null && probed.codec != null && probed.codec != expectedCodec) return false
       if (sourceDurationMs > 0L) {
         val tolerance =
           max(DURATION_TOLERANCE_MS, (sourceDurationMs * DURATION_TOLERANCE_RATIO).toLong())

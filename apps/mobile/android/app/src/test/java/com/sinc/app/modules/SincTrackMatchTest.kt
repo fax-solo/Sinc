@@ -515,4 +515,63 @@ class SincTrackMatchTest {
     assertEquals("paragon", stripVariantTags("Paragon (Original Extended Mix)"))
     assertEquals("stamina origami", stripVariantTags("Stamina Origami"))
   }
+
+  // -------------------------------------------------------------------
+  // Structured variant identity in the strict (download) pool
+  // -------------------------------------------------------------------
+
+  private fun strictBest(title: String, candidateTitle: String) = bestMatch(
+    title = title,
+    artist = "Test Artist",
+    durationMs = 200_000,
+    candidates = listOf(cand(title = candidateTitle, artist = "Test Artist", durationMs = 200_500)),
+    strict = true,
+  )
+
+  @Test
+  fun `strict refuses the plain original when slowed plus reverb was requested`() {
+    assertNull(strictBest("Song (Slowed + Reverb)", "Song"))
+  }
+
+  @Test
+  fun `strict refuses slowed when slowed plus reverb was requested`() {
+    assertNull(strictBest("Song (Slowed + Reverb)", "Song (Slowed)"))
+  }
+
+  @Test
+  fun `strict accepts the exact compound variant in any bracket style`() {
+    assertEquals(
+      "https://example.test/Song - Slowed and Reverb",
+      strictBest("Song (Slowed + Reverb)", "Song - Slowed and Reverb")?.url,
+    )
+    assertEquals(
+      "https://example.test/Song [Reverb & Slowed]",
+      strictBest("Song (Slowed + Reverb)", "Song [Reverb & Slowed]")?.url,
+    )
+  }
+
+  @Test
+  fun `strict refuses daycore for a slowed request`() {
+    assertNull(strictBest("Song (Slowed)", "Song (Daycore)"))
+  }
+
+  @Test
+  fun `strict accepts a remaster for a plain original request`() {
+    assertEquals(
+      "https://example.test/Song (Remaster)",
+      strictBest("Song", "Song (Remaster)")?.url,
+    )
+  }
+
+  @Test
+  fun `strict refuses a remix when a remaster was requested`() {
+    assertNull(strictBest("Song (Remaster)", "Song (Remix)"))
+  }
+
+  @Test
+  fun `searchTitle keeps slowed sped and nightcore requests`() {
+    assertEquals("Song (Slowed + Reverb)", searchTitle("Song (Slowed + Reverb)"))
+    assertEquals("Song [Sped Up]", searchTitle("Song [Sped Up]"))
+    assertEquals("Song (Nightcore)", searchTitle("Song (Nightcore)"))
+  }
 }

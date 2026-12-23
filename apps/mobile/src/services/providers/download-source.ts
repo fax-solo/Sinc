@@ -8,6 +8,17 @@
 import type { CanonicalTrack } from '@sinc/shared';
 import { providerFetchJson } from './http';
 import { audius } from './audius';
+import {
+  hasVariantLabel,
+  matchVariantIdentity,
+  parseVariantIdentity,
+  type VariantKind,
+} from '../library/trackVariant';
+import {
+  evaluateDownloadCandidate,
+  rankDownloadCandidates,
+  type DownloadCandidateIdentity,
+} from '../library/downloadCandidate';
 
 export interface LocalDownloadSource {
   url: string;
@@ -15,6 +26,8 @@ export interface LocalDownloadSource {
   mimeType: string;
   /** Expected duration in ms when known (minimum-acceptance guard). */
   expectedDurationMs?: number;
+  /** Rights metadata known at resolution time (never invented). */
+  license?: { permitted: boolean; verified?: boolean; name?: string };
 }
 
 const AUDIO_EXTENSIONS = new Set([
@@ -73,16 +86,14 @@ export function searchQuery(track: CanonicalTrack): string {
   return `${track.artists[0]?.name ?? 'Unknown'} - ${searchTitle(track.title)}`;
 }
 
-/** Keeps requested variant groups like "(Live)"/"[Radio Edit]" but drops alt titles. */
-const SEARCH_VARIANT_WORD =
-  /\b(?:remix|edit|mix|version|rework|instrumental|acoustic|demo|live|radio|extended)(?:s|es|ed|ing)?\b/i;
-
+/** Keeps requested variant groups like "(Live)"/"[Slowed + Reverb]", drops alt titles. */
 export function searchTitle(title: string): string {
   return title
     .trim()
-    .replace(/\s*(\([^)]*\)|\[[^\]]*\])/g, (group) =>
-      SEARCH_VARIANT_WORD.test(group) ? group : ''
-    )
+    .replace(/\s*(\([^)]*\)|\[[^\]]*\])/g, (group) => {
+      const inner = group.replace(/^\s*[([]|[)\]]\s*$/g, '');
+      return hasVariantLabel(inner) ? group : '';
+    })
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -121,65 +132,29 @@ function tokenSimilarityForMatch(a: string, b: string): number {
 // The yt-dlp tier refuses altered uploads ("sped up", karaoke, covers, live
 // recordings...) unless the query asked for them. The direct tier (Archive /
 // Jamendo / FMA) runs the identical rule so a direct download can never save
-// an alteration the engine tier would have refused. Boundary-safe matching:
-// words that merely CONTAIN a tag ("Stayin' Alive" ⊃ "live") are not variants;
-// plurals/derivatives ("remastered", "remixes", "edits") still are.
-const TOKEN_SUFFIXES = new Set(['s', 'es', 'ed', 'ing']);
+// an alteration the engine tier would have refused. The actual rules live in
+// trackVariant.ts so title punctuation, compounds and word order are handled
+// in one place instead of by substring matching.
 
-function hasTag(normalizedText: string, rawTag: string): boolean {
-  const tag = normalizeForMatch(rawTag);
-  if (!tag) return false;
-  if (tag.includes(' ')) return ` ${normalizedText} `.includes(` ${tag} `);
-  return normalizedText
-    .split(' ')
-    .some(
-      (token) =>
-        token === tag ||
-        (token.length > tag.length &&
-          token.startsWith(tag) &&
-          TOKEN_SUFFIXES.has(token.slice(tag.length)))
-    );
-}
-
-const FORBIDDEN_VARIANT_TAGS = [
-  'sped up',
-  'spedup',
-  'sped-up',
+/** Variants playback may avoid but downloads must refuse outright. */
+const PLAYBACK_FORBIDDEN_KINDS: ReadonlySet<VariantKind> = new Set([
   'slowed',
-  'slow + reverb',
-  'slowed + reverb',
   'reverb',
+  'sped_up',
   'nightcore',
   'daycore',
-  '8d audio',
-  '8d',
-  'loop',
-  '1 hour',
-  '10 hour',
-  'hour loop',
-  'hour version',
-  'karaoke',
-  'instrumental',
-  'cover',
-  'tribute',
-  'in the style of',
-  'made famous by',
-  'mashup',
-  'bootleg',
-  'tiktok version',
-  'tiktok remix',
-  // Live recordings (crowd noise, different timing) break lyrics sync and
-  // are never what "the song" means unless explicitly requested.
   'live',
-  'unplugged',
-  'in concert',
-] as const;
+  'instrumental',
+  'other',
+]);
 
 /** True when the result is a labeled variant the query did not ask for. */
 export function hasForbiddenVariant(query: string, resultTitle: string): boolean {
-  const q = normalizeForMatch(query);
-  const r = normalizeForMatch(resultTitle);
-  return FORBIDDEN_VARIANT_TAGS.some((tag) => hasTag(r, tag) && !hasTag(q, tag));
+  const requested = parseVariantIdentity(query);
+  const candidate = parseVariantIdentity(resultTitle);
+  return [...candidate.kinds].some(
+    (kind) => PLAYBACK_FORBIDDEN_KINDS.has(kind) && !requested.kinds.has(kind)
+  );
 }
 
 // --- artist credits ------------------------------------------------------------
@@ -291,32 +266,9 @@ function titleMatchesDownload(title: string, resultTitle: string): boolean {
 }
 
 /**
- * Save-only variant tags. Unlike playback, a download must not fall back to a
- * different arrangement; a remix/acoustic/demo is accepted only when the
- * selected title explicitly names that arrangement. (The shared
- * [hasForbiddenVariant] covers the heavier alterations used by both paths.)
- */
-const DOWNLOAD_ONLY_VARIANT_TAGS = ['remix', 'acoustic', 'demo', 'rework'] as const;
-
-function hasForbiddenDownloadVariant(query: string, resultTitle: string): boolean {
-  if (hasForbiddenVariant(query, resultTitle)) return true;
-  const q = normalizeForMatch(query);
-  const r = normalizeForMatch(resultTitle);
-  return DOWNLOAD_ONLY_VARIANT_TAGS.some((tag) => hasTag(r, tag) && !hasTag(q, tag));
-}
-
-/** The selected title asked for a version, but the file is a different one. */
-function missingRequestedDownloadVariant(title: string, resultTitle: string): boolean {
-  const q = normalizeForMatch(title);
-  const r = normalizeForMatch(resultTitle);
-  return DOWNLOAD_ONLY_VARIANT_TAGS.some((tag) => hasTag(q, tag) && !hasTag(r, tag));
-}
-
-/**
- * Acceptance gate for a file we are about to save. Stricter than
- * [validateSearchHit]: variant labels on either the candidate title or the
- * containing item are refused, and the duration must be close (not merely
- * within 0.8-1.25x).
+ * Save-only acceptance gate. Unlike playback, a download must never fall back
+ * to a different arrangement: the structured variant identity must match
+ * exactly (a requested "Slowed + Reverb" is not satisfied by "Slowed").
  */
 export function validateDownloadHit(
   title: string,
@@ -327,13 +279,20 @@ export function validateDownloadHit(
   expectedMs: number | null | undefined,
   itemTitles: readonly string[] = []
 ): boolean {
-  const queryText = `${artist} ${title}`;
-  if (hasForbiddenDownloadVariant(queryText, resultTitle)) return false;
+  if (matchVariantIdentity(title, resultTitle).status !== 'match') return false;
   for (const itemTitle of itemTitles) {
-    if (itemTitle && hasForbiddenDownloadVariant(queryText, itemTitle)) return false;
+    if (!itemTitle) continue;
+    const itemMatch = matchVariantIdentity(title, itemTitle);
+    if (
+      itemMatch.status === 'mismatch' &&
+      (itemMatch.reason === 'unrequested_variant' ||
+        itemMatch.reason === 'missing_requested_variant' ||
+        itemMatch.reason === 'different_other_variant')
+    ) {
+      return false;
+    }
   }
   if (!titleMatchesDownload(title, resultTitle)) return false;
-  if (missingRequestedDownloadVariant(title, resultTitle)) return false;
   if (compactForMatch(artist) && !matchesArtist(artist, resultArtist ?? '')) return false;
   return durationMatchesDownload(durationMs, expectedMs);
 }
@@ -362,6 +321,7 @@ interface ArchiveMetadata {
     title?: string;
     creator?: string | string[];
     artist?: string;
+    licenseurl?: string;
   };
   files?: ArchiveFile[];
 }
@@ -470,6 +430,95 @@ export interface ArchiveFilePick {
   durationMs: number;
 }
 
+export interface RankedArchivePick {
+  pick: ArchiveFilePick;
+  score: number;
+}
+
+/**
+ * Rights policy for an Archive item. An item that declares a permissive
+ * Creative Commons / public-domain license is verified; an item with no
+ * declared license is allowed but explicitly UNVERIFIED (never claimed as
+ * licensed); a declared non-download license is rejected.
+ */
+export function archiveLicense(licenseUrl?: string): {
+  permitted: boolean;
+  verified?: boolean;
+  name?: string;
+} {
+  if (!licenseUrl) {
+    return { permitted: true, verified: false, name: 'no license declared by the item' };
+  }
+  const lower = licenseUrl.toLowerCase();
+  const permissive =
+    /creativecommons\.org\/(publicdomain|zero|licenses\/(by|by-sa|by-nc|by-nd|by-nc-sa|by-nc-nd))|publicdomain/.test(
+      lower
+    );
+  return { permitted: permissive, verified: true, name: licenseUrl };
+}
+
+/**
+ * Ranks every usable file of an Archive item. All candidates are inspected;
+ * only files that pass the hard identity/licensing gates are scored.
+ */
+export function rankArchiveTracks(
+  files: ArchiveFile[] | undefined,
+  track: CanonicalTrack,
+  itemTitles: readonly string[] = [],
+  itemArtist = '',
+  quality?: DownloadQualityPreference,
+  license?: { permitted: boolean; verified?: boolean; name?: string }
+): RankedArchivePick[] {
+  const request = {
+    title: track.title,
+    artist: track.artists[0]?.name ?? '',
+    durationMs: track.durationMs > 0 ? track.durationMs : null,
+  };
+  // A containing item that names an unrequested version ("Best Cover Ever",
+  // "Live at Wembley") disqualifies all of its files.
+  const itemRejected = itemTitles.some((itemTitle) => {
+    if (!itemTitle) return false;
+    const match = matchVariantIdentity(track.title, itemTitle);
+    return (
+      match.status === 'mismatch' &&
+      (match.reason === 'unrequested_variant' ||
+        match.reason === 'missing_requested_variant' ||
+        match.reason === 'different_other_variant')
+    );
+  });
+  if (itemRejected) return [];
+
+  return (files ?? [])
+    .filter(isArchiveAudioFile)
+    .map((file) => {
+      const durationMs = parseArchiveLength(file.length);
+      const identity: DownloadCandidateIdentity = {
+        title: archiveCandidateTitle(file),
+        artist: archiveCandidateArtist(file, itemArtist),
+        durationMs,
+        provider: 'archive',
+        mimeType: archiveMimeType(file.name ?? ''),
+        itemTitles,
+        qualityRank: Math.max(
+          0,
+          Math.round(
+            (scoreArchiveFile(file.name ?? '') + qualityFileBonus(file.name ?? '', quality)) / 4
+          )
+        ),
+        reliability: 0.7,
+        license,
+        url: file.name,
+      };
+      return {
+        evaluation: evaluateDownloadCandidate(request, identity),
+        pick: { file, durationMs },
+      };
+    })
+    .filter((entry) => entry.evaluation.accepted)
+    .map((entry) => ({ pick: entry.pick, score: entry.evaluation.score }))
+    .sort((a, b) => b.score - a.score);
+}
+
 /**
  * Selects the file inside an Archive item that is actually the requested
  * track. Multi-track items are common (albums, compilations, radio shows), so
@@ -482,64 +531,7 @@ export function pickArchiveTrack(
   itemArtist = '',
   quality?: DownloadQualityPreference
 ): ArchiveFilePick | null {
-  const title = searchTitle(track.title);
-  if (!title) return null;
-  const artist = track.artists[0]?.name ?? '';
-  const expectedMs = track.durationMs > 0 ? track.durationMs : null;
-  const qTitle = normalizeForMatch(title);
-
-  const candidates = (files ?? [])
-    .filter(isArchiveAudioFile)
-    .map((file) => {
-      const resultTitle = archiveCandidateTitle(file);
-      const resultArtist = archiveCandidateArtist(file, itemArtist);
-      const durationMs = parseArchiveLength(file.length);
-      return { file, resultTitle, resultArtist, durationMs };
-    })
-    .filter((candidate) =>
-      validateDownloadHit(
-        title,
-        artist,
-        candidate.resultTitle,
-        candidate.resultArtist,
-        candidate.durationMs,
-        expectedMs,
-        itemTitles
-      )
-    );
-
-  if (candidates.length === 0) return null;
-
-  const scored = candidates.map((candidate) => {
-    const rTitle = normalizeForMatch(candidate.resultTitle);
-    const titleScore =
-      qTitle && rTitle
-        ? rTitle === qTitle
-          ? 100
-          : rTitle.includes(qTitle) || qTitle.includes(rTitle)
-            ? 82
-            : Math.round(tokenSimilarityForMatch(rTitle, qTitle) * 75)
-        : 0;
-    const artistScore = matchesArtist(artist, candidate.resultArtist) ? 25 : 0;
-    const durationScore =
-      expectedMs && candidate.durationMs > 0
-        ? Math.max(
-            0,
-            25 - Math.round((Math.abs(candidate.durationMs - expectedMs) / expectedMs) * 100)
-          )
-        : 0;
-    return {
-      pick: { file: candidate.file, durationMs: candidate.durationMs },
-      score:
-        titleScore +
-        artistScore +
-        durationScore +
-        scoreArchiveFile(candidate.file.name ?? '') +
-        qualityFileBonus(candidate.file.name ?? '', quality),
-    };
-  });
-  scored.sort((a, b) => b.score - a.score);
-  return scored[0].pick;
+  return rankArchiveTracks(files, track, itemTitles, itemArtist, quality)[0]?.pick ?? null;
 }
 
 function archiveMimeType(name: string): string {
@@ -560,14 +552,25 @@ async function archiveSearchDocs(title: string, artist: string): Promise<Archive
   // Quotes/backslashes would break out of the fielded query and can turn a
   // title into an arbitrary Lucene expression. They carry no useful signal for
   // a song search, so strip them before interpolating.
-  const safeTitle = title.replace(/["\\]/g, ' ').replace(/\s+/g, ' ').trim();
-  const safeArtist = artist.replace(/["\\]/g, ' ').replace(/\s+/g, ' ').trim();
-  if (!safeTitle) return [];
+  const clean = (value: string) => value.replace(/["\\]/g, ' ').replace(/\s+/g, ' ').trim();
+  const safeArtist = clean(artist);
+  // Variant-preserving query first, then the base title for recall. The file
+  // matcher still enforces the requested variant, so a broader search can
+  // never save the wrong version.
+  const primaryTitle = clean(searchTitle(title));
+  const baseTitle = clean(parseVariantIdentity(title).baseTitle);
+  const safeTitles =
+    baseTitle && baseTitle.toLowerCase() !== primaryTitle.toLowerCase()
+      ? [primaryTitle, baseTitle].filter(Boolean)
+      : [primaryTitle].filter(Boolean);
+  if (safeTitles.length === 0) return [];
   // Both queries are collected: an artist-scoped search that returns an item
   // with no matching file must not hide a better title-only hit.
-  const queries = safeArtist
-    ? [`title:"${safeTitle}" AND creator:"${safeArtist}"`, `title:"${safeTitle}"`]
-    : [`title:"${safeTitle}"`];
+  const queries: string[] = [];
+  for (const safeTitle of safeTitles) {
+    if (safeArtist) queries.push(`title:"${safeTitle}" AND creator:"${safeArtist}"`);
+    queries.push(`title:"${safeTitle}"`);
+  }
   const docs: ArchiveDoc[] = [];
   const seen = new Set<string>();
   let lastError: unknown = null;
@@ -597,7 +600,8 @@ async function archiveSearchDocs(title: string, artist: string): Promise<Archive
 
 export async function findArchiveSource(
   track: CanonicalTrack,
-  quality?: DownloadQualityPreference
+  quality?: DownloadQualityPreference,
+  excludeUrls: ReadonlySet<string> = new Set()
 ): Promise<LocalDownloadSource | null> {
   const title = searchTitle(track.title);
   if (!title) return null;
@@ -614,6 +618,7 @@ export async function findArchiveSource(
       )
     )
   );
+  let best: { url: string; mimeType: string; score: number } | null = null;
   let firstMetadataError: unknown = null;
   for (let i = 0; i < docs.length; i += 1) {
     const result = settled[i];
@@ -631,20 +636,44 @@ export async function findArchiveSource(
         archiveText(meta.metadata?.artist) ||
         archiveText(meta.metadata?.creator) ||
         archiveText(doc.creator);
-      const picked = pickArchiveTrack(meta.files, track, itemTitles, itemArtist, quality);
-      if (!picked?.file.name) continue;
-      return {
-        url: `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${encodeURIComponent(picked.file.name)}`,
-        provider: 'archive',
-        mimeType: archiveMimeType(picked.file.name),
-        // Full expected duration: the downloader probes the finished file
-        // and rejects lengths that do not match this track.
-        expectedDurationMs: track.durationMs > 0 ? track.durationMs : undefined,
+      // Every usable file of every item is inspected; the best-scoring one
+      // wins instead of the first item that happens to contain a match.
+      const ranked = rankArchiveTracks(
+        meta.files,
+        track,
+        itemTitles,
+        itemArtist,
+        quality,
+        archiveLicense(meta.metadata?.licenseurl)
+      );
+      const top = ranked.find((entry) => {
+        const name = entry.pick.file.name;
+        if (!name) return false;
+        return !excludeUrls.has(
+          `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${encodeURIComponent(name)}`
+        );
+      });
+      if (!top?.pick.file.name) continue;
+      if (best && top.score <= best.score) continue;
+      best = {
+        url: `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${encodeURIComponent(top.pick.file.name)}`,
+        mimeType: archiveMimeType(top.pick.file.name),
+        score: top.score,
       };
     } catch {
       // A malformed item is a definitive miss for that item, not an outage.
       continue;
     }
+  }
+  if (best) {
+    return {
+      url: best.url,
+      provider: 'archive',
+      mimeType: best.mimeType,
+      // Full expected duration: the downloader probes the finished file
+      // and rejects lengths that do not match this track.
+      expectedDurationMs: track.durationMs > 0 ? track.durationMs : undefined,
+    };
   }
   // Some item could not be inspected, so a null result is not a proven miss.
   // Surface the outage rather than caching it as "no licensed source".
@@ -659,6 +688,7 @@ interface JamendoTrack {
   name?: string;
   artist_name?: string;
   duration?: number;
+  license_ccurl?: string;
 }
 
 interface JamendoResponse {
@@ -667,7 +697,8 @@ interface JamendoResponse {
 
 export async function findJamendoSource(
   track: CanonicalTrack,
-  clientId: string
+  clientId: string,
+  excludeUrls: ReadonlySet<string> = new Set()
 ): Promise<LocalDownloadSource | null> {
   if (!clientId) return null;
   const title = searchTitle(track.title);
@@ -675,34 +706,49 @@ export async function findJamendoSource(
   const json = await providerFetchJson<JamendoResponse>(
     `https://api.jamendo.com/v3.0/tracks/?client_id=${encodeURIComponent(clientId)}&format=json&limit=5&namesearch=${encodeURIComponent(searchQuery(track))}&audioformat=mp32`
   );
-  // Validate before trusting any result — the old code took results[0]
-  // blindly. name/artist_name/duration come standard on the tracks endpoint.
-  const expectedMs = track.durationMs > 0 ? track.durationMs : null;
-  let best: { score: number; url: string } | null = null;
-  for (const hit of json.results ?? []) {
-    if (!hit.audio || !hit.name) continue;
-    const hitMs = (hit.duration ?? 0) > 0 ? Math.round(hit.duration! * 1000) : 0;
-    if (
-      !validateDownloadHit(
-        title,
-        track.artists[0]?.name ?? '',
-        hit.name,
-        hit.artist_name,
-        hitMs,
-        expectedMs
-      )
-    ) {
-      continue;
-    }
-    const score = hitMs > 0 && expectedMs ? -Math.abs(hitMs - expectedMs) : 0;
-    if (!best || score > best.score) best = { score, url: hit.audio };
-  }
+  // Validate and rank every hit before trusting any of them.
+  const byUrl = new Map<string, JamendoTrack>();
+  const request = {
+    title: track.title,
+    artist: track.artists[0]?.name ?? '',
+    durationMs: track.durationMs > 0 ? track.durationMs : null,
+  };
+  const ranked = rankDownloadCandidates(
+    request,
+    (json.results ?? []).flatMap((hit) => {
+      if (!hit.audio || !hit.name) return [];
+      byUrl.set(hit.audio, hit);
+      return [
+        {
+          title: hit.name,
+          artist: hit.artist_name,
+          durationMs: (hit.duration ?? 0) > 0 ? Math.round(hit.duration! * 1000) : 0,
+          provider: 'jamendo',
+          mimeType: 'audio/mpeg',
+          reliability: 0.8,
+          qualityRank: 6,
+          license: {
+            permitted: true,
+            verified: true,
+            name: hit.license_ccurl ?? 'Jamendo Creative Commons',
+          },
+          url: hit.audio,
+        },
+      ];
+    })
+  );
+  const best = ranked.find((entry) => !excludeUrls.has(entry.candidate.url ?? ''))?.candidate.url;
   if (!best) return null;
   return {
-    url: best.url,
+    url: best,
     provider: 'jamendo',
     mimeType: 'audio/mpeg',
     expectedDurationMs: track.durationMs > 0 ? track.durationMs : undefined,
+    license: {
+      permitted: true,
+      verified: true,
+      name: byUrl.get(best)?.license_ccurl ?? 'Jamendo Creative Commons',
+    },
   };
 }
 
@@ -716,6 +762,7 @@ interface FmaTrack {
   artist_name?: string;
   artist?: string;
   duration?: number;
+  license_url?: string;
 }
 
 interface FmaResponse {
@@ -724,7 +771,8 @@ interface FmaResponse {
 
 export async function findFmaSource(
   track: CanonicalTrack,
-  apiKey: string
+  apiKey: string,
+  excludeUrls: ReadonlySet<string> = new Set()
 ): Promise<LocalDownloadSource | null> {
   if (!apiKey) return null;
   const title = searchTitle(track.title);
@@ -733,35 +781,44 @@ export async function findFmaSource(
     `https://freemusicarchive.org/api/v1/tracks.json?api_key=${encodeURIComponent(apiKey)}&search=${encodeURIComponent(searchQuery(track))}&limit=5`
   );
   // Field names vary slightly across FMA API responses — read defensively.
-  const expectedMs = track.durationMs > 0 ? track.durationMs : null;
-  let best: { score: number; url: string } | null = null;
-  for (const hit of json.dataset ?? []) {
-    const url = hit.track_file ?? hit.track_url;
-    const hitTitle = hit.title ?? hit.track_title;
-    if (!url || !hitTitle) continue;
-    const durationSec = hit.duration ?? 0;
-    const hitMs = durationSec > 0 ? Math.round(durationSec * 1000) : 0;
-    if (
-      !validateDownloadHit(
-        title,
-        track.artists[0]?.name ?? '',
-        hitTitle,
-        hit.artist_name ?? hit.artist,
-        hitMs,
-        expectedMs
-      )
-    ) {
-      continue;
-    }
-    const score = hitMs > 0 && expectedMs ? -Math.abs(hitMs - expectedMs) : 0;
-    if (!best || score > best.score) best = { score, url };
-  }
+  const request = {
+    title: track.title,
+    artist: track.artists[0]?.name ?? '',
+    durationMs: track.durationMs > 0 ? track.durationMs : null,
+  };
+  const ranked = rankDownloadCandidates(
+    request,
+    (json.dataset ?? []).flatMap((hit) => {
+      const url = hit.track_file ?? hit.track_url;
+      const hitTitle = hit.title ?? hit.track_title;
+      if (!url || !hitTitle) return [];
+      return [
+        {
+          title: hitTitle,
+          artist: hit.artist_name ?? hit.artist,
+          durationMs: (hit.duration ?? 0) > 0 ? Math.round(hit.duration! * 1000) : 0,
+          provider: 'fma',
+          mimeType: 'audio/mpeg',
+          reliability: 0.7,
+          qualityRank: 5,
+          license: {
+            permitted: true,
+            verified: Boolean(hit.license_url),
+            name: hit.license_url ?? 'Free Music Archive Creative Commons',
+          },
+          url,
+        },
+      ];
+    })
+  );
+  const best = ranked.find((entry) => !excludeUrls.has(entry.candidate.url ?? ''))?.candidate.url;
   if (!best) return null;
   return {
-    url: best.url,
+    url: best,
     provider: 'fma',
     mimeType: 'audio/mpeg',
     expectedDurationMs: track.durationMs > 0 ? track.durationMs : undefined,
+    license: { permitted: true, verified: true, name: 'Free Music Archive Creative Commons' },
   };
 }
 
@@ -771,14 +828,22 @@ export async function findFmaSource(
  * path applies unchanged. Last direct source: it only runs when the id is
  * known and the earlier licensed sources missed.
  */
-export async function findAudiusSource(track: CanonicalTrack): Promise<LocalDownloadSource | null> {
+export async function findAudiusSource(
+  track: CanonicalTrack,
+  excludeUrls: ReadonlySet<string> = new Set()
+): Promise<LocalDownloadSource | null> {
   const id = track.providerIds.audiusPublicId;
   if (!id) return null;
   if (track.providerMetadata?.audiusStreamable === false) return null;
+  const url = audius.streamUrl(id);
+  if (excludeUrls.has(url)) return null;
   return {
-    url: audius.streamUrl(id),
+    url,
     provider: 'audius',
     mimeType: 'audio/mpeg',
     expectedDurationMs: track.durationMs > 0 ? track.durationMs : undefined,
+    // Artist-uploaded catalog: permission is asserted by the platform, not
+    // proven by per-track license metadata.
+    license: { permitted: true, verified: false, name: 'Audius artist upload' },
   };
 }

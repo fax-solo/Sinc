@@ -1117,7 +1117,7 @@ describe('downloadsStore (local)', () => {
       await vi.advanceTimersByTimeAsync(0);
       const waiting = useDownloadsStore.getState().getDownload('itunes:flaky');
       expect(waiting?.attempts).toBe(1);
-      expect(waiting?.error).toMatch(/Retrying in 2s/);
+      expect(waiting?.error).toMatch(/Retrying in \d+s/);
 
       await vi.advanceTimersByTimeAsync(2_000);
       await pending;
@@ -1274,7 +1274,7 @@ describe('downloadsStore (local)', () => {
       const waiting = useDownloadsStore.getState().getDownload('itunes:1');
       expect(waiting?.attempts).toBe(1);
       expect(waiting?.retryAt).toBeGreaterThan(Date.now());
-      expect(waiting?.error).toMatch(/Retrying in 2s/);
+      expect(waiting?.error).toMatch(/Retrying in \d+s/);
 
       await vi.advanceTimersByTimeAsync(2_000); // first backoff window
       await pending;
@@ -1365,7 +1365,7 @@ describe('downloadsStore (local)', () => {
       const waiting = useDownloadsStore.getState().getDownload(t.id);
       expect(waiting?.attempts).toBe(2);
       expect(waiting?.retryAt).toBeGreaterThan(Date.now());
-      expect(waiting?.error).toMatch(/Retrying in 5s/);
+      expect(waiting?.error).toMatch(/Retrying in \d+s/);
 
       await vi.advanceTimersByTimeAsync(5_000);
       await pending;

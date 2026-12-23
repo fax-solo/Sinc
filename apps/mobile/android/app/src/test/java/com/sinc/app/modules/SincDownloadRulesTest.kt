@@ -88,7 +88,35 @@ class SincDownloadRulesTest {
   fun cacheKeysSeparateModeAndDuration() {
     val base = resolveCacheKey("artist - song", 175_000L, strict = false)
     assertEquals(base, resolveCacheKey("artist - song", 175_000L, strict = false))
+    assertEquals(
+      resolveCacheKey("artist - song", 175_000L, strict = false, variantKey = "song::original"),
+      resolveCacheKey("artist - song", 175_000L, strict = false, variantKey = "song::original"),
+    )
     assertNotEquals(base, resolveCacheKey("artist - song", 175_000L, strict = true))
     assertNotEquals(base, resolveCacheKey("artist - song", 176_000L, strict = false))
+  }
+
+  @Test
+  fun cacheKeysSeparateVariantIdentity() {
+    val original = resolveCacheKey(
+      "artist - song",
+      175_000L,
+      strict = true,
+      SincTrackVariant.identityKey("Song"),
+    )
+    val slowed = resolveCacheKey(
+      "artist - song",
+      175_000L,
+      strict = true,
+      SincTrackVariant.identityKey("Song (Slowed)"),
+    )
+    val slowedReverb = resolveCacheKey(
+      "artist - song",
+      175_000L,
+      strict = true,
+      SincTrackVariant.identityKey("Song (Slowed + Reverb)"),
+    )
+    assertNotEquals(original, slowed)
+    assertNotEquals(slowed, slowedReverb)
   }
 }

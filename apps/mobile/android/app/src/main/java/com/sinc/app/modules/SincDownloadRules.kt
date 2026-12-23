@@ -240,6 +240,19 @@ object SincDownloadRules {
   fun isDurationAcceptable(actualMs: Long, expectedMs: Long?): Boolean =
     validateAudio(actualMs, expectedMs).isValid
 
-  fun resolveCacheKey(normalizedQuery: String, durationMs: Long?, strict: Boolean): String =
-    "$normalizedQuery|${durationMs ?: 0L}|${if (strict) "s" else "l"}"
+  /**
+   * Cache identity for a resolve. Strictness and duration were already part of
+   * the key; the structured variant identity is too, so a variant-agnostic
+   * playback/prefetch entry can never satisfy a variant-specific download
+   * (and "Slowed + Reverb" never shares with "Slowed").
+   */
+  fun resolveCacheKey(
+    normalizedQuery: String,
+    durationMs: Long?,
+    strict: Boolean,
+    variantKey: String = "",
+  ): String {
+    val variantPart = if (variantKey.isBlank()) "-" else variantKey
+    return "$normalizedQuery|${durationMs ?: 0L}|${if (strict) "s" else "l"}|$variantPart"
+  }
 }

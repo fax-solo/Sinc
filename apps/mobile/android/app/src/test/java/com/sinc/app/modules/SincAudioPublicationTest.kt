@@ -74,7 +74,14 @@ class SincAudioPublicationTest {
   private fun validProbe(durationMs: Long = 180_000L): (File) -> SincAudioPublication.ProbeOutcome =
     { file ->
       if (file.isFile && file.length() > 0L) {
-        SincAudioPublication.ProbeOutcome(true, true, durationMs, "opus")
+        // Model the real probe: the codec follows the actual container.
+        val codec = when (file.extension.lowercase()) {
+          "m4a" -> "aac"
+          "mp3" -> "mp3"
+          "ogg", "webm" -> "opus"
+          else -> "opus"
+        }
+        SincAudioPublication.ProbeOutcome(true, true, durationMs, codec)
       } else {
         SincAudioPublication.ProbeOutcome(false, false, 0L)
       }

@@ -13,10 +13,20 @@ import type { CanonicalTrack } from '@sinc/shared';
 import { deezer } from './deezer';
 import { itunes } from './itunes';
 import { searchTitle, validateDownloadHit } from './download-source';
+import { variantIdentityKey } from '../library/trackVariant';
 
 /** track.id -> preview URL. Positive results only; failures retry later. */
 const previewCache = new Map<string, string>();
 const PREVIEW_CACHE_LIMIT = 500;
+
+/**
+ * Cache identity includes the requested variant: an original and a slowed
+ * version of the same canonical id must never share a preview (a preview of
+ * the wrong recording would make a correct download look mismatched).
+ */
+function previewCacheKey(track: Pick<CanonicalTrack, 'id' | 'title'>): string {
+  return `${track.id}::${variantIdentityKey(track.title)}`;
+}
 
 /**
  * A provider outage is not the same thing as "this track has no preview".
@@ -84,15 +94,15 @@ export async function resolvePreviewUrl(
 ): Promise<string | null> {
   if (!opts?.force) {
     if (track.previewUrl && isFreshPreviewUrl(track.previewUrl)) return track.previewUrl;
-    const cached = previewCache.get(track.id);
+    const cached = previewCache.get(previewCacheKey(track));
     if (cached && isFreshPreviewUrl(cached)) return cached;
   } else {
-    previewCache.delete(track.id);
+    previewCache.delete(previewCacheKey(track));
   }
 
   const remember = (url: string | undefined): string | null => {
     if (!url) return null;
-    previewCache.set(track.id, url);
+    previewCache.set(previewCacheKey(track), url);
     if (previewCache.size > PREVIEW_CACHE_LIMIT) {
       const oldest = previewCache.keys().next().value;
       if (oldest) previewCache.delete(oldest);
@@ -163,7 +173,9 @@ export async function resolvePreviewUrl(
 
 /** Forgets a preview URL after a native fetch/decode failure so it can refresh. */
 export function invalidatePreviewUrl(trackId: string): void {
-  previewCache.delete(trackId);
+  for (const key of [...previewCache.keys()]) {
+    if (key === trackId || key.startsWith(`${trackId}::`)) previewCache.delete(key);
+  }
 }
 
 /** Test isolation. */

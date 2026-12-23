@@ -895,22 +895,37 @@ object SincDownloads {
     mimeType: String? = null,
     relativeDir: String? = null,
   ): PublishResult {
-    val safeName = File(displayName).name.takeIf { it.isNotBlank() } ?: "song.mp3"
+    val requestedName = File(displayName).name.takeIf { it.isNotBlank() } ?: "song.mp3"
     val folder = SincStorageFolders.relativeDir(relativeDir)
     if (!source.isFile || source.length() == 0L) {
       val message = "source missing or empty: ${source.path}"
       Log.w(LOG_TAG, "publish refused: $message")
-      return PublishResult(false, displayName = safeName, error = message)
+      return PublishResult(false, displayName = requestedName, error = message)
     }
-    // The MIME comes from the actual bytes when the caller did not probe them.
-    // An unidentifiable file is refused instead of being labelled MP3.
-    val mime = mimeType?.takeIf { it.isNotBlank() }
-      ?: SincAudioContainer.detectFormat(source).mimeType
+    // The bytes are authoritative. A provider URL/header/extension can claim
+    // audio/webm while the file is Ogg (or the reverse), and MediaProvider
+    // validates the MIME against the display-name extension. Never publish a
+    // caller-supplied MIME that contradicts the detected container.
+    val detected = SincAudioContainer.detectFormat(source)
+    val mime = detected.mimeType
       ?: return PublishResult(
         false,
-        displayName = safeName,
+        displayName = requestedName,
         error = "Unrecognized audio container; refusing to publish it as music",
       )
+    val declaredMime = mimeType?.substringBefore(';')?.trim()
+    if (!declaredMime.isNullOrBlank() && declaredMime != mime) {
+      Log.w(LOG_TAG, "publish MIME corrected '$mimeType' -> '$mime' from file bytes")
+    }
+    val extension = detected.extension
+    val safeName = if (
+      extension != null &&
+      requestedName.substringAfterLast('.', "").lowercase(Locale.ROOT) != extension
+    ) {
+      "${requestedName.substringBeforeLast('.', requestedName)}.$extension"
+    } else {
+      requestedName
+    }
     try {
       val collection: Uri =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -1490,7 +1505,9 @@ object SincDownloads {
     val stageText = when (job.stage) {
       "processing" -> "Processing audio…"
       "tagging" -> "Writing tags…"
+      "converting" -> "Converting audio…"
       "validating" -> "Verifying audio…"
+      "publishing" -> "Saving to Music…"
       else -> null
     }
     val size = sizeText(job.doneBytes, job.totalBytes)

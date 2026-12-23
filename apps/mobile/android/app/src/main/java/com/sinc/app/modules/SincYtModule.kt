@@ -442,7 +442,12 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       .joinToString(" - ")
       .trim()
     if (query.isEmpty()) return null
-    val key = SincDownloadRules.resolveCacheKey(queryCacheKey(query), durationMs, strict)
+    val key = SincDownloadRules.resolveCacheKey(
+      queryCacheKey(query),
+      durationMs,
+      strict,
+      SincTrackVariant.identityKey(title),
+    )
     inFlightQueries[key]?.takeUnless { it.isDone }?.let { existing ->
       Log.d(LOG_TAG, "joining in-flight resolve for '$query'")
       val joined = try {
@@ -1832,6 +1837,15 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         Log.w(LOG_TAG, "one-shot rejects variant '$resultTitle' for '$query'")
         return OneShotOutcome.Rejected
       }
+      // A requested variant must be PRESENT in the hit. The forbidden check
+      // above only rejects EXTRA variants; without this, asking for
+      // "(Slowed + Reverb)" could still save the plain original.
+      if (strict && resultTitle.isNotEmpty() &&
+        SincTrackVariant.match(title, resultTitle).status != SincTrackVariant.MatchStatus.MATCH
+      ) {
+        Log.w(LOG_TAG, "one-shot rejects wrong variant '$resultTitle' for '$query'")
+        return OneShotOutcome.Rejected
+      }
       // The top hit is not always the song (transliterated queries, generic
       // words): require the title to actually resemble the request, or the
       // uploader to be the artist's own channel.
@@ -1863,7 +1877,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           val nearExact = durationMs != null && durationMs > 0 && actualMs > 0 &&
             actualMs.toDouble() / durationMs in 0.94..1.07
           val altered = SincTrackMatch.hasForbiddenVariant("$artist $title", resultTitle) ||
-            SincTrackMatch.hasForbiddenVariant("$artist $title", uploader)
+            SincTrackMatch.hasAlterationLabel(uploader)
           val allowEscape = gate.viaContainment && !altered &&
             if (strict) nearExact else durationTight
           if (!allowEscape) {
@@ -2127,7 +2141,12 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     // Strictness + duration are part of the key: a lenient prefetch/playback
     // entry must never satisfy a download, and two versions of the same
     // artist/title must not share a cached stream.
-    val cacheKey = SincDownloadRules.resolveCacheKey(queryCacheKey(query), durationMs, strict)
+    val cacheKey = SincDownloadRules.resolveCacheKey(
+      queryCacheKey(query),
+      durationMs,
+      strict,
+      SincTrackVariant.identityKey(title),
+    )
     // A validated-but-muxed (itag 18/22 video mp4) hit: never handed to a
     // strict download as THE answer, but kept so the resolve can still return
     // it if nothing audio-only exists anywhere.
@@ -2352,6 +2371,9 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           // The lookups failed because the LINK collapsed (DNS/route/TLS) —
           // a waiting-class error, not a verdict about the track.
           "Network was unreachable during the source lookup"
+        } else if (SincTrackVariant.parseIdentity(title).kinds.isNotEmpty()) {
+          // A version was requested and the strict pool refused every hit.
+          "No matching version was available for this track"
         } else {
           "No downloadable source was found for this track"
         },
@@ -2375,7 +2397,12 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       .joinToString(" - ")
     if (normalized.isEmpty()) return
     queryCache.remove(
-      SincDownloadRules.resolveCacheKey(queryCacheKey(normalized), durationMs, strict = true)
+      SincDownloadRules.resolveCacheKey(
+        queryCacheKey(normalized),
+        durationMs,
+        strict = true,
+        variantKey = SincTrackVariant.identityKey(title),
+      )
     )
   }
 

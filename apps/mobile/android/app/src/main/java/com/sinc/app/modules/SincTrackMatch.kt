@@ -99,35 +99,41 @@ object SincTrackMatch {
   }
 
   /**
-   * Upload kinds that are never the song the user asked for unless the query
-   * itself names them: pitch/speed alterations, ambience edits, sing-alongs
-   * and re-performances. Duration-based guards can't catch these (a sped-up
-   * upload is ~as long as the original), so the title is checked instead.
+   * Alternations playback refuses unless the query asked for them. Downloads
+   * additionally require the requested variant to be PRESENT (see
+   * [SincTrackVariant.match] in the strict pool below).
    */
-  private val forbiddenVariantTags = listOf(
-    "sped up", "spedup", "sped-up", "slowed", "slow + reverb", "slowed + reverb",
-    "reverb", "nightcore", "daycore", "8d audio", "8d", "loop", "1 hour",
-    "10 hour", "hour loop", "hour version", "karaoke", "instrumental", "cover",
-    "tribute", "in the style of", "made famous by",
-    "mashup", "bootleg", "tiktok version", "tiktok remix",
-    // Live recordings (crowd noise, different timing) break lyrics sync and
-    // are never what "the song" means unless explicitly requested.
-    "live", "unplugged", "in concert",
+  private val playbackForbiddenKinds = setOf(
+    SincTrackVariant.Kind.SLOWED,
+    SincTrackVariant.Kind.REVERB,
+    SincTrackVariant.Kind.SPED_UP,
+    SincTrackVariant.Kind.NIGHTCORE,
+    SincTrackVariant.Kind.DAYCORE,
+    SincTrackVariant.Kind.LIVE,
+    SincTrackVariant.Kind.INSTRUMENTAL,
+    SincTrackVariant.Kind.OTHER,
   )
-
-  /**
-   * Alternate arrangements that playback may use as a last resort, but a
-   * download must not save unless the selected title names that arrangement.
-   * "Album Version"/"Original Mix"/"Remaster" are deliberately absent: those
-   * are normally the same recording/master, not a different song.
-   */
-  private val downloadOnlyVariantTags = listOf("remix", "acoustic", "demo", "rework")
 
   /** True when the result is a labeled variant the query did not ask for. */
   fun hasForbiddenVariant(query: String, resultTitle: String): Boolean {
-    val q = normalizeText(query)
-    val r = normalizeText(resultTitle)
-    return forbiddenVariantTags.any { tag -> hasTag(r, tag) && !hasTag(q, tag) }
+    val requested = SincTrackVariant.parseIdentity(query)
+    val candidate = SincTrackVariant.parseIdentity(resultTitle)
+    return candidate.kinds.any { it in playbackForbiddenKinds && it !in requested.kinds }
+  }
+
+  /**
+   * Altered/re-performed labels anywhere in a channel or uploader name
+   * ("Slowed Nation", "Nightcore Dreams"). Titles only trust suffix/bracket
+   * labels (so "Live Forever" stays a song), but a channel name that
+   * advertises an alteration must never unlock the zero-artist escape.
+   */
+  fun hasAlterationLabel(text: String): Boolean {
+    val normalized = normalizeText(text)
+    return listOf(
+      "slowed", "sped up", "spedup", "sped-up", "nightcore", "daycore", "reverb",
+      "8d audio", "8d", "karaoke", "instrumental", "cover", "mashup", "bootleg",
+      "live", "unplugged", "in concert", "tribute",
+    ).any { tag -> hasTag(normalized, tag) }
   }
 
   /** True for live recordings the user didn't ask for. */
@@ -139,41 +145,27 @@ object SincTrackMatch {
   }
 
   /**
-   * Keeps requested variant groups like "(Live)"/"[Radio Edit]" but drops
-   * alt-title bracketed noise such as "[Official Audio]" and "(feat. X)".
+   * Keeps requested variant groups like "(Live)"/"[Slowed + Reverb]" but drops
+   * alt-title noise such as "[Official Audio]" and "(feat. X)". Classification
+   * comes from the shared structured variant model, so compound labels do not
+   * depend on a hand-maintained word list.
    */
-  private val searchVariantWord = Regex(
-    """\b(?:remix|edit|mix|version|rework|instrumental|acoustic|demo|live|radio|extended)(?:s|es|ed|ing)?\b""",
-    RegexOption.IGNORE_CASE
-  )
-
   private val searchVariantGroup = Regex("""\s*(\([^)]*\)|\[[^\]]*\])""")
 
   fun searchTitle(title: String): String =
     title.trim()
       .replace(searchVariantGroup) { match ->
-        if (searchVariantWord.containsMatchIn(match.value)) match.value else ""
+        val inner = match.value.trim().removePrefix("(").removePrefix("[")
+          .removeSuffix(")").removeSuffix("]")
+        if (SincTrackVariant.hasVariantLabel(inner)) match.value else ""
       }
       .replace(Regex("\\s+"), " ")
       .trim()
 
-  fun stripVariantTags(title: String): String {
-    val withoutParens = title.replace(Regex("\\(([^)]*)\\)"), " $1 ")
-    val words = Normalizer.normalize(withoutParens, Normalizer.Form.NFKD)
-      .replace(Regex("\\p{M}+"), "")
-      .lowercase(Locale.ROOT)
-      .split(Regex("[^\\p{L}\\p{N}]+"))
-      .filter { it.isNotEmpty() }
-    // Compound qualifier: "Paragon (Original Mix)" and "Bizzare Contact & X -
-    // Paragon" are the same stem. But on its own "original" is a legitimate
-    // title word ("The Original"), so it survives unless a real variant tag
-    // appears alongside it.
-    val strip = if (words.any { it in variantTags }) variantTags + "original" else variantTags
-    return words.filter { it !in strip }.joinToString(" ")
-  }
+  fun stripVariantTags(title: String): String =
+    SincTrackVariant.parseIdentity(title).baseTitle
 
-  fun baseTitle(title: String): String =
-    stripVariantTags(title.replace(Regex("\\([^)]*\\)"), " "))
+  fun baseTitle(title: String): String = stripVariantTags(title)
 
   /**
    * Credits inside a request string: "Tyla, Gunna" is two artists, "Eminem
@@ -319,30 +311,19 @@ object SincTrackMatch {
     val noLive = (if (noVariants.isNotEmpty() || strict) noVariants else eligible)
       .filterNot { c -> isUnwantedLive(queryText, c.title) }
     val qTitleNorm = normalizeText(title)
-    // A remix/acoustic/demo is a different recording/arrangement. If the
-    // selected title names one, the file must actually be that version; if it
-    // does not, the file must not be one. Playback keeps its lenient fallback.
-    val requestedAlternate = downloadOnlyVariantTags.filter { hasTag(qTitleNorm, it) }
-    val noWrongAlternate = if (strict && requestedAlternate.isNotEmpty()) {
+    // Strict (download) mode is decided by the structured variant identity:
+    // the requested variant must be PRESENT and no unrequested arrangement may
+    // appear. "Slowed + Reverb" is not satisfied by "Slowed"; a remaster is not
+    // a remix. Playback keeps its lenient fall-throughs.
+    val strictIdentity = if (strict) {
       noLive.filter { c ->
-        val rTitle = normalizeText(c.title)
-        requestedAlternate.all { tag -> hasTag(rTitle, tag) }
+        SincTrackVariant.match(title, c.title).status == SincTrackVariant.MatchStatus.MATCH
       }
     } else {
       noLive
     }
-    val noUnrequestedAlternate = if (strict) {
-      noWrongAlternate.filterNot { c ->
-        val rTitle = normalizeText(c.title)
-        downloadOnlyVariantTags.any { tag -> hasTag(rTitle, tag) && !hasTag(qTitleNorm, tag) }
-      }
-    } else {
-      noWrongAlternate
-    }
     val pool = when {
-      noUnrequestedAlternate.isNotEmpty() -> noUnrequestedAlternate
-      // Strict (downloads): refuse instead of saving an alteration.
-      strict -> return emptyList()
+      strict -> if (strictIdentity.isEmpty()) return emptyList() else strictIdentity
       noLive.isNotEmpty() -> noLive
       noVariants.isNotEmpty() -> noVariants
       else -> eligible
@@ -407,7 +388,7 @@ object SincTrackMatch {
           durationMs != null && durationMs > 0 && c.durationMs > 0 &&
           c.durationMs.toDouble() / durationMs in 0.94..1.07 &&
           !hasForbiddenVariant(queryText, c.title) &&
-          !hasForbiddenVariant(queryText, c.artist)
+          !hasAlterationLabel(c.artist)
         if (strict) {
           // A file the user will keep: the only zero-artist escape is the
           // near-exact re-upload rule (the artist's channel under another

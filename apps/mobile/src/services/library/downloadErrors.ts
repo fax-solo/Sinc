@@ -72,6 +72,39 @@ export function isTransientHttpStatus(status: number): boolean {
   return status === 408 || status === 425 || status === 429 || status >= 500;
 }
 
+/**
+ * The server's own wait hint (Retry-After, propagated by the native layer as
+ * `retry-after=<seconds>`), when present.
+ */
+export function retryAfterMsFromError(err: unknown): number | null {
+  const message = err instanceof Error ? err.message : String(err ?? '');
+  const match = /retry[- ]after[=:\s]+(\d+)/i.exec(message);
+  if (!match) return null;
+  const seconds = Number(match[1]);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : null;
+}
+
+/**
+ * Exponential backoff with full jitter. `Retry-After` wins over the schedule
+ * (capped so a broken server cannot park a job for a day), and jitter keeps
+ * several queued downloads from retrying in lockstep.
+ */
+export function backoffDelayMs(
+  attemptIndex: number,
+  baseDelays: readonly number[],
+  err?: unknown,
+  random: () => number = Math.random
+): number {
+  const retryAfter = retryAfterMsFromError(err);
+  if (retryAfter != null) return Math.min(Math.max(retryAfter, 1_000), 5 * 60_000);
+  const base =
+    baseDelays[Math.min(Math.max(0, attemptIndex), baseDelays.length - 1)] ??
+    baseDelays[0] ??
+    2_000;
+  const jittered = base * (0.5 + random() * 0.5);
+  return Math.max(250, Math.round(jittered));
+}
+
 export function isTransientDownloadError(err: unknown): boolean {
   const raw = err instanceof Error ? err.message : String(err ?? '');
   const message = raw.trim();
@@ -304,8 +337,17 @@ export function downloadFailureMessage(err: unknown, category: DownloadFailureCa
       return verificationFailureMessage(err);
     case 'STORAGE_FULL':
       return 'Not enough free storage to finish this download. Free up space and retry.';
-    default:
-      return err instanceof Error && err.message ? err.message : 'Download failed';
+    default: {
+      const message = err instanceof Error ? err.message.trim() : '';
+      const lower = message.toLowerCase();
+      if (lower.includes('no downloadable source')) {
+        return 'No matching version was available from the download sources.';
+      }
+      if (lower.includes('network was unreachable')) {
+        return 'The connection was interrupted. Waiting to retry…';
+      }
+      return message || 'Download failed';
+    }
   }
 }
 

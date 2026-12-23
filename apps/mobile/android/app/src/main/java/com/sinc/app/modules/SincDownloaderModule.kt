@@ -27,6 +27,7 @@ import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import org.json.JSONObject
 
 class SincDownloaderModule(reactContext: ReactApplicationContext) :
   ReactContextBaseJavaModule(reactContext) {
@@ -64,6 +65,75 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
   private val active = ConcurrentHashMap<String, Call>()
   private val mainHandler = Handler(Looper.getMainLooper())
   private val lastEmitAt = ConcurrentHashMap<String, Long>()
+
+  /**
+   * Identity of the remote object a `.part` belongs to. Appending bytes from a
+   * different (or silently changed) source is how a corrupt song gets saved, so
+   * a resume is only allowed when the URL and at least one validator/length are
+   * still known to describe the same object.
+   */
+  private data class PartMeta(
+    val url: String,
+    val etag: String?,
+    val lastModified: String?,
+    val total: Long,
+  )
+
+  private fun partMetaFile(part: File): File = File(part.parentFile, "${part.name}.meta")
+
+  private fun readPartMeta(part: File): PartMeta? {
+    val file = partMetaFile(part)
+    if (!file.isFile) return null
+    return try {
+      val json = JSONObject(file.readText())
+      val url = json.optString("url")
+      if (url.isBlank()) return null
+      PartMeta(
+        url = url,
+        etag = json.optString("etag").takeIf { it.isNotBlank() },
+        lastModified = json.optString("lastModified").takeIf { it.isNotBlank() },
+        total = json.optLong("total", 0L).coerceAtLeast(0L),
+      )
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  private fun writePartMeta(part: File, meta: PartMeta) {
+    try {
+      partMetaFile(part).writeText(
+        JSONObject()
+          .put("url", meta.url)
+          .put("etag", meta.etag ?: "")
+          .put("lastModified", meta.lastModified ?: "")
+          .put("total", meta.total)
+          .toString()
+      )
+    } catch (_: Exception) {
+      // A missing sidecar only costs a full restart on the next resume.
+    }
+  }
+
+  private fun clearPartMeta(part: File) {
+    try {
+      partMetaFile(part).delete()
+    } catch (_: Exception) {
+    }
+  }
+
+  /** Seconds a server asked us to wait (Retry-After: delta or HTTP date). */
+  private fun retryAfterSeconds(value: String?): Long? {
+    val raw = value?.trim().orEmpty()
+    if (raw.isEmpty()) return null
+    raw.toLongOrNull()?.let { return it.coerceAtLeast(0L) }
+    return try {
+      val date = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", java.util.Locale.US)
+        .parse(raw)
+      date?.let { ((it.time - System.currentTimeMillis()) / 1000).coerceAtLeast(0L) }
+    } catch (_: Exception) {
+      null
+    }
+  }
 
   /** Published copies live in Music/Sinc so they appear in music players. */
   private val publicDirectory = "${Environment.DIRECTORY_MUSIC}/Sinc"
@@ -174,9 +244,13 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
 
       // A resume continues from an existing `.part` with an HTTP Range request;
       // a fresh start drops stale partials (their server-side source may have
-      // changed, which otherwise fails with HTTP 416 forever).
+      // changed, which otherwise fails with HTTP 416 forever). Partial bytes
+      // are only reused when their source identity can still be proven.
       val part = File(dir, "$fileName.part")
-      if (!resumePart) part.delete()
+      if (!resumePart) {
+        part.delete()
+        clearPartMeta(part)
+      }
       enqueue(
         jobId,
         url,
@@ -224,9 +298,32 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
     allowResume: Boolean,
     promise: Promise,
   ) {
-    val canResume = allowResume && part.isFile && part.length() > 0L
+    // Partial bytes are reused only when the sidecar proves the same source
+    // (URL + validator or known length). Otherwise they are discarded: a
+    // mixed-source file is worse than a redownload.
+    val storedMeta = if (allowResume) readPartMeta(part) else null
+    val partIdentity = storedMeta?.let {
+      SincResumePolicy.PartIdentity(it.url, it.etag, it.lastModified, it.total)
+    }
+    val resumeDecision =
+      if (allowResume && part.isFile) {
+        SincResumePolicy.canResume(part.length(), partIdentity, url)
+      } else {
+        SincResumePolicy.Decision(false)
+      }
+    val canResume = resumeDecision.allowed
+    if (allowResume && part.isFile && !canResume) {
+      Log.d(LOG_TAG, "discarding partial jobId=$jobId: ${resumeDecision.reason}")
+      part.delete()
+      clearPartMeta(part)
+    }
     val builder = Request.Builder().url(url)
-    if (canResume) builder.header("Range", "bytes=${part.length()}-")
+    if (canResume) {
+      builder.header("Range", "bytes=${part.length()}-")
+      // If the object changed, the server answers 200 with the full body
+      // instead of appending incompatible bytes to the old partial.
+      (storedMeta?.etag ?: storedMeta?.lastModified)?.let { builder.header("If-Range", it) }
+    }
     if (headers != null) {
       val keys = headers.keySetIterator()
       while (keys.hasNextKey()) {
@@ -246,7 +343,10 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
       artist = metaArtist,
       artworkUrl = metaArtworkUrl,
       kill = call::cancel,
-      cleanup = { part.delete() },
+      cleanup = {
+        part.delete()
+        clearPartMeta(part)
+      },
     )
     // The job id is stable across retries; the generation is not. A superseded
     // callback must not publish over (or end) the attempt that replaced it.
@@ -290,6 +390,7 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
         }
         releaseSelf()
         part.delete()
+        clearPartMeta(part)
         enqueue(
           jobId,
           url,
@@ -333,23 +434,59 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
               restartFromZero()
               return
             }
-            fail("HTTP_${resp.code}", resp.message)
+            val retryAfter = retryAfterSeconds(resp.header("Retry-After"))
+            val detail = listOfNotNull(
+              resp.message?.takeIf { it.isNotBlank() },
+              retryAfter?.let { "retry-after=$it" },
+            ).joinToString(" ").ifBlank { null }
+            fail("HTTP_${resp.code}", detail)
             return
           }
           val contentLen = resp.body?.contentLength() ?: -1L
+          val contentRange = resp.header("Content-Range")
+          val rangeStart = Regex("bytes\\s+(\\d+)-").find(contentRange ?: "")
+            ?.groupValues?.get(1)?.toLongOrNull()
+          val rangeTotal = contentRange
+            ?.substringAfterLast('/')?.toLongOrNull()?.takeIf { it > 0 }
           // 206 = server honored the range (append); 200 = it ignored it
           // (truncate and download the full body into the same part file).
           val appended = canResume && resp.code == 206
-          val rangeTotal = resp.header("Content-Range")
-            ?.substringAfterLast('/')?.toLongOrNull()?.takeIf { it > 0 }
+          if (canResume && resp.code == 206) {
+            // The server must confirm it is appending exactly where our part
+            // ends. A different offset (or a 206 without a usable
+            // Content-Range) would silently interleave two files.
+            val rangeDecision = SincResumePolicy.validatePartialResponse(
+              part.length(),
+              rangeStart,
+              rangeTotal,
+              partIdentity,
+            )
+            if (!rangeDecision.allowed) {
+              Log.w(LOG_TAG, "resume rejected jobId=$jobId: ${rangeDecision.reason}")
+              restartFromZero()
+              return
+            }
+          }
           val total = when {
             rangeTotal != null && rangeTotal > 0 -> rangeTotal
             appended && contentLen > 0 -> part.length() + contentLen
             contentLen > 0 -> contentLen
             else -> -1L
           }
+          // Remember the source identity for the next resume. A 200 (range
+          // ignored / If-Range mismatch) rewrites it for the full body.
+          writePartMeta(
+            part,
+            PartMeta(
+              url = url,
+              etag = resp.header("ETag"),
+              lastModified = resp.header("Last-Modified"),
+              total = if (total > 0) total else 0L,
+            ),
+          )
           if (total <= 0L) SincDownloads.updateUnknown(jobId)
           var written = if (appended) part.length() else 0L
+          var received = 0L
           try {
             resp.body!!.byteStream().use { input ->
               FileOutputStream(part, appended).use { output ->
@@ -358,15 +495,17 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
                   val n = input.read(buf)
                   if (n == -1) break
                   output.write(buf, 0, n)
+                  received += n
                   written += n
                   emitProgress(jobId, written, total)
                 }
               }
             }
-            // A silent truncation (proxy drop, server bug) must never be
-            // renamed into place as a "complete" file.
-            if (total > 0 && written != total) {
-              throw IOException("Truncated download ($written of $total bytes)")
+            // Zero bytes / a silent truncation (proxy drop, server bug) must
+            // never be renamed into place as a "complete" file.
+            val bodyDecision = SincResumePolicy.validateCompletedBody(received, written, total)
+            if (!bodyDecision.allowed) {
+              throw IOException(bodyDecision.reason ?: "Incomplete download")
             }
             releaseSelf()
             clearSpeedSample(jobId)
@@ -375,6 +514,7 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
               part.copyTo(target, overwrite = true)
               part.delete()
             }
+            clearPartMeta(part)
             if (drained) Log.d(LOG_TAG, "overwrote existing target for jobId=$jobId")
             // The transfer is done, but the user can still pause/cancel while
             // the probe and fingerprint verification run. Never publish a file
