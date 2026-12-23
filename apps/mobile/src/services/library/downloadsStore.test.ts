@@ -20,6 +20,15 @@ import {
   resetDownloadQueueForTests,
   normalizePersistedDownloads,
 } from './downloadsStore';
+import { useDownloadPreferences } from './downloadPreferences';
+
+type MockSource = {
+  url: string;
+  provider: string;
+  mimeType: string;
+  expectedDurationMs?: number;
+  permission?: unknown;
+};
 
 const {
   findArchive,
@@ -31,11 +40,29 @@ const {
   ytMock,
   trackAnalytics,
   stageHandlers,
+  withSourcePermission,
 } = vi.hoisted(() => ({
-  findArchive: vi.fn(),
-  findJamendo: vi.fn(),
-  findFma: vi.fn(),
-  findAudius: vi.fn(async () => null),
+  findArchive: vi.fn(
+    (_track: CanonicalTrack, ..._rest: unknown[]): MockSource | null | Promise<MockSource | null> =>
+      null
+  ),
+  findJamendo: vi.fn(
+    (_track: CanonicalTrack, ..._rest: unknown[]): MockSource | null | Promise<MockSource | null> =>
+      null
+  ),
+  findFma: vi.fn(
+    (_track: CanonicalTrack, ..._rest: unknown[]): MockSource | null | Promise<MockSource | null> =>
+      null
+  ),
+  findAudius: vi.fn(
+    async (_track: CanonicalTrack, ..._rest: unknown[]): Promise<MockSource | null> => null
+  ),
+  // Test fixture: a mocked provider source is permitted unless a test says
+  // otherwise. Permission handling itself is covered by explicit cases.
+  withSourcePermission: <T extends { permission?: unknown } | null>(source: T): T =>
+    source && source.permission === undefined
+      ? ({ ...source, permission: { state: 'verified_permitted' } } as T)
+      : source,
   previewMock: vi.fn(),
   downloaderMock: {
     download: vi.fn((..._args: unknown[]): Promise<NativeDownloadResult> =>
@@ -65,10 +92,14 @@ const {
 }));
 
 vi.mock('../providers/download-source', () => ({
-  findArchiveSource: findArchive,
-  findJamendoSource: findJamendo,
-  findFmaSource: findFma,
-  findAudiusSource: findAudius,
+  findArchiveSource: (track: CanonicalTrack, ...rest: unknown[]) =>
+    Promise.resolve(findArchive(track, ...rest)).then(withSourcePermission),
+  findJamendoSource: (track: CanonicalTrack, ...rest: unknown[]) =>
+    Promise.resolve(findJamendo(track, ...rest)).then(withSourcePermission),
+  findFmaSource: (track: CanonicalTrack, ...rest: unknown[]) =>
+    Promise.resolve(findFma(track, ...rest)).then(withSourcePermission),
+  findAudiusSource: (track: CanonicalTrack, ...rest: unknown[]) =>
+    Promise.resolve(findAudius(track, ...rest)).then(withSourcePermission),
   searchTitle: (title: string) => title,
   extensionForDownloadSource: (source: { url: string }) => {
     const match = /\.([a-z0-9]{2,5})(?:\?|$)/i.exec(source.url);
@@ -109,10 +140,18 @@ vi.mock('../native', () => ({
 vi.mock('../analytics/analytics', () => ({ track: (...a: unknown[]) => trackAnalytics(...a) }));
 
 vi.mock('../lyrics/lyricsStore', () => ({
-  useLyricsStore: { getState: () => ({ loadLyrics: vi.fn(async () => null) }) },
+  useLyricsStore: {
+    getState: () => ({
+      loadLyrics: vi.fn(async () => null),
+      getCached: () => null,
+      clearLyrics: vi.fn(),
+    }),
+  },
+  pinLyrics: vi.fn(),
+  unpinLyrics: vi.fn(),
 }));
 
-function track(id: string): CanonicalTrack {
+function track(id: string, opts?: { permission?: boolean }): CanonicalTrack {
   return {
     id,
     title: `Track ${id}`,
@@ -121,6 +160,11 @@ function track(id: string): CanonicalTrack {
     artworkUrl: undefined,
     providerIds: { itunes: id },
     explicit: false,
+    // Fixture default for engine-path tests: this catalog row declares a
+    // permissive license. Pass `{ permission: false }` to exercise denial.
+    ...(opts?.permission === false
+      ? {}
+      : { providerMetadata: { downloadLicense: 'https://creativecommons.org/licenses/by/4.0/' } }),
   };
 }
 
@@ -324,7 +368,7 @@ describe('downloadsStore (local)', () => {
       provider: 'archive',
       mimeType: 'audio/mpeg',
     }));
-    const tracks = ['queue-a', 'queue-b', 'queue-c'].map(track);
+    const tracks = ['queue-a', 'queue-b', 'queue-c'].map((id) => track(id));
     const pending = tracks.map((candidate) =>
       useDownloadsStore.getState().downloadTrack(candidate)
     );
@@ -352,7 +396,7 @@ describe('downloadsStore (local)', () => {
       mimeType: 'audio/mpeg',
     }));
     const tracks = ['overflow-a', 'overflow-b', 'overflow-c', 'overflow-d', 'overflow-e'].map(
-      track
+      (id) => track(id)
     );
     const pending = tracks.map((candidate) =>
       useDownloadsStore.getState().downloadTrack(candidate)
@@ -432,7 +476,7 @@ describe('downloadsStore (local)', () => {
       mimeType: 'audio/mpeg',
     }));
     const [activeA, activeB, bulk, userTap] = ['prio-a', 'prio-b', 'prio-bulk', 'prio-user'].map(
-      track
+      (id) => track(id)
     );
     const pending = [
       useDownloadsStore.getState().downloadTrack(activeA),
@@ -544,7 +588,7 @@ describe('downloadsStore (local)', () => {
       provider: 'archive',
       mimeType: 'audio/mpeg',
     }));
-    const tracks = ['cancel-q-a', 'cancel-q-b', 'cancel-q-c'].map(track);
+    const tracks = ['cancel-q-a', 'cancel-q-b', 'cancel-q-c'].map((id) => track(id));
     const first = useDownloadsStore.getState().downloadTrack(tracks[0]);
     const second = useDownloadsStore.getState().downloadTrack(tracks[1]);
     const third = useDownloadsStore.getState().downloadTrack(tracks[2]);
@@ -605,7 +649,7 @@ describe('downloadsStore (local)', () => {
       provider: 'archive',
       mimeType: 'audio/mpeg',
     }));
-    const tracks = ['pause-q-a', 'pause-q-b', 'pause-q-c'].map(track);
+    const tracks = ['pause-q-a', 'pause-q-b', 'pause-q-c'].map((id) => track(id));
     const first = useDownloadsStore.getState().downloadTrack(tracks[0]);
     const second = useDownloadsStore.getState().downloadTrack(tracks[1]);
     const third = useDownloadsStore.getState().downloadTrack(tracks[2]);
@@ -1822,21 +1866,19 @@ describe('downloadsStore (local)', () => {
     expect(useDownloadsStore.getState().getDownload(t.id)?.phase).toBe('completed');
   });
 
-  it('imports an arbitrary URL through the engine as a library track', async () => {
+  it('refuses an arbitrary URL import whose download permission is not established', async () => {
     await useDownloadsStore
       .getState()
       .importFromUrl('https://example.com/watch?v=abc', 'My Import');
 
-    expect(ytMock.download).toHaveBeenCalledTimes(1);
-    const args = ytMock.download.mock.calls[0] as unknown[];
-    expect(args[1]).toBe('https://example.com/watch?v=abc');
-    // mediaUrl is set, so the engine downloads exactly this link.
-    expect(args[4]).toBe('https://example.com/watch?v=abc');
+    // A user-supplied link is not proof of download rights.
+    expect(ytMock.download).not.toHaveBeenCalled();
     const record = useDownloadsStore
       .getState()
       .downloads.find((entry) => entry.track.title === 'My Import');
-    expect(record?.phase).toBe('completed');
-    expect(record?.track.providerIds.url).toBe('https://example.com/watch?v=abc');
+    expect(record?.phase).toBe('failed');
+    expect(record?.failureCategory).toBe('DOWNLOAD_PERMISSION_UNKNOWN');
+    expect(record?.error).toMatch(/permission/i);
   });
 
   it('rejects a non-http import link before queueing', async () => {
@@ -1844,6 +1886,128 @@ describe('downloadsStore (local)', () => {
       useDownloadsStore.getState().importFromUrl('ftp://example.com/a.mp3')
     ).rejects.toThrow(/http/i);
     expect(ytMock.download).not.toHaveBeenCalled();
+  });
+
+  it('refuses a direct source whose download permission is unknown', async () => {
+    const t = track('itunes:perm-unknown', { permission: false });
+    findArchive.mockResolvedValueOnce({
+      url: 'https://archive.org/download/x/unknown.mp3',
+      provider: 'archive',
+      mimeType: 'audio/mpeg',
+      permission: { state: 'unknown', reason: 'no license declared' },
+    });
+
+    await useDownloadsStore.getState().downloadTrack(t);
+
+    expect(downloaderMock.download).not.toHaveBeenCalled();
+    expect(ytMock.download).not.toHaveBeenCalled();
+    const record = useDownloadsStore.getState().getDownload(t.id);
+    expect(record?.phase).toBe('failed');
+    expect(record?.failureCategory).toBe('DOWNLOAD_PERMISSION_UNKNOWN');
+    // Permanent answer: no automatic retry window was scheduled.
+    expect(record?.attempts ?? 0).toBe(0);
+    expect(record?.retryAt).toBeUndefined();
+  });
+
+  it('refuses a direct source whose license denies downloads', async () => {
+    const t = track('itunes:perm-denied', { permission: false });
+    findArchive.mockResolvedValueOnce({
+      url: 'https://archive.org/download/x/denied.mp3',
+      provider: 'archive',
+      mimeType: 'audio/mpeg',
+      permission: { state: 'not_permitted', reason: 'all rights reserved' },
+    });
+
+    await useDownloadsStore.getState().downloadTrack(t);
+
+    expect(downloaderMock.download).not.toHaveBeenCalled();
+    const record = useDownloadsStore.getState().getDownload(t.id);
+    expect(record?.phase).toBe('failed');
+    expect(record?.failureCategory).toBe('DOWNLOAD_NOT_PERMITTED');
+  });
+
+  it('does not treat the engine as a license when permission is not declared', async () => {
+    const t = track('itunes:engine-no-permission', { permission: false });
+    findArchive.mockResolvedValueOnce(null);
+
+    await useDownloadsStore.getState().downloadTrack(t);
+
+    expect(ytMock.download).not.toHaveBeenCalled();
+    const record = useDownloadsStore.getState().getDownload(t.id);
+    expect(record?.phase).toBe('failed');
+    expect(record?.failureCategory).toBe('DOWNLOAD_PERMISSION_UNKNOWN');
+    expect(record?.error).toMatch(/permission/i);
+  });
+
+  it('keeps a legacy completed download accessible without revalidating permission', () => {
+    const legacyTrack = track('itunes:legacy');
+    const [record] = normalizePersistedDownloads([
+      {
+        jobId: 'dl-legacy',
+        track: legacyTrack,
+        phase: 'completed',
+        progress: 100,
+        createdAt: 1,
+        localUri: 'file:///sdcard/Sinc/legacy.mp3',
+      },
+    ]);
+    expect(record?.phase).toBe('completed');
+    expect(record?.localUri).toBe('file:///sdcard/Sinc/legacy.mp3');
+    // Old rows carry no permission and are not re-downloaded or hidden.
+    expect(record?.permission).toBeUndefined();
+  });
+
+  it('restores a valid permission but drops an invalid one instead of granting it', () => {
+    const base = {
+      jobId: 'dl-perm',
+      track: track('itunes:perm'),
+      phase: 'completed',
+      progress: 100,
+      createdAt: 1,
+      localUri: 'file:///sdcard/Sinc/perm.mp3',
+    };
+    const [valid] = normalizePersistedDownloads([
+      { ...base, permission: { state: 'verified_permitted', license: 'cc-by' } },
+    ]);
+    expect(valid?.permission?.state).toBe('verified_permitted');
+
+    const [invalid] = normalizePersistedDownloads([
+      { ...base, permission: { state: 'totally_fine' } },
+    ]);
+    expect(invalid?.permission).toBeUndefined();
+  });
+
+  it('passes the verified permission and license to the native downloader', async () => {
+    const t = track('itunes:native-permission');
+    findArchive.mockResolvedValueOnce({
+      url: 'https://archive.org/download/x/permitted.mp3',
+      provider: 'archive',
+      mimeType: 'audio/mpeg',
+      permission: {
+        state: 'verified_permitted',
+        license: 'https://creativecommons.org/licenses/by/4.0/',
+      },
+    });
+
+    await useDownloadsStore.getState().downloadTrack(t);
+
+    const metadata = (downloaderMock.download.mock.calls[0] as unknown[])[4] as Record<
+      string,
+      unknown
+    >;
+    expect(metadata.downloadPermission).toBe('verified_permitted');
+    expect(metadata.downloadLicense).toBe('https://creativecommons.org/licenses/by/4.0/');
+  });
+
+  it('passes the declared engine permission to the native engine', async () => {
+    const t = track('itunes:engine-permitted');
+    findArchive.mockResolvedValueOnce(null);
+
+    await useDownloadsStore.getState().downloadTrack(t);
+
+    const args = ytMock.download.mock.calls[0] as unknown[];
+    expect(args[args.length - 2]).toBe('verified_permitted');
+    expect(args[args.length - 1]).toBe('https://creativecommons.org/licenses/by/4.0/');
   });
 
   it('classifies failures and only retries categories a retry can fix', () => {
@@ -1888,5 +2052,154 @@ describe('downloadsStore (local)', () => {
     expect(isRetryableFailureCategory('DURATION_MISMATCH')).toBe(false);
     expect(isRetryableFailureCategory('PUBLICATION_FAILED')).toBe(false);
     expect(isRetryableFailureCategory('STORAGE_FULL')).toBe(false);
+    expect(isRetryableFailureCategory('HTTP_RATE_LIMITED')).toBe(true);
+    expect(isRetryableFailureCategory('DOWNLOAD_PERMISSION_UNKNOWN')).toBe(false);
+    // A permission failure is permanent, never a transient network blip.
+    const permissionError = Object.assign(new Error('could not establish permission'), {
+      code: 'DOWNLOAD_PERMISSION_UNKNOWN',
+    });
+    expect(classifyDownloadFailure(permissionError)).toBe('DOWNLOAD_PERMISSION_UNKNOWN');
+    expect(isTransientDownloadError(permissionError)).toBe(false);
+    expect(classifyDownloadFailure(Object.assign(new Error(''), { code: 'HTTP_429' }))).toBe(
+      'HTTP_RATE_LIMITED'
+    );
+    expect(classifyDownloadFailure(Object.assign(new Error(''), { code: 'HTTP_404' }))).toBe(
+      'SOURCE_UNAVAILABLE'
+    );
+    expect(classifyDownloadFailure(new Error('Software caused connection abort'))).toBe(
+      'NETWORK_INTERRUPTED'
+    );
+    expect(isRetryableFailureCategory('NETWORK_INTERRUPTED')).toBe(true);
+  });
+});
+
+describe('optional offline assets', () => {
+  beforeEach(() => {
+    useDownloadPreferences.getState().reset();
+  });
+
+  async function downloadOne(id: string) {
+    findArchive.mockResolvedValueOnce({
+      url: 'https://archive.org/download/x/song.mp3',
+      provider: 'archive',
+      mimeType: 'audio/mpeg',
+    });
+    await useDownloadsStore.getState().downloadTrack(track(id));
+    const record = useDownloadsStore.getState().getDownload(id);
+    if (!record) throw new Error('download record missing');
+    return record;
+  }
+
+  const assetSettled = (state?: string) =>
+    state != null && state !== 'waiting' && state !== 'downloading' && state !== 'verifying';
+
+  /** Extras run after the audio queue slot is released; wait for them. */
+  async function waitForAssets(id: string) {
+    await vi.waitFor(() => {
+      const record = useDownloadsStore.getState().getDownload(id);
+      if (!assetSettled(record?.lyricsAsset?.state) || !assetSettled(record?.canvasAsset?.state)) {
+        throw new Error('optional assets still running');
+      }
+    });
+    return useDownloadsStore.getState().getDownload(id)!;
+  }
+
+  it('keeps the audio completed when lyrics and Canvas cannot be saved', async () => {
+    await downloadOne('itunes:assets-fail');
+    const record = await waitForAssets('itunes:assets-fail');
+    expect(record.phase).toBe('completed');
+    expect(record.localUri).toBeTruthy();
+    // Lyrics resolution failed (no document); Canvas has no authorized source.
+    expect(record.lyricsAsset?.state).toBe('failed');
+    expect(record.canvasAsset?.state).toBe('unavailable');
+    expect(useDownloadsStore.getState().isDownloaded(record.track.id)).toBe(true);
+  });
+
+  it('retries optional assets without transferring the audio again', async () => {
+    const record = await downloadOne('itunes:assets-retry');
+    await waitForAssets('itunes:assets-retry');
+    const transfers = downloaderMock.download.mock.calls.length;
+    await useDownloadsStore.getState().retryLyricsAsset(record.jobId);
+    await useDownloadsStore.getState().retryCanvasAsset(record.jobId);
+    const after = useDownloadsStore.getState().getDownload(record.track.id);
+    expect(downloaderMock.download.mock.calls.length).toBe(transfers);
+    expect(after?.phase).toBe('completed');
+    expect(after?.localUri).toBe(record.localUri);
+  });
+
+  it('removes an optional asset without removing the audio', async () => {
+    const record = await downloadOne('itunes:assets-remove');
+    await waitForAssets('itunes:assets-remove');
+    await useDownloadsStore.getState().removeCanvasAsset(record.jobId);
+    const after = useDownloadsStore.getState().getDownload(record.track.id);
+    expect(after?.phase).toBe('completed');
+    expect(after?.localUri).toBe(record.localUri);
+    expect(after?.canvasAsset?.state).toBe('off');
+    expect(after?.canvasUri).toBeUndefined();
+  });
+
+  it('honors disabled settings for future downloads only', async () => {
+    useDownloadPreferences.setState({ downloadLyrics: false, downloadCanvas: false });
+    await downloadOne('itunes:assets-disabled');
+    const record = await waitForAssets('itunes:assets-disabled');
+    expect(record.requestedAssets).toEqual({ lyrics: false, canvas: false });
+    expect(record.lyricsAsset?.state).toBe('disabled');
+    expect(record.canvasAsset?.state).toBe('disabled');
+    // Audio is untouched by the extras being off.
+    expect(record.phase).toBe('completed');
+  });
+
+  it('normalizes interrupted optional work on restart without reopening audio', () => {
+    const t = track('itunes:assets-restart');
+    const rows = normalizePersistedDownloads([
+      {
+        jobId: jobIdForTrack(t),
+        track: t,
+        phase: 'completed',
+        progress: 100,
+        localUri: 'file:///data/sinc_downloads/song.mp3',
+        sizeBytes: 1234,
+        createdAt: 1,
+        lyricsAsset: { state: 'downloading' },
+        canvasAsset: { state: 'verifying' },
+      },
+    ]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.phase).toBe('completed');
+    expect(rows[0]?.localUri).toBe('file:///data/sinc_downloads/song.mp3');
+    expect(rows[0]?.lyricsAsset?.state).toBe('failed');
+    expect(rows[0]?.canvasAsset?.state).toBe('failed');
+  });
+});
+
+describe('download settings snapshot', () => {
+  beforeEach(() => {
+    useDownloadPreferences.getState().reset();
+  });
+
+  it('does not change a running download when settings change', async () => {
+    findArchive.mockResolvedValueOnce({
+      url: 'https://archive.org/download/x/song.mp3',
+      provider: 'archive',
+      mimeType: 'audio/mpeg',
+    });
+    const gates = holdDirectDownloads();
+    const t = track('itunes:assets-snapshot');
+    const pending = useDownloadsStore.getState().downloadTrack(t);
+    await vi.waitFor(() => {
+      if (!gates.has(jobIdForTrack(t))) throw new Error('transfer not started');
+    });
+    // The user turns the extras off while the audio is still transferring.
+    useDownloadPreferences.setState({ downloadLyrics: false, downloadCanvas: false });
+    completeDownload(gates, jobIdForTrack(t));
+    await pending;
+
+    const record = useDownloadsStore.getState().getDownload(t.id);
+    // The record kept the policy it was created with...
+    expect(record?.requestedAssets).toEqual({ lyrics: true, canvas: true });
+    expect(record?.lyricsAsset?.state).not.toBe('disabled');
+    expect(record?.canvasAsset?.state).not.toBe('disabled');
+    // ...and the new policy applies to the next download only.
+    expect(useDownloadPreferences.getState().downloadLyrics).toBe(false);
   });
 });

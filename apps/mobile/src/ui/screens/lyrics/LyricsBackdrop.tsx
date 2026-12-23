@@ -14,8 +14,13 @@ import type {
   LyricsBackgroundBlur,
   LyricsBackgroundMode,
 } from '../../../services/lyrics/lyricsPreferences';
-import { BACKGROUND_BLUR_RADIUS } from '../../../services/lyrics/lyricsPreferences';
+import {
+  BACKGROUND_BLUR_RADIUS,
+  artworkFallbackMode,
+  backgroundAllowsCanvas,
+} from '../../../services/lyrics/lyricsPreferences';
 import { useDevicePerformance } from '../../../services/display/devicePerformance';
+import { CanvasVideo } from './CanvasVideo';
 
 export interface LyricsBackdropProps {
   artworkUrl?: string;
@@ -24,6 +29,13 @@ export interface LyricsBackdropProps {
   reduceMotion: boolean;
   /** False when the screen is not focused: stops the decorative loop. */
   active?: boolean;
+  /** Authorized Canvas for this exact recording, when one resolved. */
+  canvasUri?: string | null;
+  /** Whether the Canvas may decode right now (focus + foreground). */
+  canvasActive?: boolean;
+  /** Cinematic navy treatment used by the two-column lyrics experience. */
+  cinematic?: boolean;
+  onCanvasError?: (message: string) => void;
 }
 
 export const LyricsBackdrop = memo(function LyricsBackdrop({
@@ -32,16 +44,26 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
   blur,
   reduceMotion,
   active = true,
+  canvasUri,
+  canvasActive = active,
+  cinematic = false,
+  onCanvasError,
 }: LyricsBackdropProps) {
   const drift = useRef(new Animated.Value(0)).current;
+  const artworkFade = useRef(new Animated.Value(1)).current;
   const { width, height } = useWindowDimensions();
   const { powerSaveMode, lowRamDevice } = useDevicePerformance();
   // Battery saver / low-RAM: keep the identity but shed the expensive layers -
   // the animated blob loop degrades to the static gradient and the artwork blur
   // is capped at the soft radius.
   const reduceEffects = powerSaveMode || lowRamDevice;
+  // Canvas modes are a source preference on top of the artwork treatment.
+  // Gradient/solid/animated are explicit non-Canvas choices.
+  const wantsCanvas = backgroundAllowsCanvas(mode);
+  const fallbackMode = artworkFallbackMode(mode);
   const effectiveMode: LyricsBackgroundMode =
-    reduceEffects && mode === 'animated' ? 'gradient' : mode;
+    reduceEffects && fallbackMode === 'animated' ? 'gradient' : fallbackMode;
+  const showCanvas = wantsCanvas && !reduceEffects && Boolean(canvasUri);
 
   useEffect(() => {
     if (effectiveMode !== 'animated' || reduceMotion || !active) {
@@ -58,25 +80,68 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
     return () => loop.stop();
   }, [effectiveMode, reduceMotion, active, drift]);
 
+  // A track change swaps the artwork underneath the lyrics. Fade the new one
+  // in instead of popping; reduce-motion keeps the instant swap.
+  useEffect(() => {
+    if (reduceMotion) {
+      artworkFade.setValue(1);
+      return;
+    }
+    artworkFade.setValue(0);
+    const animation = Animated.timing(artworkFade, {
+      toValue: 1,
+      duration: 480,
+      useNativeDriver: true,
+    });
+    animation.start();
+    return () => animation.stop();
+  }, [artworkUrl, reduceMotion, artworkFade]);
+
   const blurRadius = reduceEffects
     ? Math.min(BACKGROUND_BLUR_RADIUS[blur], BACKGROUND_BLUR_RADIUS.soft)
     : BACKGROUND_BLUR_RADIUS[blur];
   const showArtwork = Boolean(artworkUrl) && effectiveMode !== 'solid';
   const artworkOpacity =
-    effectiveMode === 'artwork' ? 0.7 : effectiveMode === 'animated' ? 0.45 : 0.22;
+    effectiveMode === 'artwork'
+      ? cinematic
+        ? showCanvas
+          ? 0.3
+          : 0.66
+        : 0.7
+      : effectiveMode === 'animated'
+        ? 0.45
+        : showCanvas
+          ? 0.28
+          : 0.22;
 
   return (
     <View pointerEvents="none" style={StyleSheet.absoluteFillObject}>
-      <View style={[StyleSheet.absoluteFillObject, { backgroundColor: '#040706' }]} />
+      <View
+        style={[
+          StyleSheet.absoluteFillObject,
+          { backgroundColor: cinematic ? '#02050B' : '#040706' },
+        ]}
+      />
 
       {showArtwork && artworkUrl ? (
-        <Image
-          source={{ uri: artworkUrl }}
-          blurRadius={blurRadius}
-          resizeMethod="resize"
-          resizeMode="cover"
-          fadeDuration={0}
-          style={[styles.artwork, { opacity: artworkOpacity }]}
+        <Animated.View style={[styles.artworkWrap, { opacity: artworkFade }]}>
+          <Image
+            source={{ uri: artworkUrl }}
+            blurRadius={blurRadius}
+            resizeMethod="resize"
+            resizeMode="cover"
+            fadeDuration={0}
+            style={[styles.artwork, { opacity: artworkOpacity }]}
+          />
+        </Animated.View>
+      ) : null}
+
+      {showCanvas && canvasUri ? (
+        <CanvasVideo
+          uri={canvasUri}
+          active={canvasActive}
+          style={StyleSheet.absoluteFillObject}
+          onError={onCanvasError}
         />
       ) : null}
 
@@ -147,7 +212,11 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
         </>
       ) : null}
 
-      {effectiveMode !== 'solid' ? (
+      {cinematic ? (
+        <View
+          style={[StyleSheet.absoluteFillObject, { backgroundColor: '#1C3E6E', opacity: 0.18 }]}
+        />
+      ) : effectiveMode !== 'solid' ? (
         <View
           style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accent, opacity: 0.05 }]}
         />
@@ -155,9 +224,13 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
 
       <LinearGradient
         colors={
-          effectiveMode === 'solid'
-            ? ['rgba(4,7,6,0.55)', 'rgba(4,7,6,0.9)']
-            : ['rgba(4,7,6,0.18)', 'rgba(4,7,6,0.55)', 'rgba(4,7,6,0.94)']
+          cinematic
+            ? effectiveMode === 'solid'
+              ? ['rgba(2,5,10,0.55)', 'rgba(2,4,8,0.92)']
+              : ['rgba(2,5,10,0.12)', 'rgba(3,9,20,0.58)', 'rgba(1,3,8,0.96)']
+            : effectiveMode === 'solid'
+              ? ['rgba(4,7,6,0.55)', 'rgba(4,7,6,0.9)']
+              : ['rgba(4,7,6,0.18)', 'rgba(4,7,6,0.55)', 'rgba(4,7,6,0.94)']
         }
         locations={effectiveMode === 'solid' ? [0, 1] : [0, 0.48, 1]}
         style={StyleSheet.absoluteFillObject}
@@ -167,6 +240,9 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
 });
 
 const styles = StyleSheet.create({
+  artworkWrap: {
+    ...StyleSheet.absoluteFillObject,
+  },
   artwork: {
     position: 'absolute',
     top: -80,

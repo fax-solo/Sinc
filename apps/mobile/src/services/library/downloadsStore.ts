@@ -17,10 +17,32 @@ import type { CanonicalTrack } from '@sinc/shared';
 import { config } from '../../app/config';
 import { nativeBridge } from '../native';
 import type { NativeDownloadStage } from '../native/types';
-import { useLyricsStore } from '../lyrics/lyricsStore';
+import { unpinLyrics, useLyricsStore } from '../lyrics/lyricsStore';
+import { useLyricsPreferences } from '../lyrics/lyricsPreferences';
 import { track as trackAnalytics } from '../analytics/analytics';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
 import { useDownloadProgressStore } from './downloadProgressStore';
+import {
+  ensureCanvasOffline,
+  removeCanvasAsset as deleteLocalCanvas,
+} from '../canvas/canvasAssets';
+import { forgetCanvasFailure } from '../canvas/canvasFailureCache';
+import { canvasStorageKey } from '../canvas/canvasIdentity';
+import {
+  ensureLyricsOffline,
+  normalizeInterruptedAsset,
+  requestedAssetsFor,
+  type OptionalAssetInfo,
+  type RequestedAssets,
+} from './downloadAssets';
+import {
+  isAudioQualityTier,
+  nativeQualityFor,
+  sourceQualityFor,
+  targetKbpsFor,
+  useDownloadPreferences,
+  type AudioQualityTier,
+} from './downloadPreferences';
 import {
   findArchiveSource,
   extensionForDownloadSource,
@@ -34,6 +56,14 @@ import { resolvePreviewUrl } from '../providers/preview';
 import { useProfileStore } from '../../features/profile/profileStore';
 import { validateDownloadDuration } from './downloadValidation';
 import { variantIdentityKey } from './trackVariant';
+import {
+  DownloadPermissionError,
+  permissionAllowsDownload,
+  permissionFromTrackMetadata,
+  strongestPermission,
+  type DownloadPermission,
+  type DownloadPermissionState,
+} from './downloadPermission';
 export * from './downloadValidation';
 import {
   backoffDelayMs,
@@ -75,8 +105,15 @@ export type DownloadPriority = 'user' | 'resume' | 'bulk';
  */
 export type DownloadRequestType = 'individual' | 'bulk';
 
-/** Content verification outcome recorded on a completed download. */
-export type DownloadVerificationStatus = 'verified' | 'unverified';
+/**
+ * Content verification outcome recorded on a completed download:
+ * - verified: duration and content fingerprint both agree;
+ * - partially_verified: one independent signal agreed, the other was unavailable;
+ * - unverified: the file is readable but no identity signal could be applied;
+ * - rejected: the audio was proven wrong and must not be kept.
+ */
+export type DownloadVerificationStatus =
+  'verified' | 'partially_verified' | 'unverified' | 'rejected';
 
 /** True while a record still owns a queue slot or a native transfer. */
 export function isDownloadInProgress(phase: DownloadPhase): boolean {
@@ -158,6 +195,19 @@ export interface DownloadRecord {
    * attempt is identifiable instead of being mistaken for the latest one.
    */
   attemptGeneration?: number;
+  /** Rights state that authorized this download (never optimistically set). */
+  permission?: DownloadPermission;
+  /** Quality target captured when the download started. */
+  audioQuality?: { tier: AudioQualityTier; targetKbps: number };
+  /** Optional-asset policy captured at request time, not read live. */
+  requestedAssets?: RequestedAssets;
+  /** Offline lyrics state, independent from the audio phase. */
+  lyricsAsset?: OptionalAssetInfo;
+  /** Offline Canvas state, independent from the audio phase. */
+  canvasAsset?: OptionalAssetInfo;
+  /** Local Canvas file for this exact recording. */
+  canvasUri?: string;
+  canvasSizeBytes?: number;
 }
 
 /**
@@ -204,6 +254,14 @@ interface DownloadsState {
   ) => Promise<void>;
   setPhaseTransfer: (jobId: string) => void;
   removeDownload: (jobId: string) => Promise<void>;
+  /** Retries only the lyrics asset of a completed download (no audio transfer). */
+  retryLyricsAsset: (jobId: string) => Promise<void>;
+  /** Retries only the Canvas asset of a completed download (no audio transfer). */
+  retryCanvasAsset: (jobId: string) => Promise<void>;
+  /** Removes offline lyrics without touching the downloaded audio. */
+  removeLyricsAsset: (jobId: string) => Promise<void>;
+  /** Removes the local Canvas without touching audio or lyrics. */
+  removeCanvasAsset: (jobId: string) => Promise<void>;
   /** Queues an arbitrary http(s) URL (audio file or supported page) as a track. */
   importFromUrl: (url: string, title?: string) => Promise<void>;
   resumeInFlight: () => Promise<void>;
@@ -509,8 +567,13 @@ function idsOf(items: Array<{ id?: string; track?: { id: string } }>): Set<strin
 function deriveDownloadedIds(downloads: DownloadRecord[]): Set<string> {
   // A completed row with no file is not a usable download. It must remain
   // visible as needing repair instead of being hidden behind the "downloaded"
-  // shortcut in every collection screen.
-  return idsOf(downloads.filter((d) => d.phase === 'completed' && Boolean(d.localUri)));
+  // shortcut in every collection screen. A rejected verification is never a
+  // usable download either, even if a stale row says completed.
+  return idsOf(
+    downloads.filter(
+      (d) => d.phase === 'completed' && Boolean(d.localUri) && d.verificationStatus !== 'rejected'
+    )
+  );
 }
 
 const DOWNLOAD_PHASES = new Set<DownloadPhase>([
@@ -528,6 +591,52 @@ const DOWNLOAD_PHASES = new Set<DownloadPhase>([
 
 function isRecordObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
+}
+
+const ASSET_STATES: ReadonlySet<string> = new Set([
+  'off',
+  'waiting',
+  'downloading',
+  'verifying',
+  'downloaded',
+  'unavailable',
+  'failed',
+  'disabled',
+]);
+
+/** Persisted optional-asset state is upgrade-boundary data: validate it. */
+function normalizeAssetInfo(value: unknown): OptionalAssetInfo | undefined {
+  if (!isRecordObject(value)) return undefined;
+  const state = value.state;
+  if (typeof state !== 'string' || !ASSET_STATES.has(state)) return undefined;
+  return normalizeInterruptedAsset({
+    state: state as OptionalAssetInfo['state'],
+    reason: typeof value.reason === 'string' ? value.reason : undefined,
+    provider: typeof value.provider === 'string' ? value.provider : undefined,
+    synced: value.synced === true ? true : undefined,
+    uri: typeof value.uri === 'string' ? value.uri : undefined,
+    sizeBytes:
+      typeof value.sizeBytes === 'number' && Number.isFinite(value.sizeBytes)
+        ? value.sizeBytes
+        : undefined,
+    updatedAt:
+      typeof value.updatedAt === 'number' && Number.isFinite(value.updatedAt)
+        ? value.updatedAt
+        : undefined,
+  });
+}
+
+function normalizeRequestedAssets(value: unknown): RequestedAssets | undefined {
+  if (!isRecordObject(value)) return undefined;
+  if (typeof value.lyrics !== 'boolean' || typeof value.canvas !== 'boolean') return undefined;
+  return { lyrics: value.lyrics, canvas: value.canvas };
+}
+
+function normalizeAudioQuality(
+  value: unknown
+): { tier: AudioQualityTier; targetKbps: number } | undefined {
+  if (!isRecordObject(value) || !isAudioQualityTier(value.tier)) return undefined;
+  return { tier: value.tier, targetKbps: targetKbpsFor(value.tier) };
 }
 
 /**
@@ -557,7 +666,10 @@ function normalizeDownloadRecord(value: unknown): DownloadRecord | null {
         : 'bulk';
   const allowEngine = value.allowEngine !== false;
   const verificationStatus =
-    value.verificationStatus === 'verified' || value.verificationStatus === 'unverified'
+    value.verificationStatus === 'verified' ||
+    value.verificationStatus === 'partially_verified' ||
+    value.verificationStatus === 'unverified' ||
+    value.verificationStatus === 'rejected'
       ? value.verificationStatus
       : undefined;
   const verificationReason =
@@ -566,6 +678,17 @@ function normalizeDownloadRecord(value: unknown): DownloadRecord | null {
     typeof value.failureCategory === 'string' &&
     DOWNLOAD_FAILURE_CATEGORIES.has(value.failureCategory)
       ? (value.failureCategory as DownloadFailureCategory)
+      : undefined;
+  const permission = normalizePermission(value.permission);
+  const audioQuality = normalizeAudioQuality(value.audioQuality);
+  const requestedAssets = normalizeRequestedAssets(value.requestedAssets);
+  const lyricsAsset = normalizeAssetInfo(value.lyricsAsset);
+  const canvasAsset = normalizeAssetInfo(value.canvasAsset);
+  const canvasUri =
+    typeof value.canvasUri === 'string' && value.canvasUri ? value.canvasUri : undefined;
+  const canvasSizeBytes =
+    typeof value.canvasSizeBytes === 'number' && Number.isFinite(value.canvasSizeBytes)
+      ? value.canvasSizeBytes
       : undefined;
 
   return {
@@ -578,6 +701,33 @@ function normalizeDownloadRecord(value: unknown): DownloadRecord | null {
     verificationStatus,
     verificationReason,
     failureCategory,
+    permission,
+    audioQuality,
+    requestedAssets,
+    lyricsAsset,
+    canvasAsset,
+    canvasUri,
+    canvasSizeBytes,
+  };
+}
+
+const PERMISSION_STATES: ReadonlySet<string> = new Set([
+  'verified_permitted',
+  'verified_restricted',
+  'unknown',
+  'not_permitted',
+]);
+
+/** Persisted permission is validated like any other upgrade-boundary data. */
+function normalizePermission(value: unknown): DownloadPermission | undefined {
+  if (!isRecordObject(value)) return undefined;
+  const state = value.state;
+  if (typeof state !== 'string' || !PERMISSION_STATES.has(state)) return undefined;
+  return {
+    state: state as DownloadPermissionState,
+    reason: typeof value.reason === 'string' ? value.reason : undefined,
+    license: typeof value.license === 'string' ? value.license : undefined,
+    attribution: typeof value.attribution === 'string' ? value.attribution : undefined,
   };
 }
 
@@ -639,22 +789,34 @@ export function trackForImportedUrl(url: string, title?: string): CanonicalTrack
 /** Tries direct keyless/keyed sources in order (Archive -> Jamendo -> FMA). */
 async function findDirectSourceUncached(
   track: CanonicalTrack,
-  excludeUrls: ReadonlySet<string> = new Set()
+  excludeUrls: ReadonlySet<string> = new Set(),
+  tier: AudioQualityTier = useDownloadPreferences.getState().audioQuality
 ): Promise<LocalDownloadSource | null> {
   const failures: unknown[] = [];
+  const permissions: DownloadPermission[] = [];
   const attempt = async (
     lookup: () => Promise<LocalDownloadSource | null>
   ): Promise<LocalDownloadSource | null> => {
     try {
-      return await lookup();
+      const source = await lookup();
+      if (!source) return null;
+      if (permissionAllowsDownload(source.permission)) return source;
+      // A recording exists but its rights are not established. Keep probing
+      // the next provider instead of accepting it.
+      permissions.push(source.permission);
+      return null;
     } catch (err) {
+      if (err instanceof DownloadPermissionError) {
+        permissions.push(err.permission);
+        return null;
+      }
       failures.push(err);
       return null;
     }
   };
 
   const archive = await attempt(() =>
-    findArchiveSource(track, useProfileStore.getState().downloadQuality, excludeUrls)
+    findArchiveSource(track, sourceQualityFor(tier), excludeUrls)
   );
   if (archive) return archive;
   const jamendo = await attempt(() =>
@@ -667,6 +829,11 @@ async function findDirectSourceUncached(
   const audiusSource = await attempt(() => findAudiusSource(track, excludeUrls));
   if (audiusSource) return audiusSource;
 
+  // Rights are a permanent answer: retrying the same recording cannot change
+  // the license. Report it before any provider-outage error.
+  if (permissions.length > 0) {
+    throw new DownloadPermissionError(strongestPermission(permissions));
+  }
   // A provider outage is not a proven miss. Throwing keeps the 20-minute miss
   // cache clean and lets the outer retry loop try again instead of claiming
   // there is no licensed source.
@@ -692,13 +859,15 @@ const DIRECT_MISS_TTL_MS = 20 * 60 * 1000;
 const directMissAt = new Map<string, number>();
 
 /**
- * jobId → the direct source chosen for the current attempt. A paused/retried
- * direct transfer must resume the SAME URL: re-running the provider search can
- * return a different file, and appending its bytes to the old `.part` would
- * produce a corrupt/mixed song. In-memory only: after an app restart the part
- * is discarded and the source is re-selected.
+ * jobId → the direct source chosen for the current attempt and when it was
+ * verified. A paused/retried direct transfer must resume the SAME URL:
+ * re-running the provider search can return a different file, and appending
+ * its bytes to the old `.part` would produce a corrupt/mixed song. Entries
+ * expire so a long-idle job revalidates permission instead of trusting an
+ * indefinitely cached rights answer.
  */
-const directJobSources = new Map<string, LocalDownloadSource>();
+const DIRECT_SOURCE_TTL_MS = 15 * 60 * 1000;
+const directJobSources = new Map<string, { source: LocalDownloadSource; at: number }>();
 
 /**
  * jobId → direct URLs that already failed identity/availability checks in this
@@ -711,14 +880,15 @@ const rejectedDirectUrls = new Map<string, Set<string>>();
  * for 20 minutes — retries and re-taps go straight to the yt-dlp engine. */
 export async function findDirectSource(
   track: CanonicalTrack,
-  excludeUrls?: ReadonlySet<string>
+  excludeUrls?: ReadonlySet<string>,
+  tier: AudioQualityTier = useDownloadPreferences.getState().audioQuality
 ): Promise<LocalDownloadSource | null> {
-  // Quality and variant are part of the key: a miss for one quality tier or
-  // one version must not hide a different tier's/version's better source.
-  const missKey = `${track.id}:${useProfileStore.getState().downloadQuality}:${variantIdentityKey(track.title)}`;
+  // Artist, quality and variant are part of the key: a miss for one artist,
+  // quality tier or version must not hide a different one's better source.
+  const missKey = `${track.id}:${track.artists[0]?.name ?? ''}:${tier}:${variantIdentityKey(track.title)}`;
   const missAt = directMissAt.get(missKey);
   if (missAt && Date.now() - missAt < DIRECT_MISS_TTL_MS) return null;
-  const source = await findDirectSourceUncached(track, excludeUrls);
+  const source = await findDirectSourceUncached(track, excludeUrls, tier);
   if (source) directMissAt.delete(missKey);
   else directMissAt.set(missKey, Date.now());
   return source;
@@ -1075,6 +1245,74 @@ export const useDownloadsStore = create<DownloadsState>()(
         return true;
       };
 
+      // ---- optional offline assets -------------------------------------
+      // Every transition is recorded on the same download row. None of these
+      // helpers may change `phase`: a completed audio record stays completed
+      // when lyrics or Canvas fail.
+
+      const patchAsset = (
+        jobId: string,
+        field: 'lyricsAsset' | 'canvasAsset',
+        info: OptionalAssetInfo
+      ): void => {
+        upsert(jobId, { [field]: { ...info, updatedAt: Date.now() } });
+      };
+
+      const runLyricsAsset = async (
+        jobId: string,
+        track: CanonicalTrack,
+        forceRefresh = false
+      ): Promise<void> => {
+        patchAsset(jobId, 'lyricsAsset', { state: 'downloading' });
+        const result = await ensureLyricsOffline(track, { forceRefresh });
+        patchAsset(jobId, 'lyricsAsset', {
+          state: result.state,
+          reason: result.reason,
+          provider: result.provider,
+          synced: result.synced,
+        });
+      };
+
+      const runCanvasAsset = async (jobId: string, track: CanonicalTrack): Promise<void> => {
+        patchAsset(jobId, 'canvasAsset', { state: 'downloading' });
+        const onlineEnabled = useLyricsPreferences.getState().onlineCanvas;
+        const result = await ensureCanvasOffline(track, { onlineEnabled });
+        patchAsset(jobId, 'canvasAsset', {
+          state: result.state,
+          reason: result.reason,
+          provider: result.provider,
+          uri: result.uri,
+          sizeBytes: result.sizeBytes,
+        });
+        if (result.uri) {
+          // A freshly saved Canvas must appear immediately, not after the
+          // failure memo expires.
+          forgetCanvasFailure(canvasStorageKey(track));
+          upsert(jobId, { canvasUri: result.uri, canvasSizeBytes: result.sizeBytes });
+        }
+      };
+
+      /**
+       * Runs the optional assets requested when this download was created.
+       * Failures are recorded per asset and swallowed: audio is already saved.
+       */
+      const processOptionalAssets = async (jobId: string, track: CanonicalTrack): Promise<void> => {
+        const record = get().downloads.find((entry) => entry.jobId === jobId);
+        if (!record) return;
+        const requested =
+          record.requestedAssets ?? requestedAssetsFor(useDownloadPreferences.getState());
+        if (requested.lyrics) {
+          await runLyricsAsset(jobId, track).catch(() => undefined);
+        } else {
+          patchAsset(jobId, 'lyricsAsset', { state: 'disabled', reason: 'Download lyrics is off' });
+        }
+        if (requested.canvas) {
+          await runCanvasAsset(jobId, track).catch(() => undefined);
+        } else {
+          patchAsset(jobId, 'canvasAsset', { state: 'disabled', reason: 'Download Canvas is off' });
+        }
+      };
+
       // Per-job throttle: with 2+ concurrent transfers a single timestamp
       // made every event within 250 ms of *any other* job's update drop,
       // which looked like frozen progress bars on all but one download.
@@ -1179,6 +1417,18 @@ export const useDownloadsStore = create<DownloadsState>()(
           const requestType: DownloadRequestType =
             opts?.requestType ?? (priority === 'bulk' ? 'bulk' : 'individual');
           const allowEngine = opts?.allowEngine ?? true;
+          // Settings are snapshotted per job: toggling lyric/Canvas saving (or
+          // quality) while this download runs must not change this record, and
+          // only affects future downloads.
+          const preferenceSnapshot = useDownloadPreferences.getState();
+          const qualityTier = preferenceSnapshot.audioQuality;
+          const requestedAssets = requestedAssetsFor(preferenceSnapshot);
+          const initialLyricsAsset: OptionalAssetInfo = requestedAssets.lyrics
+            ? { state: 'waiting', updatedAt: Date.now() }
+            : { state: 'disabled', reason: 'Download lyrics is off', updatedAt: Date.now() };
+          const initialCanvasAsset: OptionalAssetInfo = requestedAssets.canvas
+            ? { state: 'waiting', updatedAt: Date.now() }
+            : { state: 'disabled', reason: 'Download Canvas is off', updatedAt: Date.now() };
 
           const downloads = [
             {
@@ -1192,6 +1442,10 @@ export const useDownloadsStore = create<DownloadsState>()(
               allowEngine,
               requestType,
               attemptGeneration: (existing?.attemptGeneration ?? 0) + 1,
+              audioQuality: { tier: qualityTier, targetKbps: targetKbpsFor(qualityTier) },
+              requestedAssets,
+              lyricsAsset: initialLyricsAsset,
+              canvasAsset: initialCanvasAsset,
             },
             ...get().downloads.filter((d) => d.jobId !== jobId),
           ];
@@ -1242,6 +1496,12 @@ export const useDownloadsStore = create<DownloadsState>()(
             // supported page, and still runs tagging/validation/publication.
             const urlImport = track.providerIds.url;
             if (urlImport) {
+              // A user-supplied link is not proof of download rights. The
+              // same explicit permission gate applies to imports.
+              const importPermission = permissionFromTrackMetadata(track);
+              if (!permissionAllowsDownload(importPermission)) {
+                throw new DownloadPermissionError(importPermission);
+              }
               if (!nativeBridge.yt.available()) {
                 throw new Error('The on-device media engine is not linked (yt-dlp).');
               }
@@ -1264,7 +1524,10 @@ export const useDownloadsStore = create<DownloadsState>()(
                 null,
                 publicFileName(track),
                 null,
-                useProfileStore.getState().downloadQuality
+                nativeQualityFor(qualityTier),
+                useProfileStore.getState().downloadFolder,
+                importPermission.state,
+                importPermission.license ?? null
               );
               if (launchToken.get(jobId) !== token) return;
               if (!result) throw new Error('No downloadable media was found at that link');
@@ -1277,21 +1540,42 @@ export const useDownloadsStore = create<DownloadsState>()(
                 verificationReason: result.verificationReason,
                 publishedName: result.publishedName ?? publicFileName(track),
                 publishedUri: result.publishedUri,
+                permission: importPermission,
               });
               return;
             }
             // Fast path: resolve the preview URL and direct licensed source in
             // parallel instead of blocking direct/yt-dlp resolution on a serial
             // preview lookup RTT.
-            const cachedDirect = resumeNext ? directJobSources.get(jobId) : undefined;
+            const cachedEntry = resumeNext ? directJobSources.get(jobId) : undefined;
+            const cachedDirect =
+              cachedEntry && Date.now() - cachedEntry.at < DIRECT_SOURCE_TTL_MS
+                ? cachedEntry.source
+                : undefined;
+            if (cachedEntry && !cachedDirect) directJobSources.delete(jobId);
+            // A direct source may exist but lack download rights. That must not
+            // abort a track whose own license permits the engine; keep the
+            // specific reason for the final error instead.
+            const directPermissionRef: { error?: DownloadPermissionError } = {};
             const [, direct] = await Promise.all([
               ensurePreview(),
               skipDirectAfterFingerprint || directSourceRejected
                 ? Promise.resolve(null)
-                : (cachedDirect ?? findDirectSource(track, rejectedDirectUrls.get(jobId))),
+                : (cachedDirect ??
+                  findDirectSource(track, rejectedDirectUrls.get(jobId), qualityTier).catch(
+                    (err) => {
+                      if (err instanceof DownloadPermissionError) {
+                        directPermissionRef.error = err;
+                        return null;
+                      }
+                      throw err;
+                    }
+                  )),
             ]);
             if (stopped()) throw new Error('Download stopped');
-            if (direct && !cachedDirect) directJobSources.set(jobId, direct);
+            if (direct && !cachedDirect) {
+              directJobSources.set(jobId, { source: direct, at: Date.now() });
+            }
             if (direct) {
               const resumeDirect = Boolean(cachedDirect && cachedDirect.url === direct.url);
               const extension = extensionForDownloadSource(direct);
@@ -1321,6 +1605,8 @@ export const useDownloadsStore = create<DownloadsState>()(
                     expectedDurationMs: direct.expectedDurationMs,
                     previewUrl: previewUrl ?? undefined,
                     downloadFolder: useProfileStore.getState().downloadFolder,
+                    downloadPermission: direct.permission.state,
+                    downloadLicense: direct.permission.license,
                   },
                   resumeDirect
                 );
@@ -1418,6 +1704,7 @@ export const useDownloadsStore = create<DownloadsState>()(
                         : undefined),
                     publishedName: result.publishedName ?? publicName,
                     publishedUri: result.publishedUri,
+                    permission: direct.permission,
                   });
                   return;
                 }
@@ -1435,6 +1722,13 @@ export const useDownloadsStore = create<DownloadsState>()(
                   ? 'Licensed sources were found, but none produced a valid copy. Bulk downloads do not use the on-device engine; open this song to download it individually.'
                   : 'No authorized direct source is available. Bulk downloads do not use the on-device engine; open this song to download it individually.'
               );
+            }
+            // The on-device engine is not a license. Its sources (YouTube,
+            // SoundCloud, arbitrary links) only pass when the recording
+            // carries an explicit permission declaration.
+            const enginePermission = permissionFromTrackMetadata(track);
+            if (!permissionAllowsDownload(enginePermission)) {
+              throw directPermissionRef.error ?? new DownloadPermissionError(enginePermission);
             }
             if (!nativeBridge.yt.available()) {
               throw new Error('The on-device media engine is not linked (yt-dlp).');
@@ -1464,8 +1758,10 @@ export const useDownloadsStore = create<DownloadsState>()(
               track.artworkUrl ?? null,
               publicFileName(track),
               previewUrl,
-              useProfileStore.getState().downloadQuality,
-              useProfileStore.getState().downloadFolder
+              nativeQualityFor(qualityTier),
+              useProfileStore.getState().downloadFolder,
+              enginePermission.state,
+              enginePermission.license ?? null
             );
             if (launchToken.get(jobId) !== token) return;
             if (!result) {
@@ -1480,6 +1776,7 @@ export const useDownloadsStore = create<DownloadsState>()(
               verificationReason: result.verificationReason,
               publishedName: result.publishedName ?? publicFileName(track),
               publishedUri: result.publishedUri,
+              permission: enginePermission,
             });
           };
 
@@ -1497,7 +1794,9 @@ export const useDownloadsStore = create<DownloadsState>()(
                 trackAnalytics('download:complete', track.id, {
                   provider: get().getDownload(track.id)?.provider ?? 'unknown',
                 });
-                useLyricsStore.getState().loadLyrics(track);
+                // Extras never hold the audio queue slot: a slow lyrics lookup
+                // or Canvas transfer must not delay the next song's download.
+                void processOptionalAssets(jobId, track).catch(() => undefined);
                 return;
               } catch (err) {
                 // A pause/cancel kills the engine process; the newer launch
@@ -1609,7 +1908,9 @@ export const useDownloadsStore = create<DownloadsState>()(
                 // process death during the wait does not reset or skip it.
                 if (
                   attemptIndex < RETRY_DELAYS_MS.length &&
-                  failureCategory === 'DOWNLOAD_FAILED' &&
+                  (failureCategory === 'DOWNLOAD_FAILED' ||
+                    failureCategory === 'NETWORK_INTERRUPTED' ||
+                    failureCategory === 'HTTP_RATE_LIMITED') &&
                   isTransientDownloadError(err)
                 ) {
                   const delayMs = backoffDelayMs(attemptIndex, RETRY_DELAYS_MS, err);
@@ -1778,6 +2079,53 @@ export const useDownloadsStore = create<DownloadsState>()(
           });
         },
 
+        retryLyricsAsset: async (jobId) => {
+          const record = recordByJobId(jobId);
+          if (!record || record.phase !== 'completed') return;
+          await runLyricsAsset(jobId, record.track, true).catch(() => undefined);
+        },
+
+        retryCanvasAsset: async (jobId) => {
+          const record = recordByJobId(jobId);
+          if (!record || record.phase !== 'completed') return;
+          await runCanvasAsset(jobId, record.track).catch(() => undefined);
+        },
+
+        removeLyricsAsset: async (jobId) => {
+          const record = recordByJobId(jobId);
+          if (!record) return;
+          const cached = useLyricsStore.getState().getCached?.(record.track.id) ?? null;
+          unpinLyrics(record.track.id);
+          // A user-imported lyrics document belongs to the user and is kept.
+          // Provider lyrics are removed from the shared cache so "remove
+          // lyrics" really frees the offline copy.
+          if (cached && cached.provider !== 'imported') {
+            useLyricsStore.getState().clearLyrics(record.track.id);
+          }
+          patchAsset(jobId, 'lyricsAsset', {
+            state: 'off',
+            reason:
+              cached?.provider === 'imported'
+                ? 'Removed from offline package (imported lyrics kept)'
+                : 'Removed from this device',
+          });
+        },
+
+        removeCanvasAsset: async (jobId) => {
+          const record = recordByJobId(jobId);
+          if (!record) return;
+          await deleteLocalCanvas(record.track).catch(() => undefined);
+          upsert(jobId, {
+            canvasAsset: {
+              state: 'off',
+              reason: 'Removed from this device',
+              updatedAt: Date.now(),
+            },
+            canvasUri: undefined,
+            canvasSizeBytes: undefined,
+          });
+        },
+
         setPhaseTransfer: (jobId) => {
           const record = recordByJobId(jobId);
           // The engine can re-resolve a stale stream and start a second
@@ -1899,6 +2247,20 @@ export const useDownloadsStore = create<DownloadsState>()(
           clearRetryTimer(jobId);
           directJobSources.delete(jobId);
           rejectedDirectUrls.delete(jobId);
+          // The offline package owns these assets; removing the package must
+          // not leave a pinned lyrics entry or a Canvas file behind. Assets of
+          // a cancelled/failed audio job were never saved, so they are left
+          // alone.
+          if (record.lyricsAsset?.state === 'downloaded') {
+            const cached = useLyricsStore.getState().getCached?.(record.track.id) ?? null;
+            unpinLyrics(record.track.id);
+            if (cached && cached.provider !== 'imported') {
+              useLyricsStore.getState().clearLyrics?.(record.track.id);
+            }
+          }
+          if (record.canvasUri || record.canvasAsset?.state === 'downloaded') {
+            await deleteLocalCanvas(record.track).catch(() => undefined);
+          }
           // Stop any in-flight transfer or park loop FIRST. The old code only
           // cleaned up completed files — an in-flight job kept transferring,
           // and on finish published the "deleted" song into Music/Sinc. After

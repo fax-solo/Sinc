@@ -19,8 +19,9 @@ class SincPackage : ReactPackage {
       SincBackupModule(reactContext),
       SincUpdateModule(reactContext),
       SincDisplayModule(reactContext),
+      SincCanvasModule(reactContext),
     )
 
   override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> =
-    emptyList()
+    listOf(SincCanvasViewManager())
 }

@@ -241,6 +241,27 @@ object SincDownloadRules {
     validateAudio(actualMs, expectedMs).isValid
 
   /**
+   * The single native permission gate. Only an explicitly verified permission
+   * may transfer; missing, unknown, restricted and denied all refuse. The
+   * default is a refusal, never an optimistic grant.
+   */
+  fun permissionAllowsDownload(state: String?): Boolean =
+    state?.trim()?.equals("verified_permitted", ignoreCase = true) == true
+
+  /**
+   * Explicit final verification state. `verified` needs BOTH independent
+   * signals: a duration check against a trustworthy reference AND a content
+   * fingerprint match. One signal alone is only partially verified; none is
+   * unverified. A mismatch is rejected before this is called.
+   */
+  fun verificationOutcome(durationVerified: Boolean, contentVerified: Boolean): String =
+    when {
+      durationVerified && contentVerified -> "verified"
+      durationVerified || contentVerified -> "partially_verified"
+      else -> "unverified"
+    }
+
+  /**
    * Cache identity for a resolve. Strictness and duration were already part of
    * the key; the structured variant identity is too, so a variant-agnostic
    * playback/prefetch entry can never satisfy a variant-specific download

@@ -26,8 +26,18 @@ import {
   useDownloadsStore,
   type DownloadRecord,
 } from '../../services/library/downloadsStore';
+import {
+  assetStateLabel,
+  assetStateTone,
+  isPendingAsset,
+  summarizeOfflineAssets,
+  type OptionalAssetInfo,
+} from '../../services/library/downloadAssets';
 import { useDownloadProgressStore } from '../../services/library/downloadProgressStore';
-import { buildDownloadFailureReport } from '../../services/library/downloadDiagnostic';
+import {
+  buildDownloadFailureReport,
+  downloadFailureLabel,
+} from '../../services/library/downloadDiagnostic';
 import { selectCurrentTrack, usePlayerStore } from '../../services/player/playerStore';
 import { playerService } from '../../services/player/PlayerService';
 import { openSongMenu } from '../songMenu/songMenuStore';
@@ -46,6 +56,10 @@ export function DownloadsScreen() {
   const resumeDownload = useDownloadsStore((state) => state.resumeDownload);
   const retryDownload = useDownloadsStore((state) => state.retryDownload);
   const removeDownload = useDownloadsStore((state) => state.removeDownload);
+  const retryLyricsAsset = useDownloadsStore((state) => state.retryLyricsAsset);
+  const retryCanvasAsset = useDownloadsStore((state) => state.retryCanvasAsset);
+  const removeLyricsAsset = useDownloadsStore((state) => state.removeLyricsAsset);
+  const removeCanvasAsset = useDownloadsStore((state) => state.removeCanvasAsset);
   const importFromUrl = useDownloadsStore((state) => state.importFromUrl);
   const liveProgress = useDownloadProgressStore((state) => state.progress);
   const liveIndeterminate = useDownloadProgressStore((state) => state.indeterminate);
@@ -53,6 +67,7 @@ export function DownloadsScreen() {
   const currentTrack = usePlayerStore(selectCurrentTrack);
   const playing = usePlayerStore((state) => state.status === 'playing');
   const [pendingRemove, setPendingRemove] = useState<DownloadRecord | null>(null);
+  const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
   const [pendingCancelAll, setPendingCancelAll] = useState(false);
   const [importVisible, setImportVisible] = useState(false);
   const [importUrl, setImportUrl] = useState('');
@@ -340,6 +355,9 @@ export function DownloadsScreen() {
                     {record.track.title}
                   </Text>
                   <Text variant="small" style={{ color: colors.error }} numberOfLines={2}>
+                    {record.failureCategory
+                      ? `${downloadFailureLabel(record.failureCategory)} · `
+                      : ''}
                     {record.error ?? 'The download failed.'}
                   </Text>
                 </View>
@@ -374,7 +392,18 @@ export function DownloadsScreen() {
         >
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs }}>
             <Text variant="micro">OFFLINE MUSIC</Text>
-            <Pill label="Ready" tone="accent" />
+            <Pill
+              label={
+                completed.every((record) => record.verificationStatus === 'verified')
+                  ? 'Verified'
+                  : 'Some unverified'
+              }
+              tone={
+                completed.every((record) => record.verificationStatus === 'verified')
+                  ? 'accent'
+                  : 'neutral'
+              }
+            />
           </View>
           <View style={{ flexDirection: 'row', gap: spacing.md }}>
             <TextButton label="Play" onPress={() => playAll(false)} />
@@ -411,35 +440,69 @@ export function DownloadsScreen() {
           ) : null
         }
         renderItem={({ item }) => (
-          <SongRow
-            track={item.track}
-            downloaded
-            selectionMode={selection.active}
-            selected={selection.isSelected(item.track.id)}
-            subtitle={`${item.track.artists.map((artist) => artist.name).join(', ')} · ${formatBytes(
-              item.sizeBytes ?? 0
-            )}${
-              item.provider === 'youtube' || item.provider === 'soundcloud'
-                ? ' · on-device engine'
-                : ''
-            }${item.verificationStatus === 'verified' ? '' : ' · unverified'}`}
-            isCurrent={currentTrack?.id === item.track.id}
-            isPlaying={playing}
-            onLongPress={() => selection.toggle(item.track.id)}
-            onPress={() => {
-              if (selection.active) {
-                selection.toggle(item.track.id);
-                return;
+          <View>
+            <SongRow
+              track={item.track}
+              downloaded
+              selectionMode={selection.active}
+              selected={selection.isSelected(item.track.id)}
+              subtitle={`${item.track.artists.map((artist) => artist.name).join(', ')} · ${formatBytes(
+                item.sizeBytes ?? 0
+              )}${
+                item.provider === 'youtube' || item.provider === 'soundcloud'
+                  ? ' · on-device engine'
+                  : ''
+              }${
+                item.verificationStatus === 'verified'
+                  ? ''
+                  : item.verificationStatus === 'partially_verified'
+                    ? ' · partially verified'
+                    : ' · unverified'
+              }`}
+              isCurrent={currentTrack?.id === item.track.id}
+              isPlaying={playing}
+              onLongPress={() => selection.toggle(item.track.id)}
+              onPress={() => {
+                if (selection.active) {
+                  selection.toggle(item.track.id);
+                  return;
+                }
+                const index = completedTracks.findIndex((track) => track.id === item.track.id);
+                void playerService.playQueue(completedTracks, Math.max(0, index));
+              }}
+              onMore={
+                selection.active
+                  ? undefined
+                  : () => openSongMenu(item.track, { sourceLabel: 'Downloaded' })
               }
-              const index = completedTracks.findIndex((track) => track.id === item.track.id);
-              void playerService.playQueue(completedTracks, Math.max(0, index));
-            }}
-            onMore={
-              selection.active
-                ? undefined
-                : () => openSongMenu(item.track, { sourceLabel: 'Downloaded' })
-            }
-          />
+            />
+            <Pressable
+              onPress={() =>
+                setExpandedJobId((current) => (current === item.jobId ? null : item.jobId))
+              }
+              accessibilityRole="button"
+              accessibilityLabel="Show offline assets"
+              style={({ pressed }) => ({
+                paddingHorizontal: spacing.md,
+                paddingBottom: spacing.xs,
+                opacity: pressed ? 0.6 : 1,
+              })}
+            >
+              <Text variant="caption" numberOfLines={1}>
+                {summarizeOfflineAssets(item).line} ·{' '}
+                {expandedJobId === item.jobId ? 'Hide' : 'Details'}
+              </Text>
+            </Pressable>
+            {expandedJobId === item.jobId ? (
+              <DownloadAssetsPanel
+                record={item}
+                onRetryLyrics={() => void retryLyricsAsset(item.jobId)}
+                onRetryCanvas={() => void retryCanvasAsset(item.jobId)}
+                onRemoveLyrics={() => void removeLyricsAsset(item.jobId)}
+                onRemoveCanvas={() => void removeCanvasAsset(item.jobId)}
+              />
+            ) : null}
+          </View>
         )}
       />
 
@@ -452,7 +515,7 @@ export function DownloadsScreen() {
         title={pendingRemove?.phase === 'completed' ? 'Remove download?' : 'Cancel download?'}
         message={
           pendingRemove?.phase === 'completed'
-            ? 'The downloaded audio will be deleted from this device. The song stays in your library.'
+            ? 'The downloaded audio and its saved Canvas are deleted from this device, and saved lyrics are released from the offline package. Imported lyrics are kept. The song stays in your library.'
             : 'The partial download and its temporary files will be removed.'
         }
         confirmLabel={pendingRemove?.phase === 'completed' ? 'Remove' : 'Cancel download'}
@@ -555,5 +618,114 @@ export function DownloadsScreen() {
         </View>
       </Modal>
     </Screen>
+  );
+}
+
+const TONE_COLORS = {
+  success: colors.accent,
+  error: colors.error,
+  warning: colors.warning,
+  muted: colors.textMuted,
+} as const;
+
+function AssetChip({ label, info }: { label: string; info?: OptionalAssetInfo }) {
+  const tone = assetStateTone(info?.state);
+  return (
+    <View
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 5,
+        paddingHorizontal: 9,
+        paddingVertical: 4,
+        borderRadius: 999,
+        backgroundColor: colors.backgroundRaised,
+      }}
+    >
+      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: TONE_COLORS[tone] }} />
+      <Text variant="caption" style={{ color: colors.textSecondary }}>
+        {label} · {assetStateLabel(info?.state)}
+      </Text>
+    </View>
+  );
+}
+
+function DownloadAssetsPanel({
+  record,
+  onRetryLyrics,
+  onRetryCanvas,
+  onRemoveLyrics,
+  onRemoveCanvas,
+}: {
+  record: DownloadRecord;
+  onRetryLyrics: () => void;
+  onRetryCanvas: () => void;
+  onRemoveLyrics: () => void;
+  onRemoveCanvas: () => void;
+}) {
+  const lyrics = record.lyricsAsset;
+  const canvas = record.canvasAsset;
+  const lyricsPending = isPendingAsset(lyrics?.state);
+  const canvasPending = isPendingAsset(canvas?.state);
+  const extension = record.localUri?.split('?')[0]?.split('.').pop()?.toUpperCase();
+  const audioInfo: OptionalAssetInfo = {
+    state:
+      record.phase === 'completed' && record.localUri
+        ? 'downloaded'
+        : record.phase === 'failed'
+          ? 'failed'
+          : 'waiting',
+  };
+
+  return (
+    <View
+      style={{
+        marginHorizontal: spacing.md,
+        marginBottom: spacing.sm,
+        padding: spacing.sm,
+        borderRadius: radii.md,
+        backgroundColor: colors.backgroundRaised,
+        gap: spacing.xs,
+      }}
+    >
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+        <AssetChip label="Audio" info={audioInfo} />
+        <AssetChip label="Lyrics" info={lyrics} />
+        <AssetChip label="Canvas" info={canvas} />
+      </View>
+      <Text variant="caption" style={{ color: colors.textMuted }}>
+        {record.audioQuality
+          ? `Audio ${extension ? `${extension} container · ` : ''}${record.audioQuality.targetKbps} kbps target (source-dependent)`
+          : `Audio ${extension ?? ''} saved`.trim()}
+        {lyrics?.provider ? ` · Lyrics from ${lyrics.provider}` : ''}
+        {lyrics?.synced === true ? ' (timed)' : lyrics?.synced === false ? ' (not timed)' : ''}
+      </Text>
+      {lyrics?.reason ? (
+        <Text variant="caption" style={{ color: colors.textMuted }}>
+          Lyrics: {lyrics.reason}
+        </Text>
+      ) : null}
+      {canvas?.reason ? (
+        <Text variant="caption" style={{ color: colors.textMuted }}>
+          Canvas: {canvas.reason}
+        </Text>
+      ) : null}
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md, marginTop: 2 }}>
+        {lyricsPending ? (
+          <ActivityIndicator size="small" color={colors.accent} />
+        ) : lyrics?.state === 'downloaded' ? (
+          <TextButton label="Remove lyrics" color={colors.textSecondary} onPress={onRemoveLyrics} />
+        ) : lyrics?.state === 'disabled' ? null : (
+          <TextButton label="Retry lyrics" onPress={onRetryLyrics} />
+        )}
+        {canvasPending ? (
+          <ActivityIndicator size="small" color={colors.accent} />
+        ) : canvas?.state === 'downloaded' ? (
+          <TextButton label="Remove Canvas" color={colors.textSecondary} onPress={onRemoveCanvas} />
+        ) : canvas?.state === 'disabled' ? null : (
+          <TextButton label="Retry Canvas" onPress={onRetryCanvas} />
+        )}
+      </View>
+    </View>
   );
 }

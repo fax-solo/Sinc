@@ -54,6 +54,8 @@ interface WordUnitProps {
   intensity: KaraokeStyleOptions['activeWordIntensity'];
   baseColor: string;
   experimental: boolean;
+  /** Cinematic landscape treatment: white spotlight, restrained glow. */
+  cinematic: boolean;
   /** Drops the (expensive) glow shadow on constrained devices. */
   reduceEffects: boolean;
 }
@@ -71,9 +73,11 @@ const WordUnit = memo(function WordUnit({
   intensity,
   baseColor,
   experimental,
+  cinematic,
   reduceEffects,
 }: WordUnitProps) {
   const glow = GLOW[intensity];
+  const white = experimental || cinematic;
 
   if (status !== 'current') {
     return (
@@ -89,15 +93,21 @@ const WordUnit = memo(function WordUnit({
   }
 
   // Experimental keeps the sung text white (no green tint); classic uses the
-  // accent for its fill style.
-  const accent = experimental ? '#FFFFFF' : highlightStyle === 'fill' ? colors.accent : '#FFFFFF';
-  const shadowRgb = experimental ? '255,255,255' : '30,215,96';
+  // accent for its fill style. Cinematic is always a white spotlight.
+  const accent = white ? '#FFFFFF' : highlightStyle === 'fill' ? colors.accent : '#FFFFFF';
+  const shadowRgb = white ? '255,255,255' : '30,215,96';
   const shadow = reduceEffects
     ? undefined
     : {
-        textShadowColor: `rgba(${shadowRgb}, ${experimental ? Math.min(1, glow.alpha + 0.15) : glow.alpha})`,
+        textShadowColor: `rgba(${shadowRgb}, ${
+          experimental ? Math.min(1, glow.alpha + 0.15) : cinematic ? glow.alpha * 0.45 : glow.alpha
+        })`,
         textShadowOffset: { width: 0, height: 0 },
-        textShadowRadius: experimental ? glow.radius + 4 : glow.radius,
+        textShadowRadius: experimental
+          ? glow.radius + 4
+          : cinematic
+            ? glow.radius * 0.6
+            : glow.radius,
       };
 
   if (!animate) {
@@ -109,7 +119,7 @@ const WordUnit = memo(function WordUnit({
   // the whole word's colour instead, keeping the run shaped by the platform.
   if (isShapingSensitive(text)) {
     const alpha = interpolateAlpha(fraction, 0.45, 1);
-    const color = experimental
+    const color = white
       ? `rgba(255,255,255,${alpha.toFixed(3)})`
       : highlightStyle === 'fill'
         ? `rgba(30, 215, 96, ${alpha.toFixed(3)})`
@@ -121,11 +131,13 @@ const WordUnit = memo(function WordUnit({
   if (!segments) return <RNText style={[{ color: accent }, shadow]}>{text}</RNText>;
   const { sung, current, pending, sub } = segments;
 
-  const currentColor = experimental
-    ? `rgba(255,255,255,${(0.45 + 0.55 * sub).toFixed(3)})`
-    : highlightStyle === 'fill'
-      ? `rgba(30, 215, 96, ${(0.35 + 0.65 * sub).toFixed(3)})`
-      : `rgba(255,255,255, ${(0.45 + 0.55 * sub).toFixed(3)})`;
+  const currentColor = cinematic
+    ? `rgba(255,255,255,${(0.55 + 0.45 * sub).toFixed(3)})`
+    : experimental
+      ? `rgba(255,255,255,${(0.45 + 0.55 * sub).toFixed(3)})`
+      : highlightStyle === 'fill'
+        ? `rgba(30, 215, 96, ${(0.35 + 0.65 * sub).toFixed(3)})`
+        : `rgba(255,255,255, ${(0.45 + 0.55 * sub).toFixed(3)})`;
 
   return (
     <RNText>
@@ -154,6 +166,7 @@ function TimedWords({
   intensity,
   baseColor,
   experimental,
+  cinematic,
   reduceEffects,
 }: {
   words: LyricWord[];
@@ -163,6 +176,7 @@ function TimedWords({
   intensity: KaraokeStyleOptions['activeWordIntensity'];
   baseColor: string;
   experimental: boolean;
+  cinematic: boolean;
   reduceEffects: boolean;
 }) {
   return (
@@ -178,6 +192,7 @@ function TimedWords({
           intensity={intensity}
           baseColor={baseColor}
           experimental={experimental}
+          cinematic={cinematic}
           reduceEffects={reduceEffects}
         />
       ))}
@@ -199,6 +214,8 @@ export interface KaraokeLineProps {
   reduceMotion?: boolean;
   /** Drops glow shadows on low-RAM / battery-saver devices. */
   reduceEffects?: boolean;
+  /** Cinematic two-column treatment: white spotlight, blue-gray neighbours. */
+  cinematic?: boolean;
   onSeek: (timeMs: number) => void;
   onShare: (text: string) => void;
 }
@@ -219,13 +236,18 @@ export const KaraokeLine = memo(function KaraokeLine({
   enabled,
   reduceMotion = false,
   reduceEffects = false,
+  cinematic = false,
   onSeek,
   onShare,
 }: KaraokeLineProps) {
   const positionMs = useSmoothedPosition(enabled);
   const position = positionMs + offset;
   const experimental = options.experimental;
-  const upcomingColor = experimental ? UPCOMING_EXPERIMENTAL : UPCOMING;
+  const upcomingColor = cinematic
+    ? 'rgba(143,163,184,0.6)'
+    : experimental
+      ? UPCOMING_EXPERIMENTAL
+      : UPCOMING;
   // An Animated.Value is a stable mutable handle, not render state; useMemo
   // keeps it for the component's lifetime without tripping the refs rule.
   const enter = useMemo(() => new Animated.Value(0), []);
@@ -308,14 +330,16 @@ export const KaraokeLine = memo(function KaraokeLine({
             ...(fontFamily ? { fontFamily } : {}),
             // Letter spacing breaks Arabic joining; only apply it to runs the
             // platform shapes per character anyway.
-            ...(experimental && !isShapingSensitive(displayText) ? { letterSpacing: -0.4 } : {}),
+            ...((experimental || cinematic) && !isShapingSensitive(displayText)
+              ? { letterSpacing: experimental ? -0.4 : -0.2 }
+              : {}),
             color: '#FFFFFF',
             ...(reduceEffects
               ? {}
               : {
-                  textShadowColor: 'rgba(255,255,255,0.18)',
+                  textShadowColor: cinematic ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.18)',
                   textShadowOffset: { width: 0, height: 0 },
-                  textShadowRadius: experimental ? 18 : 14,
+                  textShadowRadius: cinematic ? 8 : experimental ? 18 : 14,
                 }),
           }}
         >
@@ -328,6 +352,7 @@ export const KaraokeLine = memo(function KaraokeLine({
               intensity={options.activeWordIntensity}
               baseColor={upcomingColor}
               experimental={experimental}
+              cinematic={cinematic}
               reduceEffects={reduceEffects}
             />
           ) : wholeRunLine ? (
@@ -335,17 +360,18 @@ export const KaraokeLine = memo(function KaraokeLine({
               style={{
                 color: reduceMotion
                   ? '#FFFFFF'
-                  : experimental
+                  : experimental || cinematic
                     ? `rgba(255,255,255,${interpolateAlpha(progress).toFixed(3)})`
                     : `rgba(30, 215, 96, ${interpolateAlpha(progress, 0.35, 1).toFixed(3)})`,
                 ...(reduceEffects
                   ? {}
                   : {
-                      textShadowColor: experimental
-                        ? `rgba(255,255,255,${glow.alpha})`
-                        : `rgba(30, 215, 96, ${glow.alpha})`,
+                      textShadowColor:
+                        experimental || cinematic
+                          ? `rgba(255,255,255,${cinematic ? glow.alpha * 0.45 : glow.alpha})`
+                          : `rgba(30, 215, 96, ${glow.alpha})`,
                       textShadowOffset: { width: 0, height: 0 },
-                      textShadowRadius: glow.radius,
+                      textShadowRadius: cinematic ? glow.radius * 0.6 : glow.radius,
                     }),
               }}
             >
@@ -358,20 +384,23 @@ export const KaraokeLine = memo(function KaraokeLine({
                 <RNText
                   style={{
                     color: reduceMotion
-                      ? experimental
+                      ? experimental || cinematic
                         ? '#FFFFFF'
                         : colors.accent
-                      : experimental
-                        ? `rgba(255,255,255,${(0.45 + 0.55 * lineFill.sub).toFixed(3)})`
-                        : `rgba(30, 215, 96, ${(0.35 + 0.65 * lineFill.sub).toFixed(3)})`,
+                      : cinematic
+                        ? `rgba(255,255,255,${(0.55 + 0.45 * lineFill.sub).toFixed(3)})`
+                        : experimental
+                          ? `rgba(255,255,255,${(0.45 + 0.55 * lineFill.sub).toFixed(3)})`
+                          : `rgba(30, 215, 96, ${(0.35 + 0.65 * lineFill.sub).toFixed(3)})`,
                     ...(reduceEffects
                       ? {}
                       : {
-                          textShadowColor: experimental
-                            ? `rgba(255,255,255,${glow.alpha})`
-                            : `rgba(30, 215, 96, ${glow.alpha})`,
+                          textShadowColor:
+                            experimental || cinematic
+                              ? `rgba(255,255,255,${cinematic ? glow.alpha * 0.45 : glow.alpha})`
+                              : `rgba(30, 215, 96, ${glow.alpha})`,
                           textShadowOffset: { width: 0, height: 0 },
-                          textShadowRadius: glow.radius,
+                          textShadowRadius: cinematic ? glow.radius * 0.6 : glow.radius,
                         }),
                   }}
                 >
@@ -417,6 +446,7 @@ export const KaraokeLine = memo(function KaraokeLine({
                   intensity="soft"
                   baseColor="rgba(255,255,255,0.38)"
                   experimental
+                  cinematic={false}
                   reduceEffects={reduceEffects}
                 />
               </RNText>
@@ -441,6 +471,7 @@ export const KaraokeLine = memo(function KaraokeLine({
                 intensity="soft"
                 baseColor="rgba(255,255,255,0.34)"
                 experimental={false}
+                cinematic={false}
                 reduceEffects={reduceEffects}
               />
             </RNText>

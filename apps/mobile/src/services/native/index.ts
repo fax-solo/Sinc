@@ -23,6 +23,9 @@ import type {
   CustomAvatarReadResult,
   NativeDisplayModule,
   NativeDisplayInfo,
+  NativeCanvasAsset,
+  NativeCanvasModule,
+  NativeCanvasStorageStats,
 } from './types';
 
 function unavailable(method: string): () => Promise<never> {
@@ -206,7 +209,8 @@ function createYt(): NativeYtModule {
       publicFileName?: string | null,
       previewUrl?: string | null,
       quality?: string | null,
-      downloadFolder?: string | null
+      downloadFolder?: string | null,
+      downloadPermission?: string | null
     ) =>
       module.download(
         jobId,
@@ -222,7 +226,8 @@ function createYt(): NativeYtModule {
         publicFileName ?? null,
         previewUrl ?? null,
         quality ?? null,
-        downloadFolder ?? null
+        downloadFolder ?? null,
+        downloadPermission ?? null
       ),
     // Older native builds lack `remove`; JS feature-detects before calling.
     remove:
@@ -232,6 +237,39 @@ function createYt(): NativeYtModule {
               ? module.remove(fileName, publicFileName ?? null, publishedUri)
               : module.remove(fileName, publicFileName ?? null)
         : undefined,
+  };
+}
+
+function createUnavailableCanvas(): NativeCanvasModule {
+  return {
+    available: () => false,
+    cache: unavailable('canvas.cache'),
+    remove: unavailable('canvas.remove'),
+    local: async () => null,
+    list: async () => [],
+    stats: async () => ({ canvasBytes: 0, count: 0 }),
+  };
+}
+
+function createCanvas(): NativeCanvasModule {
+  const module = NativeModules.SincCanvas;
+  if (!module) return createUnavailableCanvas();
+  return {
+    available: () => true,
+    cache: (url, key) => module.cache(url, key),
+    remove: (key) => module.remove(key),
+    local: async (key: string) => {
+      const raw = (await module.local(key)) as NativeCanvasAsset | null;
+      return raw ?? null;
+    },
+    list: async () => Array.from((await module.list()) ?? []) as NativeCanvasAsset[],
+    stats: async () => {
+      const raw = (await module.stats()) as NativeCanvasStorageStats;
+      return {
+        canvasBytes: Number(raw?.canvasBytes ?? 0),
+        count: Number(raw?.count ?? 0),
+      };
+    },
   };
 }
 
@@ -420,4 +458,5 @@ export const nativeBridge: NativeBridge = {
   backup: createBackup(),
   update: createUpdate(),
   display: createDisplay(),
+  canvas: createCanvas(),
 };

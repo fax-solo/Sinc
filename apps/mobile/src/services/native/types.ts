@@ -141,8 +141,8 @@ export interface NativeDownloadResult {
   publishedName?: string;
   /** Actual MediaStore URI after publication; used for exact cleanup. */
   publishedUri?: string;
-  /** True only when the fingerprint compared the finished audio to a preview. */
-  verificationStatus?: 'verified' | 'unverified';
+  /** Explicit final verification state (never optimistic). */
+  verificationStatus?: 'verified' | 'partially_verified' | 'unverified' | 'rejected';
   /** Human-readable reason when verification was skipped (e.g. no preview). */
   verificationReason?: string;
 }
@@ -162,6 +162,13 @@ export interface NativeDownloadMetadata {
   previewUrl?: string;
   /** Public folder for the published copy: Music/Sinc, Downloads/Sinc or Documents/Sinc. */
   downloadFolder?: string;
+  /**
+   * Explicit rights state resolved by the provider layer. Native refuses the
+   * transfer unless it is exactly `verified_permitted`.
+   */
+  downloadPermission?: string;
+  /** Declared license URL, re-evaluated natively when present. */
+  downloadLicense?: string;
 }
 
 export interface NativeDownloaderModule {
@@ -214,8 +221,8 @@ export interface NativeYtDownload {
   publishedName?: string;
   /** Actual MediaStore URI after publication; used for exact cleanup. */
   publishedUri?: string;
-  /** True only when the fingerprint compared the finished audio to a preview. */
-  verificationStatus?: 'verified' | 'unverified';
+  /** Explicit final verification state (never optimistic). */
+  verificationStatus?: 'verified' | 'partially_verified' | 'unverified' | 'rejected';
   /** Human-readable reason when verification was skipped (e.g. no preview). */
   verificationReason?: string;
 }
@@ -252,10 +259,21 @@ export interface NativeYtModule {
     publicFileName?: string | null,
     /** Trusted catalog preview used for content-level fingerprint verification. */
     previewUrl?: string | null,
-    /** Profile download-quality preference ('standard' | 'high' | 'lossless'). */
+    /**
+     * Quality target: legacy 'standard' | 'high' | 'lossless', or a numeric
+     * kbps cap ('128' | '192' | '256' | '320'). A target, never a promise:
+     * the engine prefers the best stream at or below it and never upscales.
+     */
     quality?: string | null,
     /** Public folder for the published copy. */
-    downloadFolder?: string | null
+    downloadFolder?: string | null,
+    /**
+     * Explicit rights state resolved before the transfer. Native refuses
+     * anything other than `verified_permitted`.
+     */
+    downloadPermission?: string | null,
+    /** Declared license URL, re-evaluated natively when present. */
+    downloadLicense?: string | null
   ): Promise<NativeYtDownload | null>;
   /** Deletes a finished download from the yt output dir; optional on old builds. */
   remove?(fileName: string, publicFileName?: string, publishedUri?: string): Promise<void>;
@@ -482,6 +500,37 @@ export interface NativeDisplayModule {
   setPreferredModeId(modeId: number): Promise<boolean>;
 }
 
+/** One locally stored Canvas video. */
+export interface NativeCanvasAsset {
+  key: string;
+  /** file:// URI inside the app's private canvas directory. */
+  localUri: string;
+  sizeBytes: number;
+  width?: number;
+  height?: number;
+  durationMs?: number;
+  mimeType?: string;
+}
+
+export interface NativeCanvasStorageStats {
+  canvasBytes: number;
+  count: number;
+}
+
+/**
+ * Authorized Canvas storage (`NativeModules.SincCanvas`). Only media the JS
+ * layer already resolved as authorized is ever passed to `cache`; the module
+ * validates that the bytes are a decodable video before keeping them.
+ */
+export interface NativeCanvasModule {
+  available(): boolean;
+  cache(url: string, key: string): Promise<NativeCanvasAsset>;
+  remove(key: string): Promise<void>;
+  local(key: string): Promise<NativeCanvasAsset | null>;
+  list(): Promise<NativeCanvasAsset[]>;
+  stats(): Promise<NativeCanvasStorageStats>;
+}
+
 export interface NativeBridge {
   player: NativePlayerModule;
   downloader: NativeDownloaderModule;
@@ -492,6 +541,7 @@ export interface NativeBridge {
   backup: NativeBackupModule;
   update: NativeUpdateModule;
   display: NativeDisplayModule;
+  canvas: NativeCanvasModule;
 }
 
 /** One physical output (speaker, headphones, Bluetooth…) visible to Android. */

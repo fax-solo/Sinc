@@ -1,0 +1,206 @@
+package com.sinc.app.modules
+
+import android.graphics.Matrix
+import android.view.TextureView
+import android.view.View
+import android.widget.FrameLayout
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.ReactContext
+import com.facebook.react.uimanager.UIManagerHelper
+import com.facebook.react.uimanager.events.Event
+
+/**
+ * One muted, looping Canvas video.
+ *
+ * The decoder is created only when a source is set, is paused whenever the
+ * screen is inactive or the window is not visible, and is released when React
+ * drops the view. Audio rendering is disabled entirely, so a Canvas can never
+ * become a second audible track or steal audio focus from the real player.
+ */
+@UnstableApi
+class SincCanvasView(private val reactContext: ReactContext) : FrameLayout(reactContext) {
+  private val textureView = TextureView(reactContext)
+  private var player: ExoPlayer? = null
+  private var source: String? = null
+  private var active = false
+  private var windowVisible = true
+  private var released = false
+  private var videoWidth = 0
+  private var videoHeight = 0
+
+  init {
+    textureView.alpha = 0f
+    addView(
+      textureView,
+      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
+    )
+  }
+
+  fun setSource(uri: String?) {
+    val trimmed = uri?.trim().orEmpty()
+    if (trimmed == source) return
+    source = trimmed.ifEmpty { null }
+    textureView.alpha = 0f
+    if (source == null) {
+      player?.stop()
+      player?.clearMediaItems()
+      return
+    }
+    val current = ensurePlayer()
+    current.setMediaItem(MediaItem.fromUri(source!!))
+    current.prepare()
+    updatePlayback()
+  }
+
+  fun setActive(value: Boolean) {
+    if (active == value) return
+    active = value
+    updatePlayback()
+  }
+
+  private fun ensurePlayer(): ExoPlayer {
+    player?.let { return it }
+    val created = ExoPlayer.Builder(reactContext).build()
+    player = created
+    created.repeatMode = Player.REPEAT_MODE_ONE
+    created.volume = 0f
+    // Canvas is decoration: no audio track is selected or decoded, so it
+    // cannot compete with the playback service for output or focus.
+    created.trackSelectionParameters = created.trackSelectionParameters.buildUpon()
+      .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+      .build()
+    created.setVideoTextureView(textureView)
+    created.addListener(object : Player.Listener {
+      override fun onVideoSizeChanged(videoSize: VideoSize) {
+        videoWidth = videoSize.width
+        videoHeight = videoSize.height
+        applyVideoTransform()
+        if (videoSize.width > 0 && videoSize.height > 0) {
+          emitState("size", width = videoSize.width, height = videoSize.height)
+        }
+      }
+
+      override fun onRenderedFirstFrame() {
+        textureView.animate().alpha(1f).setDuration(280).start()
+      }
+
+      override fun onPlaybackStateChanged(playbackState: Int) {
+        if (playbackState == Player.STATE_READY) emitState("ready")
+        if (playbackState == Player.STATE_ENDED) created.seekTo(0)
+      }
+
+      override fun onPlayerError(error: PlaybackException) {
+        textureView.alpha = 0f
+        emitState("error", message = error.errorCodeName)
+      }
+    })
+    return created
+  }
+
+  /**
+   * Center-crop the video into the view instead of stretching it: a portrait
+   * Canvas behind a landscape lyrics screen must not be distorted.
+   */
+  private fun applyVideoTransform() {
+    if (videoWidth <= 0 || videoHeight <= 0) return
+    val viewWidth = width.toFloat()
+    val viewHeight = height.toFloat()
+    if (viewWidth <= 0f || viewHeight <= 0f) return
+    val viewAspect = viewWidth / viewHeight
+    val videoAspect = videoWidth.toFloat() / videoHeight.toFloat()
+    val scaleX: Float
+    val scaleY: Float
+    if (videoAspect > viewAspect) {
+      scaleY = 1f
+      scaleX = videoAspect / viewAspect
+    } else {
+      scaleX = 1f
+      scaleY = viewAspect / videoAspect
+    }
+    val matrix = Matrix()
+    matrix.setScale(scaleX, scaleY, viewWidth / 2f, viewHeight / 2f)
+    textureView.setTransform(matrix)
+  }
+
+  override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+    super.onSizeChanged(w, h, oldw, oldh)
+    applyVideoTransform()
+  }
+
+  private fun shouldPlay(): Boolean = !released && active && windowVisible && source != null
+
+  private fun updatePlayback() {
+    val current = player ?: return
+    if (shouldPlay()) {
+      current.play()
+    } else {
+      current.pause()
+    }
+  }
+
+  override fun onWindowVisibilityChanged(visibility: Int) {
+    super.onWindowVisibilityChanged(visibility)
+    windowVisible = visibility == View.VISIBLE
+    updatePlayback()
+  }
+
+  override fun onDetachedFromWindow() {
+    windowVisible = false
+    updatePlayback()
+    super.onDetachedFromWindow()
+  }
+
+  override fun onAttachedToWindow() {
+    super.onAttachedToWindow()
+    windowVisible = windowVisibility == View.VISIBLE
+    updatePlayback()
+  }
+
+  /** Called from the view manager when React removes the component. */
+  fun releasePlayer() {
+    released = true
+    active = false
+    source = null
+    player?.release()
+    player = null
+  }
+
+  private fun emitState(
+    state: String,
+    width: Int = 0,
+    height: Int = 0,
+    message: String? = null,
+  ) {
+    if (id == View.NO_ID) return
+    val surfaceId = UIManagerHelper.getSurfaceId(this)
+    val dispatcher = UIManagerHelper.getEventDispatcherForReactTag(reactContext, id) ?: return
+    dispatcher.dispatchEvent(SincCanvasStateEvent(surfaceId, id, state, width, height, message))
+  }
+}
+
+/** Direct event payload for `onCanvasState`. */
+class SincCanvasStateEvent(
+  surfaceId: Int,
+  viewTag: Int,
+  private val state: String,
+  private val width: Int,
+  private val height: Int,
+  private val message: String?,
+) : Event<SincCanvasStateEvent>(surfaceId, viewTag) {
+  override fun getEventName(): String = "topCanvasState"
+
+  override fun getEventData(): com.facebook.react.bridge.WritableMap =
+    Arguments.createMap().apply {
+      putString("state", state)
+      if (width > 0) putInt("width", width)
+      if (height > 0) putInt("height", height)
+      if (!message.isNullOrBlank()) putString("message", message)
+    }
+}

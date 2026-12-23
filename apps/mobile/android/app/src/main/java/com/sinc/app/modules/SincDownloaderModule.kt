@@ -241,6 +241,27 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
         ?.takeIf { it.isNotEmpty() }
       // Whitelisted public folder; native defaults to Music/Sinc for old callers.
       val downloadFolder = metadata?.getString("downloadFolder")
+      // Rights gate, enforced natively and independently of any UI state.
+      // Missing metadata is a refusal, never an optimistic grant.
+      val downloadPermission =
+        if (metadata?.hasKey("downloadPermission") == true) {
+          metadata.getString("downloadPermission")
+        } else {
+          null
+        }
+      val downloadLicense =
+        if (metadata?.hasKey("downloadLicense") == true) {
+          metadata.getString("downloadLicense")
+        } else {
+          null
+        }
+      if (!SincDownloadPermission.allowsDownload(downloadPermission, downloadLicense)) {
+        promise.reject(
+          SincDownloadPermission.rejectionCode(downloadPermission),
+          SincDownloadPermission.rejectionMessage(downloadPermission),
+        )
+        return
+      }
 
       // A resume continues from an existing `.part` with an HTTP Range request;
       // a fresh start drops stale partials (their server-side source may have
@@ -612,7 +633,7 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
             // tributes, same-length edits). Match the finished bytes against the
             // trusted catalog preview before publishing. No preview means there
             // is no reference to compare against; every other failure is closed.
-            var verificationStatus = "unverified"
+            var contentVerified = false
             var verificationReason: String? = when {
               !validation.metadataAvailable -> validation.message ?: "duration metadata unavailable"
               previewUrl.isNullOrBlank() -> "no preview URL"
@@ -622,7 +643,7 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
               val fingerprint = SincAudioFingerprint.verify(finalFile, previewUrl)
               when (fingerprint.status) {
                 SincAudioFingerprint.Status.AUDIO_MATCHED -> {
-                  verificationStatus = "verified"
+                  contentVerified = true
                   Log.i(
                     LOG_TAG,
                     "fingerprint accepted jobId=$jobId score=${fingerprint.matches}/" +
@@ -681,6 +702,16 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
                   )
                 }
               }
+            }
+            // One signal is never "verified": duration and content fingerprint
+            // are independent evidence and both are required for that claim.
+            val verificationStatus =
+              SincDownloadRules.verificationOutcome(validation.isValid, contentVerified)
+            if (!validation.isValid && verificationReason == null) {
+              verificationReason = "duration could not be checked against a trustworthy reference"
+            }
+            if (!contentVerified && verificationReason == null) {
+              verificationReason = "audio fingerprint did not confirm the recording"
             }
             // The verification can take seconds; a pause/cancel during it must
             // still win over publishing.

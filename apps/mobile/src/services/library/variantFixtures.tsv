@@ -1,0 +1,43 @@
+# Shared variant-classification fixtures (TS trackVariant.test.ts + Kotlin SincTrackVariantTest.kt).
+# Format: title <TAB> sorted kinds (comma separated, "-" for none) <TAB> uncertain (true/false)
+Daylight	-	false
+Stayin' Alive	-	false
+Slow Dancing	-	false
+The Original	-	false
+Song (Slowed + Reverb)	reverb,slowed	false
+Song - Slowed and Reverb	reverb,slowed	false
+Song [Reverb & Slowed]	reverb,slowed	false
+Song slowed reverb	reverb,slowed	false
+Song (Slowed)	slowed	false
+Song (Sped Up)	sped_up	false
+Song (Nightcore)	nightcore	false
+Song (Daycore)	daycore	false
+Song (Remix)	remix	false
+Song (Official Remix)	remix	false
+Song (Remastered 2011)	remaster	false
+Song (Live at Wembley)	live	false
+Song (Acoustic)	acoustic	false
+Song (Instrumentals)	instrumental	false
+Song (Extended Mix)	extended	false
+Song (Radio Edit)	radio_edit	false
+Song (Demo)	demo	false
+Song (Piano Version)	other	false
+Song (Mystery Treatment)	-	true
+Song (Deluxe Edition)	-	false
+Song (From the Movie)	-	false
+Song (Official Audio)	-	false
+Song (Alive)	-	true
+Song (Slowed + Reverb + Extended Mix)	extended,reverb,slowed	false
+Song [Sped Up] - Reverb	reverb,sped_up	false
+Song (Taylor's Version)	other	false
+Song (Bootlegs Only)	other	false
+Song (1 Hour Loop Version)	other	false
+Song (Karaoke Instrumentals)	instrumental	false
+Song (8D Audio)	other	false
+Song (Radio Edit + Extended Mix)	extended,radio_edit	false
+Song (Slowed Down)	slowed	false
+Song (Speed Up)	sped_up	false
+Song (Reverb)	reverb	false
+Song (Remixes)	remix	false
+Song (Unplugged)	acoustic	false
+Song (In Concert)	live	false

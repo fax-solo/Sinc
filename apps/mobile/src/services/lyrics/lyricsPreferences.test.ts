@@ -3,6 +3,8 @@ import {
   BACKGROUND_BLUR_RADIUS,
   FONT_SCALE,
   LINE_PADDING,
+  artworkFallbackMode,
+  backgroundAllowsCanvas,
   useLyricsPreferences,
 } from './lyricsPreferences';
 
@@ -22,11 +24,12 @@ describe('lyricsPreferences', () => {
     expect(state.wordAnimation).toBe(true);
     expect(state.highlightStyle).toBe('fill');
     expect(state.activeWordIntensity).toBe('medium');
-    expect(state.backgroundMode).toBe('artwork');
+    expect(state.backgroundMode).toBe('auto');
     expect(state.backgroundBlur).toBe('medium');
     expect(state.showTranslation).toBe(true);
     expect(state.showRomanization).toBe(true);
     expect(state.autoScroll).toBe(true);
+    expect(state.onlineCanvas).toBe(true);
   });
 
   it('updates each preference independently', () => {
@@ -45,6 +48,7 @@ describe('lyricsPreferences', () => {
     store.setShowTranslation(false);
     store.setShowRomanization(false);
     store.setAutoScroll(false);
+    store.setOnlineCanvas(false);
 
     const state = useLyricsPreferences.getState();
     expect(state.fontSize).toBe('large');
@@ -61,6 +65,7 @@ describe('lyricsPreferences', () => {
     expect(state.showTranslation).toBe(false);
     expect(state.showRomanization).toBe(false);
     expect(state.autoScroll).toBe(false);
+    expect(state.onlineCanvas).toBe(false);
   });
 
   it('exposes monotonic scale and spacing tables', () => {
@@ -72,13 +77,25 @@ describe('lyricsPreferences', () => {
     expect(BACKGROUND_BLUR_RADIUS.strong).toBeGreaterThan(BACKGROUND_BLUR_RADIUS.medium);
   });
 
+  it('only the Canvas-capable background modes load a Canvas', () => {
+    expect(backgroundAllowsCanvas('auto')).toBe(true);
+    expect(backgroundAllowsCanvas('canvas')).toBe(true);
+    expect(backgroundAllowsCanvas('artwork')).toBe(false);
+    expect(backgroundAllowsCanvas('gradient')).toBe(false);
+    expect(backgroundAllowsCanvas('solid')).toBe(false);
+    expect(backgroundAllowsCanvas('animated')).toBe(false);
+    expect(artworkFallbackMode('auto')).toBe('artwork');
+    expect(artworkFallbackMode('canvas')).toBe('artwork');
+    expect(artworkFallbackMode('animated')).toBe('animated');
+  });
+
   it('resets to defaults', () => {
     useLyricsPreferences.getState().setFontSize('small');
     useLyricsPreferences.getState().setBackgroundMode('solid');
     useLyricsPreferences.getState().setLyricsStyle('experimental');
     useLyricsPreferences.getState().reset();
     expect(useLyricsPreferences.getState().fontSize).toBe('normal');
-    expect(useLyricsPreferences.getState().backgroundMode).toBe('artwork');
+    expect(useLyricsPreferences.getState().backgroundMode).toBe('auto');
     expect(useLyricsPreferences.getState().lyricsStyle).toBe('classic');
   });
 });

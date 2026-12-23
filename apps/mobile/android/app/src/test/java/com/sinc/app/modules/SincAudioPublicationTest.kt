@@ -358,4 +358,41 @@ class SincAudioPublicationTest {
     assertEquals(AudioContainer.M4A, prepared!!.format.container)
     assertEquals("audio/mp4", prepared.format.mimeType)
   }
+
+  @Test
+  fun `webm is converted even when the platform claims it can publish it`() {
+    // Some devices' MimeTypeMap knows audio/webm while MediaStore still rejects
+    // the insert. WebM must never be handed to the publisher directly.
+    val permissiveWebm = object : MimeLookup {
+      override fun extensionForMime(mime: String): String? =
+        if (mime == "audio/webm") "webm" else androidLike.extensionForMime(mime)
+
+      override fun mimeForExtension(extension: String): String? =
+        if (extension == "webm") "audio/webm" else androidLike.mimeForExtension(extension)
+    }
+    val file = webm()
+    val (runner, calls) = fakeFfmpeg()
+    val prepared = processor(runner, platform = permissiveWebm).prepare(file, "job", 1L)
+
+    assertNotNull(prepared)
+    assertEquals(AudioContainer.OGG, prepared!!.format.container)
+    assertTrue(calls.isNotEmpty())
+  }
+
+  @Test
+  fun `an unreadable webm source is never converted or published`() {
+    val file = webm()
+    val (runner, calls) = fakeFfmpeg()
+    val probe: (File) -> SincAudioPublication.ProbeOutcome = { candidate ->
+      if (candidate == file) {
+        SincAudioPublication.ProbeOutcome(false, false, 0L)
+      } else {
+        validProbe()(candidate)
+      }
+    }
+    assertNull(processor(runner, probe).prepare(file, "job", 1L))
+    // The corrupt original is preserved, and nothing was muxed/encoded.
+    assertTrue(file.isFile)
+    assertTrue(calls.isEmpty())
+  }
 }

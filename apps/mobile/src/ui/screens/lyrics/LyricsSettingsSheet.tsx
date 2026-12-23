@@ -272,9 +272,11 @@ export function LyricsSettingsSheet({
 
             <SectionLabel>Background</SectionLabel>
             <OptionChips
-              label="Mode"
+              label="Source"
               options={(
                 [
+                  ['Automatic', 'auto'],
+                  ['Canvas first', 'canvas'],
                   ['Artwork', 'artwork'],
                   ['Gradient', 'gradient'],
                   ['Solid', 'solid'],
@@ -286,6 +288,18 @@ export function LyricsSettingsSheet({
                 onPress: () => prefs.setBackgroundMode(value),
               }))}
             />
+            <Text variant="caption" style={{ color: 'rgba(255,255,255,0.45)' }}>
+              Canvas appears only when an authorized visual exists for this exact recording; it
+              falls back to artwork. Automatic and Canvas-first modes need a Canvas-capable build.
+            </Text>
+            <OptionChips
+              label="Online Canvas"
+              options={onOff(prefs.onlineCanvas, prefs.setOnlineCanvas)}
+            />
+            <Text variant="caption" style={{ color: 'rgba(255,255,255,0.45)' }}>
+              Offline playback always uses a downloaded Canvas or the artwork. Downloading Canvas is
+              controlled in Settings → Downloads.
+            </Text>
             <OptionChips
               label="Artwork blur"
               options={[

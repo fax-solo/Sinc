@@ -46,7 +46,8 @@ describe('transient failure classification', () => {
 
   it('classifies HTTP failures and disk exhaustion', () => {
     expect(classifyDownloadFailure(httpError(500))).toBe('DOWNLOAD_FAILED');
-    expect(classifyDownloadFailure(httpError(404))).toBe('DOWNLOAD_FAILED');
+    expect(classifyDownloadFailure(httpError(404))).toBe('SOURCE_UNAVAILABLE');
+    expect(classifyDownloadFailure(httpError(429))).toBe('HTTP_RATE_LIMITED');
     expect(classifyDownloadFailure(new Error('No space left on device'))).toBe('STORAGE_FULL');
     expect(classifyDownloadFailure(new Error('Downloaded file contains no audio stream'))).toBe(
       'NO_AUDIO_STREAM'
@@ -88,6 +89,8 @@ describe('failure messages', () => {
     const err = Object.assign(new Error(''), { code: 'HTTP_404' });
     expect(errorCode(err)).toBe('HTTP_404');
     expect(httpStatusFromError(err)).toBe(404);
-    expect(downloadFailureMessage(err, classifyDownloadFailure(err))).toBe('Download failed');
+    expect(downloadFailureMessage(err, classifyDownloadFailure(err))).toBe(
+      'The source is no longer available.'
+    );
   });
 });

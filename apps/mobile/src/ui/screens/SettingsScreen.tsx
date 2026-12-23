@@ -142,6 +142,11 @@ export function SettingsScreen() {
               onPress={() => navigation.navigate('SpotifyImport')}
             />
             <SettingsRow
+              icon="download-outline"
+              title="Downloads"
+              onPress={() => navigation.navigate('DownloadSettings')}
+            />
+            <SettingsRow
               icon="server-outline"
               title="Data & Storage"
               onPress={() => navigation.navigate('StorageDownloads')}

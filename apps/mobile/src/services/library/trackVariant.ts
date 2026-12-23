@@ -40,6 +40,8 @@ export interface VariantIdentity {
   labels: string[];
   /** Explicitly identified versions we could not map ("piano version"). */
   otherLabels: string[];
+  /** Labels we could not classify at all ("special mystery treatment"). */
+  unknownLabels: string[];
   /**
    * Version-like text we could not prove. Strict matching must treat this
    * candidate as uncertain, never as an exact match.
@@ -104,6 +106,8 @@ interface LabelClassification {
   kinds: Set<VariantKind>;
   officialRemix: boolean;
   other?: string;
+  /** Unrecognized label text, preserved instead of being discarded. */
+  unknown?: string;
   recognized: boolean;
   /** Version-ish text that could not be mapped: strict matching is uncertain. */
   uncertain: boolean;
@@ -111,14 +115,22 @@ interface LabelClassification {
   noise: boolean;
 }
 
+/**
+ * Bracketed text that describes a release, not a recording ("Deluxe
+ * Edition", "From the Movie"). It may be dropped without changing identity.
+ */
+const RELEASE_ANNOTATION =
+  /\b(deluxe|edition|bonus|expanded|anniversary|special|limited|collector|soundtrack|ost|from|motion picture|series|single|ep|lp|disc|volume|vol|track)\b/;
+
 function classifyLabel(raw: string): LabelClassification {
   const text = normalizeVariantText(raw);
   const tokens = text.split(' ').filter(Boolean);
   const kinds = new Set<VariantKind>();
   let officialRemix = false;
   let other: string | undefined;
+  let unknown: string | undefined;
   let recognized = false;
-  const uncertain = false;
+  let uncertain = false;
   let noise = false;
   if (!text) return { kinds, officialRemix, other, recognized, uncertain, noise: true };
 
@@ -133,11 +145,6 @@ function classifyLabel(raw: string): LabelClassification {
           t.startsWith(token) &&
           ['s', 'es', 'ed', 'ing'].includes(t.slice(token.length)))
     );
-
-  // Metadata noise first: it must never be mistaken for a variant.
-  if (NOISE_PATTERNS.some((pattern) => pattern.test(text))) {
-    return { kinds, officialRemix, other, recognized: false, uncertain: false, noise: true };
-  }
 
   // Speed/pitch family. Order matters: "slowed + reverb" is both, while
   // nightcore/daycore are distinct recordings (not plain sped/slowed).
@@ -261,13 +268,24 @@ function classifyLabel(raw: string): LabelClassification {
   }
 
   // A label that is only connectors ("+", "and") carries no information.
-  if (!recognized && tokens.every((t) => CONNECTORS.has(t))) noise = true;
-  if (!recognized && !noise) {
-    // Unknown annotation. It may be an alternate title rather than a version;
-    // keep it out of the base title but do not pretend it is variant metadata.
-    noise = true;
+  if (!recognized) {
+    if (tokens.every((t) => CONNECTORS.has(t))) {
+      noise = true;
+    } else if (NOISE_PATTERNS.some((pattern) => pattern.test(text))) {
+      // "Official Audio", "Music Video", "feat. X": metadata, not a recording.
+      noise = true;
+    } else if (RELEASE_ANNOTATION.test(text)) {
+      // Release metadata ("Deluxe Edition", "From the Movie"): dropping it
+      // cannot change which recording this is.
+      noise = true;
+    } else {
+      // We cannot prove this label does not change the recording. Preserve it
+      // and mark the identity uncertain instead of silently discarding it.
+      unknown = text;
+      uncertain = true;
+    }
   }
-  return { kinds, officialRemix, other, recognized, uncertain, noise };
+  return { kinds, officialRemix, other, unknown, recognized, uncertain, noise };
 }
 
 /** True when a label names a real variant (used to keep it in search queries). */
@@ -283,12 +301,15 @@ function mergeLabel(identity: MutableIdentity, classification: LabelClassificati
   for (const kind of classification.kinds) identity.kinds.add(kind);
   if (classification.officialRemix) identity.officialRemix = true;
   if (classification.other) identity.otherLabels.push(classification.other);
+  if (classification.unknown) identity.unknownLabels.push(classification.unknown);
+  if (classification.uncertain) identity.uncertain = true;
 }
 
 interface MutableIdentity {
   kinds: Set<VariantKind>;
   officialRemix: boolean;
   otherLabels: string[];
+  unknownLabels: string[];
   labels: string[];
   uncertain: boolean;
 }
@@ -330,21 +351,17 @@ export function parseVariantIdentity(title: string): VariantIdentity {
     kinds: new Set(),
     officialRemix: false,
     otherLabels: [],
+    unknownLabels: [],
     labels: [],
     uncertain: false,
   };
 
   // 1. Bracketed groups anywhere: "(Slowed + Reverb)", "[Official Remix]".
+  //    Every group leaves the base title; unrecognized ones are preserved as
+  //    identity uncertainty rather than silently dropped.
   remaining = remaining.replace(GROUP_RE, (whole) => {
     const inner = whole.slice(1, -1);
-    const classification = classifyLabel(inner);
-    if (classification.recognized || classification.kinds.size > 0) {
-      mergeLabel(identity, classification);
-      if (classification.other) identity.labels.push(classification.other);
-      return ' ';
-    }
-    if (classification.noise) return ' ';
-    identity.uncertain = true;
+    mergeLabel(identity, classifyLabel(inner));
     return ' ';
   });
 
@@ -397,6 +414,7 @@ export function parseVariantIdentity(title: string): VariantIdentity {
     officialRemix: identity.officialRemix,
     labels: identity.labels,
     otherLabels: identity.otherLabels,
+    unknownLabels: identity.unknownLabels,
     uncertain: identity.uncertain,
   };
 }
@@ -418,9 +436,10 @@ export function variantIdentityKey(title: string): string {
   const identity = parseVariantIdentity(title);
   const kinds = variantKinds(identity).join('+') || 'original';
   const other = [...identity.otherLabels].sort().join('|');
+  const unknown = [...identity.unknownLabels].sort().join('|');
   return `${identity.baseTitle}::${kinds}${identity.officialRemix ? '::official' : ''}${
     other ? `::${other}` : ''
-  }`;
+  }${unknown ? `::?${unknown}` : ''}`;
 }
 
 /**

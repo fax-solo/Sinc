@@ -7,6 +7,7 @@ import { Pressable } from 'react-native';
 import type { LyricLine } from '@sinc/shared';
 import { Text } from '../../components/Text';
 import { isShapingSensitive } from './karaokeText';
+import { cinematicFadeFor } from './lyricsLayout';
 
 /** Lines fade with distance from the active one, like a spotlight. */
 export function fadeFor(distance: number): number {
@@ -28,6 +29,8 @@ export interface LyricRowProps {
   showRomanization: boolean;
   /** Spicy-inspired layout: smaller neighbours, stronger spotlight. */
   experimental?: boolean;
+  /** Cinematic landscape layout: larger type, blue-gray neighbours. */
+  cinematic?: boolean;
   onSeek: (timeMs: number) => void;
   onShare: (text: string) => void;
   onLayout: (index: number, y: number) => void;
@@ -44,15 +47,23 @@ export const LyricRow = memo(function LyricRow({
   showTranslation,
   showRomanization,
   experimental = false,
+  cinematic = false,
   onSeek,
   onShare,
   onLayout,
 }: LyricRowProps) {
   const backing = (line.background?.length ?? 0) > 0;
-  const fontSize = (experimental ? (backing ? 16 : 20) : backing ? 17 : 23) * fontScale;
-  const opacity = fadeFor(distance) * (backing ? 0.7 : 1) * (experimental ? 0.82 : 1);
+  const fontSize =
+    (cinematic ? (backing ? 22 : 28) : experimental ? (backing ? 16 : 20) : backing ? 17 : 23) *
+    fontScale;
+  const opacity = cinematic
+    ? cinematicFadeFor(distance) * (backing ? 0.75 : 1)
+    : fadeFor(distance) * (backing ? 0.7 : 1) * (experimental ? 0.82 : 1);
   const displayText = line.text || '♪';
   const backgroundText = (line.background ?? []).map((word) => word.text).join('');
+  const primaryColor = cinematic
+    ? `rgba(143,163,184,${opacity.toFixed(3)})`
+    : `rgba(255,255,255,${opacity.toFixed(3)})`;
 
   return (
     <Pressable
@@ -67,11 +78,13 @@ export const LyricRow = memo(function LyricRow({
       <Text
         style={{
           fontSize,
-          lineHeight: Math.round(fontSize * 1.28),
-          fontWeight: experimental ? '800' : '700',
+          lineHeight: Math.round(fontSize * (cinematic ? 1.3 : 1.28)),
+          fontWeight: experimental || cinematic ? '800' : '700',
           textAlign: align,
-          color: `rgba(255,255,255,${opacity.toFixed(3)})`,
-          ...(experimental && !isShapingSensitive(displayText) ? { letterSpacing: -0.2 } : {}),
+          color: primaryColor,
+          ...((experimental || cinematic) && !isShapingSensitive(displayText)
+            ? { letterSpacing: -0.2 }
+            : {}),
           ...(fontFamily ? { fontFamily } : {}),
         }}
       >

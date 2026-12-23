@@ -22,7 +22,7 @@ function candidate(overrides: Partial<DownloadCandidateIdentity> = {}): Download
     mimeType: 'audio/mpeg',
     reliability: 0.7,
     qualityRank: 8,
-    license: { permitted: true, name: 'public-domain' },
+    permission: { state: 'verified_permitted' },
     ...overrides,
   };
 }
@@ -107,16 +107,46 @@ describe('evaluateDownloadCandidate', () => {
     expect(result.rejection).toBe('incomplete_recording');
   });
 
-  it('rejects a preview, a non-audio MIME and an unlicensed source', () => {
+  it('rejects a preview, a non-audio MIME and a source without permission', () => {
     expect(
       evaluateDownloadCandidate(request, candidate({ title: 'Daylight (preview)' })).rejection
     ).toBe('preview_or_sample');
     expect(evaluateDownloadCandidate(request, candidate({ mimeType: 'video/mp4' })).rejection).toBe(
       'non_audio'
     );
+    expect(evaluateDownloadCandidate(request, candidate({ permission: undefined })).rejection).toBe(
+      'permission_unknown'
+    );
     expect(
-      evaluateDownloadCandidate(request, candidate({ license: { permitted: false } })).rejection
-    ).toBe('unlicensed');
+      evaluateDownloadCandidate(
+        request,
+        candidate({ permission: { state: 'verified_restricted', reason: 'ND' } })
+      ).rejection
+    ).toBe('permission_restricted');
+    expect(
+      evaluateDownloadCandidate(request, candidate({ permission: { state: 'not_permitted' } }))
+        .rejection
+    ).toBe('not_permitted');
+  });
+
+  it('does not fully trust a candidate with no duration unless title and artist agree', () => {
+    const exact = evaluateDownloadCandidate(request, candidate({ durationMs: 0 }));
+    expect(exact.accepted).toBe(true);
+    expect(exact.evidence.durationKnown).toBe(false);
+    // Same title but a different artist and no duration: nothing corroborates it.
+    const fuzzy = evaluateDownloadCandidate(
+      request,
+      candidate({ title: 'Daylight Baby', artist: 'Some Other Band', durationMs: 0 })
+    );
+    expect(fuzzy.accepted).toBe(false);
+  });
+
+  it('prefers a candidate with a known duration over an otherwise equal unknown one', () => {
+    const ranked = rankDownloadCandidates(request, [
+      candidate({ durationMs: 0, url: 'unknown-duration' }),
+      candidate({ durationMs: 209_000, url: 'known-duration' }),
+    ]);
+    expect(ranked[0].candidate.url).toBe('known-duration');
   });
 
   it('ranks an exact variant above a remaster and a remaster above a mismatch', () => {

@@ -16,6 +16,9 @@ export const config = {
   // Optional catalog/video keys. Read-only Audius works without a key.
   audiusApiKey: '',
   youtubeApiKey: '',
+  // Optional first-party Canvas lookup. Empty = no online Canvas catalog;
+  // Canvas then comes only from the authorized local registry.
+  canvasLookupUrl: '',
   // Last.fm artist metadata (free API key, read-only public endpoints).
   // The shared secret is deliberately NOT stored: it is only for signed /
   // authenticated flows (e.g. scrobbling) and must never ship in the client.

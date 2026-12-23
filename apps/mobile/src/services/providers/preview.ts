@@ -24,8 +24,8 @@ const PREVIEW_CACHE_LIMIT = 500;
  * version of the same canonical id must never share a preview (a preview of
  * the wrong recording would make a correct download look mismatched).
  */
-function previewCacheKey(track: Pick<CanonicalTrack, 'id' | 'title'>): string {
-  return `${track.id}::${variantIdentityKey(track.title)}`;
+function previewCacheKey(track: Pick<CanonicalTrack, 'id' | 'title' | 'artists'>): string {
+  return `${track.id}::${track.artists[0]?.name ?? ''}::${variantIdentityKey(track.title)}`;
 }
 
 /**

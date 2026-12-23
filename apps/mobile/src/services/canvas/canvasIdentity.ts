@@ -1,0 +1,45 @@
+/**
+ * Canvas identity.
+ *
+ * A Canvas is a video for ONE recording, so every lookup, cache file and
+ * authorization entry is keyed by the exact track id plus the structured
+ * variant identity. Title-only keys are deliberately impossible here: a remix
+ * must never inherit the original's visual, and an artist with two songs of
+ * the same name must not share one clip.
+ */
+import type { CanonicalTrack } from '@sinc/shared';
+import { variantIdentityKey } from '../library/trackVariant';
+
+/** Stable, human-readable fingerprint of the exact recording. */
+export function canvasTrackFingerprint(track: Pick<CanonicalTrack, 'id' | 'title'>): string {
+  return `${track.id}::${variantIdentityKey(track.title)}`;
+}
+
+function shortHash(input: string): string {
+  let hash = 5381;
+  for (let index = 0; index < input.length; index += 1) {
+    hash = ((hash << 5) + hash + input.charCodeAt(index)) >>> 0;
+  }
+  return hash.toString(36).padStart(6, '0');
+}
+
+/**
+ * Filename-safe storage key. The readable prefix is only for debugging; the
+ * hash of the full fingerprint is what makes it collision-resistant.
+ */
+export function canvasStorageKey(track: Pick<CanonicalTrack, 'id' | 'title'>): string {
+  const fingerprint = canvasTrackFingerprint(track);
+  const prefix = track.id
+    .replace(/[^a-zA-Z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32);
+  return `${prefix || 'track'}-${shortHash(fingerprint)}`;
+}
+
+/** True when two tracks describe the same recording (and may share a Canvas). */
+export function sameCanvasRecording(
+  a: Pick<CanonicalTrack, 'id' | 'title'>,
+  b: Pick<CanonicalTrack, 'id' | 'title'>
+): boolean {
+  return canvasTrackFingerprint(a) === canvasTrackFingerprint(b);
+}

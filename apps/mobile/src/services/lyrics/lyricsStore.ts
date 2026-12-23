@@ -320,9 +320,75 @@ export function shouldRefreshLyrics(input: {
 function boundedCache(cache: Record<string, TrackLyrics>): Record<string, TrackLyrics> {
   const keys = Object.keys(cache);
   if (keys.length <= LYRICS_CACHE_MAX) return cache;
+  // Lyrics pinned by a completed offline download are evicted last: the user
+  // asked for them to be available offline, and the shared cache is the only
+  // lyrics database Sinc keeps.
+  const unpinned = keys.filter((key) => !pinnedIds.has(key));
+  const pinned = keys.filter((key) => pinnedIds.has(key));
+  // Pinned entries take their room first; the newest unpinned fill the rest.
+  const keepPinned = new Set(pinned.slice(Math.max(0, pinned.length - LYRICS_CACHE_MAX)));
+  const roomForUnpinned = LYRICS_CACHE_MAX - keepPinned.size;
+  const keepUnpinned = new Set(unpinned.slice(Math.max(0, unpinned.length - roomForUnpinned)));
   return Object.fromEntries(
-    keys.slice(keys.length - LYRICS_CACHE_MAX).map((key) => [key, cache[key] as TrackLyrics])
+    keys
+      .filter((key) => keepUnpinned.has(key) || keepPinned.has(key))
+      .map((key) => [key, cache[key] as TrackLyrics])
   );
+}
+
+// ---- offline pinning -------------------------------------------------------
+// A downloaded track's lyrics must survive cache eviction. Pins are just ids
+// stored under their own MMKV key; the lyrics themselves stay in the single
+// shared cache (no duplicate lyrics database).
+
+const pinnedIds = new Set<string>(storage.getObject<string[]>(STORAGE_KEYS.LYRICS_PINNED) ?? []);
+
+function persistPins(): void {
+  storage.setObject(STORAGE_KEYS.LYRICS_PINNED, [...pinnedIds]);
+}
+
+export function isLyricsPinned(trackId: string): boolean {
+  return pinnedIds.has(trackId);
+}
+
+/** Marks a track's cached lyrics as part of its offline package. */
+export function pinLyrics(trackId: string): void {
+  if (pinnedIds.has(trackId)) return;
+  pinnedIds.add(trackId);
+  persistPins();
+}
+
+/** Releases the offline pin without deleting the shared cache entry. */
+export function unpinLyrics(trackId: string): void {
+  if (!pinnedIds.has(trackId)) return;
+  pinnedIds.delete(trackId);
+  persistPins();
+}
+
+export function pinnedLyricsCount(): number {
+  return pinnedIds.size;
+}
+
+/** Releases every offline pin not in `trackIds` (reconciles removed downloads). */
+export function retainLyricsPins(trackIds: Iterable<string>): void {
+  const keep = new Set(trackIds);
+  let changed = false;
+  for (const id of [...pinnedIds]) {
+    if (keep.has(id)) continue;
+    pinnedIds.delete(id);
+    changed = true;
+  }
+  if (changed) persistPins();
+}
+
+/**
+ * Approximate size of the lyrics cache. MMKV strings are UTF-8 and the cache
+ * is overwhelmingly ASCII JSON, so the string length is a fair estimate for
+ * the storage breakdown (labelled as approximate in the UI).
+ */
+export function lyricsStorageBytes(): number {
+  const raw = storage.getString(STORAGE_KEYS.LYRICS);
+  return raw ? raw.length : 0;
 }
 
 /**

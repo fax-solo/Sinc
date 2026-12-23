@@ -13,7 +13,14 @@ export type LyricsAlignment = 'auto' | 'left' | 'center';
 export type LyricsFontFamily = 'system' | 'serif' | 'mono';
 export type LyricsHighlightStyle = 'fill' | 'glow';
 export type LyricsWordIntensity = 'soft' | 'medium' | 'strong';
-export type LyricsBackgroundMode = 'artwork' | 'gradient' | 'solid' | 'animated';
+/**
+ * Background treatment. `auto` prefers an available Canvas and falls back to
+ * artwork; `canvas` keeps that preference explicit; the other modes are the
+ * pre-existing artwork/gradient/solid/animated treatments and never load
+ * Canvas.
+ */
+export type LyricsBackgroundMode =
+  'auto' | 'canvas' | 'artwork' | 'gradient' | 'solid' | 'animated';
 export type LyricsBackgroundBlur = 'soft' | 'medium' | 'strong';
 export type LyricsStyle = 'classic' | 'experimental';
 
@@ -36,6 +43,8 @@ interface LyricsPreferencesState {
   showRomanization: boolean;
   /** Follow the active line; manual scrolling pauses it temporarily. */
   autoScroll: boolean;
+  /** May stream an authorized Canvas while online (never un-authorized media). */
+  onlineCanvas: boolean;
   setFontSize: (value: LyricsFontSize) => void;
   setLineSpacing: (value: LyricsLineSpacing) => void;
   setAlignment: (value: LyricsAlignment) => void;
@@ -50,6 +59,7 @@ interface LyricsPreferencesState {
   setShowTranslation: (value: boolean) => void;
   setShowRomanization: (value: boolean) => void;
   setAutoScroll: (value: boolean) => void;
+  setOnlineCanvas: (value: boolean) => void;
   reset: () => void;
 }
 
@@ -78,6 +88,16 @@ export const BACKGROUND_BLUR_RADIUS: Record<LyricsBackgroundBlur, number> = {
   strong: 56,
 };
 
+/** True when the selected mode wants a Canvas before the artwork fallback. */
+export function backgroundAllowsCanvas(mode: LyricsBackgroundMode): boolean {
+  return mode === 'auto' || mode === 'canvas';
+}
+
+/** The artwork treatment used underneath/after a Canvas attempt. */
+export function artworkFallbackMode(mode: LyricsBackgroundMode): LyricsBackgroundMode {
+  return backgroundAllowsCanvas(mode) ? 'artwork' : mode;
+}
+
 const DEFAULTS = {
   fontSize: 'normal' as LyricsFontSize,
   lineSpacing: 'normal' as LyricsLineSpacing,
@@ -88,11 +108,12 @@ const DEFAULTS = {
   wordAnimation: true,
   highlightStyle: 'fill' as LyricsHighlightStyle,
   activeWordIntensity: 'medium' as LyricsWordIntensity,
-  backgroundMode: 'artwork' as LyricsBackgroundMode,
+  backgroundMode: 'auto' as LyricsBackgroundMode,
   backgroundBlur: 'medium' as LyricsBackgroundBlur,
   showTranslation: true,
   showRomanization: true,
   autoScroll: true,
+  onlineCanvas: true,
 };
 
 export const useLyricsPreferences = create<LyricsPreferencesState>()(
@@ -113,6 +134,7 @@ export const useLyricsPreferences = create<LyricsPreferencesState>()(
       setShowTranslation: (showTranslation) => set({ showTranslation }),
       setShowRomanization: (showRomanization) => set({ showRomanization }),
       setAutoScroll: (autoScroll) => set({ autoScroll }),
+      setOnlineCanvas: (onlineCanvas) => set({ onlineCanvas }),
       reset: () => set({ ...DEFAULTS }),
     }),
     {
@@ -137,6 +159,7 @@ export const useLyricsPreferences = create<LyricsPreferencesState>()(
         showTranslation: state.showTranslation,
         showRomanization: state.showRomanization,
         autoScroll: state.autoScroll,
+        onlineCanvas: state.onlineCanvas,
       }),
     }
   )

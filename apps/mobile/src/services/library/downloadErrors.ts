@@ -20,7 +20,21 @@ export type DownloadFailureCategory =
   | 'DURATION_MISMATCH'
   | 'PUBLICATION_FAILED'
   | 'VERIFICATION_FAILED'
-  | 'STORAGE_FULL';
+  | 'STORAGE_FULL'
+  | 'DOWNLOAD_PERMISSION_UNKNOWN'
+  | 'DOWNLOAD_NOT_PERMITTED'
+  | 'WRONG_ARTIST'
+  | 'WRONG_VARIANT'
+  | 'AMBIGUOUS_VARIANT'
+  | 'RECORDING_IDENTITY_UNVERIFIED'
+  | 'SOURCE_UNAVAILABLE'
+  | 'NETWORK_INTERRUPTED'
+  | 'HTTP_RATE_LIMITED'
+  | 'INVALID_AUDIO_CONTAINER'
+  | 'UNSUPPORTED_AUDIO_CODEC'
+  | 'AUDIO_CONVERSION_FAILED'
+  | 'AUDIO_TRUNCATED'
+  | 'AUDIO_VERIFICATION_FAILED';
 
 export const DOWNLOAD_FAILURE_CATEGORIES: ReadonlySet<string> = new Set([
   'DOWNLOAD_FAILED',
@@ -33,6 +47,20 @@ export const DOWNLOAD_FAILURE_CATEGORIES: ReadonlySet<string> = new Set([
   'PUBLICATION_FAILED',
   'VERIFICATION_FAILED',
   'STORAGE_FULL',
+  'DOWNLOAD_PERMISSION_UNKNOWN',
+  'DOWNLOAD_NOT_PERMITTED',
+  'WRONG_ARTIST',
+  'WRONG_VARIANT',
+  'AMBIGUOUS_VARIANT',
+  'RECORDING_IDENTITY_UNVERIFIED',
+  'SOURCE_UNAVAILABLE',
+  'NETWORK_INTERRUPTED',
+  'HTTP_RATE_LIMITED',
+  'INVALID_AUDIO_CONTAINER',
+  'UNSUPPORTED_AUDIO_CODEC',
+  'AUDIO_CONVERSION_FAILED',
+  'AUDIO_TRUNCATED',
+  'AUDIO_VERIFICATION_FAILED',
 ]);
 
 /**
@@ -109,6 +137,19 @@ export function isTransientDownloadError(err: unknown): boolean {
   const raw = err instanceof Error ? err.message : String(err ?? '');
   const message = raw.trim();
   const code = errorCode(err);
+  // Rights and identity are permanent answers: never retried as a network blip.
+  const permanentCodes = new Set([
+    'DOWNLOAD_PERMISSION_UNKNOWN',
+    'DOWNLOAD_NOT_PERMITTED',
+    'WRONG_ARTIST',
+    'WRONG_VARIANT',
+    'AMBIGUOUS_VARIANT',
+    'RECORDING_IDENTITY_UNVERIFIED',
+    'SOURCE_UNAVAILABLE',
+    'UNSUPPORTED_AUDIO_CODEC',
+    'INVALID_AUDIO_CONTAINER',
+  ]);
+  if (permanentCodes.has(code)) return false;
   if (code === 'PROVIDER_UNAVAILABLE') return true;
   const status = httpStatusFromError(err);
   if (status != null) return isTransientHttpStatus(status);
@@ -230,7 +271,55 @@ export function classifyDownloadFailure(err: unknown): DownloadFailureCategory {
   ) {
     return 'STORAGE_FULL';
   }
+  if (code === 'DOWNLOAD_PERMISSION_UNKNOWN' || lower.includes('could not establish permission')) {
+    return 'DOWNLOAD_PERMISSION_UNKNOWN';
+  }
+  if (code === 'DOWNLOAD_NOT_PERMITTED' || lower.includes('not permitted')) {
+    return 'DOWNLOAD_NOT_PERMITTED';
+  }
+  if (code === 'WRONG_ARTIST') return 'WRONG_ARTIST';
+  if (
+    code === 'WRONG_VARIANT' ||
+    code === 'NO_MATCHING_VARIANT' ||
+    lower.includes('no matching version')
+  ) {
+    return 'WRONG_VARIANT';
+  }
+  if (code === 'AMBIGUOUS_VARIANT' || lower.includes('ambiguous version')) {
+    return 'AMBIGUOUS_VARIANT';
+  }
+  if (code === 'RECORDING_IDENTITY_UNVERIFIED') return 'RECORDING_IDENTITY_UNVERIFIED';
+  if (code === 'HTTP_429') return 'HTTP_RATE_LIMITED';
+  if (code === 'HTTP_404' || code === 'HTTP_410') return 'SOURCE_UNAVAILABLE';
+  if (
+    code === 'INVALID_AUDIO_CONTAINER' ||
+    lower.includes('unrecognized audio container') ||
+    lower.includes('invalid audio container')
+  ) {
+    return 'INVALID_AUDIO_CONTAINER';
+  }
+  if (
+    code === 'UNSUPPORTED_AUDIO_CODEC' ||
+    (lower.includes('codec') && lower.includes('unsupported'))
+  ) {
+    return 'UNSUPPORTED_AUDIO_CODEC';
+  }
+  if (lower.includes('could not produce a format') || lower.includes('conversion failed')) {
+    return 'AUDIO_CONVERSION_FAILED';
+  }
+  if (code === 'AUDIO_TRUNCATED' || lower.includes('truncated download')) {
+    return 'AUDIO_TRUNCATED';
+  }
+  if (code === 'AUDIO_VERIFICATION_FAILED') return 'AUDIO_VERIFICATION_FAILED';
   if (code === 'PUBLISH_FAILED' || lower.includes('publish')) return 'PUBLICATION_FAILED';
+  if (
+    httpStatusFromError(err) == null &&
+    /network|timed out|timeout|connection|connect\b|socket|reset by peer|unexpected end/i.test(
+      lower
+    )
+  ) {
+    return 'NETWORK_INTERRUPTED';
+  }
   if (AUDIO_MISMATCH_CODES.has(code) || lower.includes('audio_mismatch')) {
     return 'VERIFICATION_FAILED';
   }
@@ -276,7 +365,12 @@ export function classifyDownloadFailure(err: unknown): DownloadFailureCategory {
  * again cannot fix it and used to create duplicate downloads.
  */
 export function isRetryableFailureCategory(category: DownloadFailureCategory): boolean {
-  return category === 'DOWNLOAD_FAILED' || category === 'VERIFICATION_FAILED';
+  return (
+    category === 'DOWNLOAD_FAILED' ||
+    category === 'VERIFICATION_FAILED' ||
+    category === 'NETWORK_INTERRUPTED' ||
+    category === 'HTTP_RATE_LIMITED'
+  );
 }
 
 /** Preview fetch/decode or full-file decode failed; this is not a mismatch. */
@@ -337,6 +431,38 @@ export function downloadFailureMessage(err: unknown, category: DownloadFailureCa
       return verificationFailureMessage(err);
     case 'STORAGE_FULL':
       return 'Not enough free storage to finish this download. Free up space and retry.';
+    case 'DOWNLOAD_PERMISSION_UNKNOWN':
+      return err instanceof Error && err.message
+        ? err.message
+        : 'No download permission is known for this recording, so it was not downloaded.';
+    case 'DOWNLOAD_NOT_PERMITTED':
+      return err instanceof Error && err.message
+        ? err.message
+        : 'Downloading this recording is not permitted by its license.';
+    case 'WRONG_ARTIST':
+      return 'The available recording was by a different artist.';
+    case 'WRONG_VARIANT':
+      return 'No matching version was available (a different version of the song was found).';
+    case 'AMBIGUOUS_VARIANT':
+      return 'The available version could not be identified reliably, so it was not saved.';
+    case 'RECORDING_IDENTITY_UNVERIFIED':
+      return 'The download finished, but its recording identity could not be verified.';
+    case 'SOURCE_UNAVAILABLE':
+      return 'The source is no longer available.';
+    case 'NETWORK_INTERRUPTED':
+      return 'The connection was interrupted. Waiting to retry…';
+    case 'HTTP_RATE_LIMITED':
+      return 'The server is rate limiting downloads. Waiting before retrying…';
+    case 'INVALID_AUDIO_CONTAINER':
+      return 'The downloaded audio container is invalid.';
+    case 'UNSUPPORTED_AUDIO_CODEC':
+      return 'The downloaded audio codec is not supported on this device.';
+    case 'AUDIO_CONVERSION_FAILED':
+      return 'The audio could not be converted to a format this device can save.';
+    case 'AUDIO_TRUNCATED':
+      return 'The downloaded audio is incomplete.';
+    case 'AUDIO_VERIFICATION_FAILED':
+      return 'The downloaded audio did not match the selected recording.';
     default: {
       const message = err instanceof Error ? err.message.trim() : '';
       const lower = message.toLowerCase();

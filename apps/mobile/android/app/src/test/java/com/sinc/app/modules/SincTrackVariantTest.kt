@@ -3,8 +3,11 @@ package com.sinc.app.modules
 import com.sinc.app.modules.SincTrackVariant.Kind
 import com.sinc.app.modules.SincTrackVariant.MatchStatus
 import com.sinc.app.modules.SincTrackVariant.MismatchReason
+import java.io.File
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -159,6 +162,54 @@ class SincTrackVariantTest {
   }
 
   @Test
+  fun `unknown version annotations are preserved as uncertainty`() {
+    val identity = SincTrackVariant.parseIdentity("Song (Mystery Treatment)")
+    assertTrue(identity.uncertain)
+    assertEquals(listOf("mystery treatment"), identity.unknownLabels)
+    assertEquals(MatchStatus.UNCERTAIN, status("Song", "Song (Mystery Treatment)"))
+    assertEquals(MatchStatus.UNCERTAIN, status("Song (Mystery Treatment)", "Song"))
+    assertNotEquals(
+      SincTrackVariant.identityKey("Song (Mystery Treatment)"),
+      SincTrackVariant.identityKey("Song"),
+    )
+  }
+
+  @Test
+  fun `release annotations do not make identity uncertain`() {
+    assertFalse(SincTrackVariant.parseIdentity("Song (Deluxe Edition)").uncertain)
+    assertFalse(SincTrackVariant.parseIdentity("Song (From the Movie)").uncertain)
+    assertEquals(MatchStatus.MATCH, status("Song", "Song (Deluxe Edition)"))
+  }
+
+  @Test
+  fun `extended mix and radio edit stay distinct`() {
+    assertEquals(MatchStatus.MISMATCH, status("Song (Extended Mix)", "Song (Radio Edit)"))
+    assertEquals(MatchStatus.MATCH, status("Song (Extended Mix)", "Song (Extended Mix)"))
+  }
+
+  @Test
+  fun `reverb alone does not satisfy slowed plus reverb`() {
+    assertEquals(MatchStatus.MISMATCH, status("Song (Slowed + Reverb)", "Song (Reverb)"))
+  }
+
+  @Test
+  fun `sped up and nightcore never merge`() {
+    assertEquals(MatchStatus.MISMATCH, status("Song (Sped Up)", "Song (Nightcore)"))
+    assertEquals(MatchStatus.MISMATCH, status("Song (Nightcore)", "Song (Sped Up)"))
+  }
+
+  @Test
+  fun `several simultaneous labels match in any order`() {
+    val requested = "Song (Slowed + Reverb + Extended Mix)"
+    val candidate = "Song [Extended Mix] - Reverb and Slowed"
+    assertEquals(
+      listOf(Kind.EXTENDED, Kind.REVERB, Kind.SLOWED),
+      kinds(requested),
+    )
+    assertEquals(MatchStatus.MATCH, status(requested, candidate))
+  }
+
+  @Test
   fun `search labels keep requested variants and drop noise`() {
     assertTrue(SincTrackVariant.hasVariantLabel("Slowed + Reverb"))
     assertTrue(SincTrackVariant.hasVariantLabel("Live at Wembley"))
@@ -166,5 +217,40 @@ class SincTrackVariantTest {
     assertFalse(SincTrackVariant.hasVariantLabel("Official Audio"))
     assertFalse(SincTrackVariant.hasVariantLabel("Alive"))
     assertFalse(SincTrackVariant.hasVariantLabel("feat. Someone"))
+  }
+
+  /**
+   * Cross-language parity: the TypeScript suite reads the SAME table
+   * (trackVariant.test.ts). A rule changed on one side but not the other
+   * fails here or there instead of drifting silently.
+   */
+  @Test
+  fun `shared variant fixtures agree with the TypeScript table`() {
+    var dir: File? = File(System.getProperty("user.dir")).absoluteFile
+    var fixtures: File? = null
+    while (dir != null && fixtures == null) {
+      val candidate = File(dir, "apps/mobile/src/services/library/variantFixtures.tsv")
+      if (candidate.isFile) fixtures = candidate
+      dir = dir.parentFile
+    }
+    val file = fixtures ?: error("variantFixtures.tsv not found from ${System.getProperty("user.dir")}")
+    val rows = file.readLines()
+      .map { it.trimEnd('\r') }
+      .filter { it.isNotBlank() && !it.startsWith("#") }
+    assertTrue("fixture table must not be empty", rows.size > 20)
+    for (row in rows) {
+      val parts = row.split('\t')
+      assertEquals("fixture columns: $row", 3, parts.size)
+      val title = parts[0]
+      val expectedKinds =
+        if (parts[1] == "-") emptyList() else parts[1].split(",").sorted()
+      val identity = SincTrackVariant.parseIdentity(title)
+      assertEquals(
+        title,
+        expectedKinds,
+        identity.kinds.map { it.name.lowercase(Locale.ROOT) }.sorted(),
+      )
+      assertEquals(title, parts[2] == "true", identity.uncertain)
+    }
   }
 }

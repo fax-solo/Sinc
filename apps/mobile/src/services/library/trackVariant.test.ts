@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   matchVariantIdentity,
@@ -85,6 +86,21 @@ describe('parseVariantIdentity', () => {
       parseVariantIdentity('اغنية (Slowed)').baseTitle
     );
   });
+
+  it('never silently discards an unknown version annotation', () => {
+    const identity = parseVariantIdentity('Song (Mystery Treatment)');
+    expect(identity.uncertain).toBe(true);
+    expect(identity.unknownLabels).toEqual(['mystery treatment']);
+    expect(matchVariantIdentity('Song', 'Song (Mystery Treatment)').status).toBe('uncertain');
+    expect(matchVariantIdentity('Song (Mystery Treatment)', 'Song').status).toBe('uncertain');
+    expect(variantIdentityKey('Song (Mystery Treatment)')).not.toBe(variantIdentityKey('Song'));
+  });
+
+  it('drops release annotations without making the identity uncertain', () => {
+    expect(parseVariantIdentity('Song (Deluxe Edition)').uncertain).toBe(false);
+    expect(parseVariantIdentity('Song (From the Movie)').uncertain).toBe(false);
+    expect(matchVariantIdentity('Song', 'Song (Deluxe Edition)').status).toBe('match');
+  });
 });
 
 describe('matchVariantIdentity', () => {
@@ -159,4 +175,53 @@ describe('matchVariantIdentity', () => {
       'mismatch'
     );
   });
+
+  it('keeps extended mix and radio edit distinct', () => {
+    expect(matchVariantIdentity('Song (Extended Mix)', 'Song (Radio Edit)').status).toBe(
+      'mismatch'
+    );
+    expect(matchVariantIdentity('Song (Extended Mix)', 'Song (Extended Mix)').status).toBe('match');
+  });
+
+  it('rejects a reverb-only file when slowed + reverb was requested', () => {
+    expect(matchVariantIdentity('Song (Slowed + Reverb)', 'Song (Reverb)').status).toBe('mismatch');
+  });
+
+  it('does not merge sped up and nightcore', () => {
+    expect(matchVariantIdentity('Song (Sped Up)', 'Song (Nightcore)').status).toBe('mismatch');
+    expect(matchVariantIdentity('Song (Nightcore)', 'Song (Sped Up)').status).toBe('mismatch');
+  });
+
+  it('handles several simultaneous labels in any order', () => {
+    const requested = 'Song (Slowed + Reverb + Extended Mix)';
+    const candidate = 'Song [Extended Mix] - Reverb and Slowed';
+    expect(variantKinds(parseVariantIdentity(requested))).toEqual(['extended', 'reverb', 'slowed']);
+    expect(matchVariantIdentity(requested, candidate).status).toBe('match');
+  });
+});
+
+/**
+ * Cross-language parity: the Kotlin mirror reads the SAME table
+ * (SincTrackVariantTest.kt). A rule changed on one side but not the other
+ * fails here or there instead of drifting silently.
+ */
+describe('shared variant fixtures (TS + Kotlin parity)', () => {
+  // vitest runs with the mobile package as cwd.
+  const rows = readFileSync('src/services/library/variantFixtures.tsv', 'utf8')
+    .split(/\r?\n/)
+    .filter((line) => line.trim().length > 0 && !line.startsWith('#'));
+
+  it('has a non-empty fixture table', () => {
+    expect(rows.length).toBeGreaterThan(20);
+  });
+
+  for (const row of rows) {
+    const [title, kindsRaw, uncertainRaw] = row.split('\t');
+    it(title, () => {
+      const identity = parseVariantIdentity(title);
+      const expectedKinds = kindsRaw === '-' ? [] : kindsRaw.split(',').sort();
+      expect(variantKinds(identity)).toEqual(expectedKinds);
+      expect(identity.uncertain).toBe(uncertainRaw === 'true');
+    });
+  }
 });

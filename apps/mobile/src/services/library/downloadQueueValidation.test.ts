@@ -13,6 +13,14 @@ import {
 } from './downloadsStore';
 import { queueTracksForDownload } from './downloadQueue';
 
+type MockSource = {
+  url: string;
+  provider: string;
+  mimeType: string;
+  expectedDurationMs?: number;
+  permission?: unknown;
+};
+
 const {
   findArchive,
   findJamendo,
@@ -23,11 +31,27 @@ const {
   ytMock,
   trackAnalytics,
   stageHandlers,
+  withSourcePermission,
 } = vi.hoisted(() => ({
-  findArchive: vi.fn(),
-  findJamendo: vi.fn(),
-  findFma: vi.fn(),
-  findAudius: vi.fn(async () => null),
+  findArchive: vi.fn(
+    (_track: CanonicalTrack, ..._rest: unknown[]): MockSource | null | Promise<MockSource | null> =>
+      null
+  ),
+  findJamendo: vi.fn(
+    (_track: CanonicalTrack, ..._rest: unknown[]): MockSource | null | Promise<MockSource | null> =>
+      null
+  ),
+  findFma: vi.fn(
+    (_track: CanonicalTrack, ..._rest: unknown[]): MockSource | null | Promise<MockSource | null> =>
+      null
+  ),
+  findAudius: vi.fn(
+    async (_track: CanonicalTrack, ..._rest: unknown[]): Promise<MockSource | null> => null
+  ),
+  withSourcePermission: <T extends { permission?: unknown } | null>(source: T): T =>
+    source && source.permission === undefined
+      ? ({ ...source, permission: { state: 'verified_permitted' } } as T)
+      : source,
   previewMock: vi.fn(),
   downloaderMock: {
     download: vi.fn((..._args: unknown[]): Promise<NativeDownloadResult> =>
@@ -54,10 +78,14 @@ const {
 }));
 
 vi.mock('../providers/download-source', () => ({
-  findArchiveSource: findArchive,
-  findJamendoSource: findJamendo,
-  findFmaSource: findFma,
-  findAudiusSource: findAudius,
+  findArchiveSource: (track: CanonicalTrack, ...rest: unknown[]) =>
+    Promise.resolve(findArchive(track, ...rest)).then(withSourcePermission),
+  findJamendoSource: (track: CanonicalTrack, ...rest: unknown[]) =>
+    Promise.resolve(findJamendo(track, ...rest)).then(withSourcePermission),
+  findFmaSource: (track: CanonicalTrack, ...rest: unknown[]) =>
+    Promise.resolve(findFma(track, ...rest)).then(withSourcePermission),
+  findAudiusSource: (track: CanonicalTrack, ...rest: unknown[]) =>
+    Promise.resolve(findAudius(track, ...rest)).then(withSourcePermission),
   searchTitle: (title: string) => title,
   extensionForDownloadSource: (source: { url: string }) => {
     const match = /\.([a-z0-9]{2,5})(?:\?|$)/i.exec(source.url);
@@ -107,6 +135,8 @@ function makeTrack(id: string, durationMs = 180_000): CanonicalTrack {
     artworkUrl: undefined,
     providerIds: { itunes: id },
     explicit: false,
+    // Permissive catalog license so the engine-path fixture can be used.
+    providerMetadata: { downloadLicense: 'https://creativecommons.org/licenses/by/4.0/' },
   };
 }
 

@@ -48,6 +48,7 @@ object SincTrackVariant {
     val officialRemix: Boolean,
     val labels: List<String>,
     val otherLabels: List<String>,
+    val unknownLabels: List<String> = emptyList(),
     val uncertain: Boolean,
   )
 
@@ -96,9 +97,18 @@ object SincTrackVariant {
     val kinds: Set<Kind>,
     val officialRemix: Boolean,
     val other: String?,
+    val unknown: String? = null,
     val recognized: Boolean,
     val uncertain: Boolean,
     val noise: Boolean,
+  )
+
+  /**
+   * Bracketed text that describes a release, not a recording ("Deluxe
+   * Edition", "From the Movie"). It may be dropped without changing identity.
+   */
+  private val releaseAnnotation = Regex(
+    "\\b(deluxe|edition|bonus|expanded|anniversary|special|limited|collector|soundtrack|ost|from|motion picture|series|single|ep|lp|disc|volume|vol|track)\\b"
   )
 
   private val tokenSuffixes = setOf("s", "es", "ed", "ing")
@@ -109,10 +119,11 @@ object SincTrackVariant {
     val kinds = linkedSetOf<Kind>()
     var officialRemix = false
     var other: String? = null
+    var unknown: String? = null
     var recognized = false
-    val uncertain = false
+    var uncertain = false
     if (text.isEmpty()) {
-      return Classification(emptySet(), false, null, false, false, true)
+      return Classification(emptySet(), false, null, null, false, false, true)
     }
 
     fun has(vararg phrases: String): Boolean =
@@ -121,10 +132,6 @@ object SincTrackVariant {
     fun hasToken(token: String): Boolean = tokens.any { t ->
       t == token ||
         (t.length > token.length && t.startsWith(token) && t.drop(token.length) in tokenSuffixes)
-    }
-
-    if (noisePatterns.any { it.containsMatchIn(text) }) {
-      return Classification(emptySet(), false, null, false, false, true)
     }
 
     if (hasToken("slowed") || has("slowed down", "slow reverb", "slow version")) {
@@ -197,14 +204,30 @@ object SincTrackVariant {
         recognized = true
       }
     }
-    val noise = !recognized
-    return Classification(kinds.toSet(), officialRemix, other, recognized, uncertain, noise)
+    if (!recognized) {
+      if (tokens.all { it in connectors }) {
+        // Connector-only label: nothing to learn, nothing to fear.
+      } else if (noisePatterns.any { it.containsMatchIn(text) }) {
+        // "Official Audio", "Music Video", "feat. X": metadata, not a recording.
+      } else if (releaseAnnotation.containsMatchIn(text)) {
+        // Release metadata ("Deluxe Edition", "From the Movie"): dropping it
+        // cannot change which recording this is.
+      } else {
+        // Cannot prove this does not change the recording: preserve it and
+        // mark the identity uncertain instead of silently discarding it.
+        unknown = text
+        uncertain = true
+      }
+    }
+    val noise = !recognized && unknown == null
+    return Classification(kinds.toSet(), officialRemix, other, unknown, recognized, uncertain, noise)
   }
 
   private class MutableIdentity {
     val kinds = linkedSetOf<Kind>()
     var officialRemix = false
     val otherLabels = mutableListOf<String>()
+    val unknownLabels = mutableListOf<String>()
     val labels = mutableListOf<String>()
     var uncertain = false
   }
@@ -213,6 +236,8 @@ object SincTrackVariant {
     identity.kinds += classification.kinds
     if (classification.officialRemix) identity.officialRemix = true
     classification.other?.let { identity.otherLabels += it }
+    classification.unknown?.let { identity.unknownLabels += it }
+    if (classification.uncertain) identity.uncertain = true
   }
 
   private val parenGroup = Regex("\\(([^)]*)\\)")
@@ -231,11 +256,7 @@ object SincTrackVariant {
 
     fun absorbGroups(input: String, regex: Regex): String =
       regex.replace(input) { match ->
-        val classification = classifyLabel(match.groupValues[1])
-        if (classification.recognized || classification.kinds.isNotEmpty()) {
-          merge(identity, classification)
-          classification.other?.let { identity.labels += it }
-        }
+        merge(identity, classifyLabel(match.groupValues[1]))
         " "
       }
 
@@ -280,6 +301,7 @@ object SincTrackVariant {
       officialRemix = identity.officialRemix,
       labels = identity.labels.toList(),
       otherLabels = identity.otherLabels.toList(),
+      unknownLabels = identity.unknownLabels.toList(),
       uncertain = identity.uncertain,
     )
   }
@@ -299,6 +321,7 @@ object SincTrackVariant {
     val kinds = kindsOf(identity).joinToString("+") { it.name.lowercase(Locale.ROOT) }
       .ifEmpty { "original" }
     val other = identity.otherLabels.sorted().joinToString("|")
+    val unknown = identity.unknownLabels.sorted().joinToString("|")
     return buildString {
       append(identity.baseTitle)
       append("::")
@@ -307,6 +330,10 @@ object SincTrackVariant {
       if (other.isNotEmpty()) {
         append("::")
         append(other)
+      }
+      if (unknown.isNotEmpty()) {
+        append("::?")
+        append(unknown)
       }
     }
   }

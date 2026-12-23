@@ -17,7 +17,6 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '../components/Text';
-import { Artwork } from '../components/Artwork';
 import { IconButton } from '../components/Buttons';
 import { EmptyState, ErrorState, SkeletonBlock } from '../components/State';
 import { SeekBar } from '../components/Playback';
@@ -25,12 +24,14 @@ import { colors, spacing } from '../theme';
 import { selectCurrentTrack, usePlayerStore } from '../../services/player/playerStore';
 import { usePlayerProgressStore } from '../../services/player/playerProgressStore';
 import { playerService } from '../../services/player/PlayerService';
+import { useLibraryStore } from '../../services/library/libraryStore';
 import { useLyricsStore, SYNC_MAX_MS } from '../../services/lyrics/lyricsStore';
 import { useLyricsSources } from '../../services/lyrics/lyricsSources';
 import {
   FONT_FAMILY,
   FONT_SCALE,
   LINE_PADDING,
+  backgroundAllowsCanvas,
   useLyricsPreferences,
 } from '../../services/lyrics/lyricsPreferences';
 import { activeLineIndexAt, synchronizationLevel } from '../../services/lyrics/lyricSync';
@@ -38,6 +39,7 @@ import { isRtlText } from '../../utils/textDirection';
 import { safeExternalUrl } from '../../utils/externalUrl';
 import { formatDuration } from '../../utils/format';
 import { useReduceMotion } from '../../hooks/useReduceMotion';
+import { useAppActive } from '../../hooks/useAppActive';
 import { nativeBridge } from '../../services/native';
 import { useDevicePerformance } from '../../services/display/devicePerformance';
 import { toast } from '../components/Overlays';
@@ -46,6 +48,13 @@ import { KaraokeLine } from './lyrics/KaraokeLine';
 import { LyricRow } from './lyrics/LyricRow';
 import { LyricsBackdrop } from './lyrics/LyricsBackdrop';
 import { LyricsSettingsSheet } from './lyrics/LyricsSettingsSheet';
+import { useCanvasPlayback } from './lyrics/useCanvasPlayback';
+import {
+  activeLineAnchor,
+  landscapeColumns,
+  lyricsLayoutFor,
+  lyricsTypography,
+} from './lyrics/lyricsLayout';
 import {
   manualScrollReturnAt,
   shouldFollowActiveLine,
@@ -204,8 +213,11 @@ export function LyricsScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const insets = useSafeAreaInsets();
   const { height, width } = useWindowDimensions();
-  const isLandscape = width > height;
+  const layout = lyricsLayoutFor(width, height);
+  const isLandscape = layout.mode === 'landscape';
+  const typography = lyricsTypography(layout.mode);
   const focused = useIsFocused();
+  const appActive = useAppActive();
   const track = usePlayerStore(selectCurrentTrack);
   const status = usePlayerStore((state) => state.status);
   const lyrics = useLyricsStore((state) => (track ? (state.cache[track.id] ?? null) : null));
@@ -218,6 +230,8 @@ export function LyricsScreen() {
   const importTimedLyrics = useLyricsStore((state) => state.importTimedLyrics);
   const prefs = useLyricsPreferences();
   const sourcesRevision = useLyricsSources((state) => state.revision);
+  const favoriteIds = useLibraryStore((state) => state.favoriteIds);
+  const toggleFavorite = useLibraryStore((state) => state.toggleFavorite);
   const experimental = prefs.lyricsStyle === 'experimental';
   const fontScale = FONT_SCALE[prefs.fontSize];
   const linePadding = LINE_PADDING[prefs.lineSpacing];
@@ -238,6 +252,15 @@ export function LyricsScreen() {
   const reduceMotion = useReduceMotion();
   const { powerSaveMode, lowRamDevice } = useDevicePerformance();
   const reduceEffects = powerSaveMode || lowRamDevice;
+  const favorite = track ? favoriteIds.has(track.id) : false;
+  // Canvas resolution never blocks the screen: the hook starts at null and
+  // only fills in when an authorized visual resolves. Decoding stops when the
+  // screen is unfocused, the app is backgrounded, or motion is reduced.
+  const canvas = useCanvasPlayback(track ?? null, {
+    enabled: backgroundAllowsCanvas(prefs.backgroundMode),
+    active: focused && appActive && !reduceMotion && !reduceEffects,
+    onlineEnabled: prefs.onlineCanvas,
+  });
 
   const synced = lyrics?.synced === true && lyrics.lines.length > 0;
   const syncLevel = synchronizationLevel(lyrics);
@@ -354,11 +377,11 @@ export function LyricsScreen() {
         // Keep the active line anchored around the middle of the viewport so
         // the list reads as a stack: sung lines above, upcoming lines below.
         // The experimental spotlight sits a little more central.
-        y: Math.max(0, y - height * (experimental ? 0.5 : isLandscape ? 0.45 : 0.42)),
+        y: Math.max(0, y - height * activeLineAnchor(layout.mode, experimental)),
         animated: !reduceMotion,
       });
     },
-    [height, isLandscape, reduceMotion, experimental]
+    [height, layout.mode, reduceMotion, experimental]
   );
 
   /** Escape hatch from manual scrolling: jump straight back to the sung line. */
@@ -447,13 +470,6 @@ export function LyricsScreen() {
   const failed = attempted && !loading && !forceLoading && lyrics == null;
   const artistLine = track.artists.map((artist) => artist.name).join(', ');
 
-  // Wide layout: artwork + transport on the left, lyrics on the right. The
-  // artwork shrinks so the controls always fit without covering the lyrics,
-  // and never drops below a still-meaningful thumbnail.
-  const sideWidth = Math.min(width * 0.42, 460);
-  const sideHeight = height - insets.top - insets.bottom;
-  const artworkSize = Math.max(48, Math.min(sideWidth - spacing.xl, sideHeight - 235, 380));
-
   // The controls are absolutely positioned over the list: reserve exactly the
   // height they measured instead of a magic constant that clips on small
   // screens or leaves a dead gap on large ones.
@@ -519,40 +535,29 @@ export function LyricsScreen() {
     </View>
   ) : null;
 
-  const renderControls = (withTrackInfo: boolean) => (
+  const renderControls = () => (
     <>
       <SeekBar onSeek={(value) => void playerService.seekTo(value)} />
       {!prefs.focusMode ? <TimeLabels fallbackDurationMs={track.durationMs} /> : null}
-      {withTrackInfo ? (
-        <View style={{ alignItems: 'center', marginTop: 6, marginBottom: 2 }}>
-          <Text variant="headline" numberOfLines={1}>
-            {track.title}
-          </Text>
-          <Text variant="small" numberOfLines={1} style={{ color: 'rgba(255,255,255,0.6)' }}>
-            {artistLine}
-          </Text>
-        </View>
-      ) : null}
       <View
         style={{
           flexDirection: 'row',
           alignItems: 'center',
           justifyContent: 'center',
-          gap: withTrackInfo ? spacing.lg : spacing.xl,
-          marginTop: withTrackInfo ? spacing.xs : 0,
+          gap: spacing.xl,
         }}
       >
         <IconButton
           icon="play-skip-back"
           label="Previous track"
-          size={withTrackInfo ? 32 : 38}
+          size={38}
           background="rgba(255,255,255,0.08)"
           onPress={() => void playerService.previous()}
         />
         <IconButton
           icon={status === 'playing' ? 'pause' : 'play'}
           label={status === 'playing' ? 'Pause' : 'Play'}
-          size={withTrackInfo ? 44 : 54}
+          size={54}
           background="#FFFFFF"
           color="#050807"
           onPress={() => void playerService.togglePlayPause()}
@@ -560,12 +565,12 @@ export function LyricsScreen() {
         <IconButton
           icon="play-skip-forward"
           label="Next track"
-          size={withTrackInfo ? 32 : 38}
+          size={38}
           background="rgba(255,255,255,0.08)"
           onPress={() => void playerService.next()}
         />
       </View>
-      {!withTrackInfo && synced ? (
+      {synced ? (
         <View style={{ marginTop: spacing.xs }}>
           <OffsetSlider value={offset} onChange={(next) => setSyncOffset(track.id, next)} />
           {offset !== 0 ? (
@@ -582,7 +587,7 @@ export function LyricsScreen() {
           ) : null}
         </View>
       ) : null}
-      {!withTrackInfo && synced && Math.abs(offset) >= SYNC_MAX_MS ? (
+      {synced && Math.abs(offset) >= SYNC_MAX_MS ? (
         <Text variant="caption" align="center" style={{ color: colors.warning }}>
           Maximum sync offset reached
         </Text>
@@ -606,9 +611,9 @@ export function LyricsScreen() {
       ref={scrollRef}
       style={{ flex: 1 }}
       contentContainerStyle={{
-        paddingHorizontal: spacing.xl,
-        paddingTop: spacing.lg,
-        paddingBottom: listBottomPadding,
+        paddingHorizontal: isLandscape ? spacing.xl + spacing.xs : spacing.xl,
+        paddingTop: isLandscape ? height * 0.3 : spacing.lg,
+        paddingBottom: isLandscape ? height * 0.4 : listBottomPadding,
         minHeight: isLandscape ? undefined : height * 0.7,
       }}
       showsVerticalScrollIndicator={false}
@@ -672,20 +677,28 @@ export function LyricsScreen() {
                 <View
                   key={`${line.timeMs}-${index}`}
                   onLayout={(event) => handleLineLayout(index, event.nativeEvent.layout.y)}
-                  style={{ paddingVertical: experimental ? linePadding + 4 : linePadding }}
+                  style={{
+                    paddingVertical:
+                      (experimental ? linePadding + 4 : linePadding) +
+                      (isLandscape ? typography.lineGap : 0),
+                  }}
                 >
                   <KaraokeLine
                     line={line}
                     nextLine={lyrics.lines[index + 1]}
                     offset={offset}
                     fontSize={
-                      (line.background?.length
-                        ? experimental
-                          ? 21
-                          : 17
-                        : experimental
-                          ? 30
-                          : 23) * fontScale
+                      (isLandscape
+                        ? line.background?.length
+                          ? 24
+                          : typography.activeBase
+                        : line.background?.length
+                          ? experimental
+                            ? 21
+                            : 17
+                          : experimental
+                            ? 30
+                            : typography.activeBase) * fontScale
                     }
                     fontFamily={fontFamily}
                     align={align}
@@ -693,6 +706,7 @@ export function LyricsScreen() {
                     enabled={focused}
                     reduceMotion={reduceMotion}
                     reduceEffects={reduceEffects}
+                    cinematic={isLandscape}
                     onSeek={handleSeekLine}
                     onShare={shareLine}
                   />
@@ -708,10 +722,11 @@ export function LyricsScreen() {
                 align={line.speaker === 'opposite' ? 'right' : align}
                 fontScale={fontScale}
                 fontFamily={fontFamily}
-                padding={linePadding}
+                padding={linePadding + (isLandscape ? typography.lineGap : 0)}
                 showTranslation={prefs.showTranslation}
                 showRomanization={prefs.showRomanization}
                 experimental={experimental}
+                cinematic={isLandscape}
                 onSeek={handleSeekLine}
                 onShare={shareLine}
                 onLayout={handleLineLayout}
@@ -740,6 +755,45 @@ export function LyricsScreen() {
     </ScrollView>
   );
 
+  const columns = landscapeColumns(width);
+  const cinematic = isLandscape;
+  const fadeTop = cinematic ? 'rgba(2,5,11,0.9)' : 'rgba(4,7,6,0.92)';
+  const fadeBottom = cinematic ? 'rgba(2,4,9,0.96)' : 'rgba(4,7,6,0.95)';
+
+  const portraitHeader = (
+    <View
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        paddingHorizontal: spacing.lg,
+        paddingTop: spacing.xs,
+        paddingBottom: spacing.xs,
+      }}
+    >
+      {closeButton}
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
+        {!prefs.focusMode ? (
+          <IconButton
+            icon="document-text-outline"
+            label="Import timed lyrics"
+            size={38}
+            background="rgba(255,255,255,0.08)"
+            onPress={() => void handleImportLyrics()}
+          />
+        ) : null}
+        <IconButton
+          icon="options-outline"
+          label="Lyrics appearance"
+          size={38}
+          background="rgba(255,255,255,0.08)"
+          onPress={() => setSettingsVisible(true)}
+        />
+        {hasLyrics ? <SyncPill level={syncLevel} /> : null}
+      </View>
+    </View>
+  );
+
   return (
     <View style={styles.root}>
       <LyricsBackdrop
@@ -747,172 +801,260 @@ export function LyricsScreen() {
         mode={prefs.backgroundMode}
         blur={prefs.backgroundBlur}
         reduceMotion={reduceMotion}
-        active={focused}
+        active={focused && appActive}
+        canvasUri={canvas.uri}
+        canvasActive={focused && appActive && !reduceMotion}
+        cinematic={cinematic}
+        onCanvasError={canvas.handleError}
       />
 
-      <View
-        style={{
-          flex: 1,
-          flexDirection: isLandscape ? 'row' : 'column',
-          paddingTop: insets.top,
-          paddingBottom: isLandscape ? insets.bottom : 0,
-        }}
-      >
-        {isLandscape ? (
+      {isLandscape ? (
+        <View
+          style={{
+            flex: 1,
+            flexDirection: 'row',
+            paddingTop: insets.top,
+            paddingBottom: insets.bottom,
+          }}
+        >
+          {/* Player column: 44% */}
           <View
             style={{
-              width: sideWidth,
-              paddingHorizontal: spacing.md,
-              paddingVertical: spacing.sm,
-              justifyContent: 'center',
+              width: columns.player,
+              paddingHorizontal: spacing.xl,
+              paddingVertical: spacing.md,
+              justifyContent: 'space-between',
             }}
           >
-            <View style={{ alignSelf: 'center' }}>
-              <Artwork uri={track.artworkUrl} size={artworkSize} radius={12} />
-              <View style={{ position: 'absolute', top: 6, left: 6 }}>
-                <IconButton
-                  icon="chevron-down"
-                  label="Close lyrics"
-                  size={32}
-                  background="rgba(4,7,6,0.66)"
-                  onPress={() => navigation.goBack()}
-                />
-              </View>
-              <View style={{ position: 'absolute', top: 10, right: 8 }}>
-                {hasLyrics ? <SyncPill level={syncLevel} /> : null}
-              </View>
-            </View>
-            <View style={{ marginTop: spacing.sm }}>{renderControls(true)}</View>
             <View
               style={{
                 flexDirection: 'row',
-                justifyContent: 'center',
-                gap: spacing.lg,
-                marginTop: 2,
+                alignItems: 'center',
+                justifyContent: 'space-between',
               }}
             >
-              <Pressable
-                onPress={() => setSettingsVisible(true)}
-                accessibilityRole="button"
-                accessibilityLabel="Lyrics appearance"
-                style={{ paddingVertical: 6 }}
-              >
-                <Text variant="caption" style={{ color: 'rgba(255,255,255,0.5)' }}>
-                  Appearance
-                </Text>
-              </Pressable>
-              {!prefs.focusMode ? (
-                <Pressable
-                  onPress={() => void handleImportLyrics()}
-                  accessibilityRole="button"
-                  accessibilityLabel="Import timed lyrics"
-                  style={{ paddingVertical: 6 }}
+              {closeButton}
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
+                {hasLyrics ? <SyncPill level={syncLevel} /> : null}
+                <IconButton
+                  icon="options-outline"
+                  label="Lyrics appearance"
+                  size={38}
+                  background="rgba(255,255,255,0.08)"
+                  onPress={() => setSettingsVisible(true)}
+                />
+              </View>
+            </View>
+
+            <View style={{ gap: spacing.md }}>
+              <View>
+                <Text
+                  variant="title"
+                  numberOfLines={2}
+                  style={{ fontSize: 30, lineHeight: 35, letterSpacing: -0.5 }}
                 >
-                  <Text variant="caption" style={{ color: 'rgba(255,255,255,0.5)' }}>
-                    Import lyrics
+                  {track.title}
+                </Text>
+                <Text
+                  variant="bodyLarge"
+                  numberOfLines={1}
+                  style={{ color: 'rgba(255,255,255,0.62)', marginTop: 4 }}
+                >
+                  {artistLine}
+                </Text>
+                {track.album?.title ? (
+                  <Text
+                    variant="caption"
+                    numberOfLines={1}
+                    style={{ color: 'rgba(255,255,255,0.4)', marginTop: 2 }}
+                  >
+                    {track.album.title}
+                  </Text>
+                ) : null}
+              </View>
+
+              <View>
+                <SeekBar
+                  onSeek={(value) => void playerService.seekTo(value)}
+                  trackColor="rgba(255,255,255,0.16)"
+                />
+                {!prefs.focusMode ? <TimeLabels fallbackDurationMs={track.durationMs} /> : null}
+              </View>
+
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <IconButton
+                  icon={favorite ? 'heart' : 'heart-outline'}
+                  label={favorite ? 'Remove from Liked Songs' : 'Add to Liked Songs'}
+                  size={38}
+                  background="rgba(255,255,255,0.08)"
+                  color={favorite ? colors.accent : '#FFFFFF'}
+                  onPress={() => {
+                    toggleFavorite(track);
+                    toast(
+                      favorite ? 'Removed from Liked Songs' : 'Added to Liked Songs',
+                      'success'
+                    );
+                  }}
+                />
+                <IconButton
+                  icon="play-skip-back"
+                  label="Previous track"
+                  size={42}
+                  background="rgba(255,255,255,0.08)"
+                  onPress={() => void playerService.previous()}
+                />
+                <IconButton
+                  icon={status === 'playing' ? 'pause' : 'play'}
+                  label={status === 'playing' ? 'Pause' : 'Play'}
+                  size={58}
+                  background="#FFFFFF"
+                  color="#050807"
+                  onPress={() => void playerService.togglePlayPause()}
+                />
+                <IconButton
+                  icon="play-skip-forward"
+                  label="Next track"
+                  size={42}
+                  background="rgba(255,255,255,0.08)"
+                  onPress={() => void playerService.next()}
+                />
+                <View style={{ width: 38 }} />
+              </View>
+
+              {!prefs.focusMode && synced && height >= 380 ? (
+                <OffsetSlider value={offset} onChange={(next) => setSyncOffset(track.id, next)} />
+              ) : null}
+
+              <View style={{ flexDirection: 'row', gap: spacing.lg }}>
+                {!prefs.focusMode ? (
+                  <Pressable
+                    onPress={() => void handleImportLyrics()}
+                    accessibilityRole="button"
+                    accessibilityLabel="Import timed lyrics"
+                    style={{ paddingVertical: 4 }}
+                  >
+                    <Text variant="caption" style={{ color: 'rgba(255,255,255,0.5)' }}>
+                      Import lyrics
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            </View>
+          </View>
+
+          {/* Lyrics column: 56% */}
+          <View style={{ flex: 1 }}>
+            <View style={{ flex: 1 }}>
+              <View pointerEvents="none" style={[styles.topFade, { height: 96 }]}>
+                <LinearGradient colors={[fadeTop, 'rgba(2,5,11,0)']} style={{ flex: 1 }} />
+              </View>
+              <View pointerEvents="none" style={[styles.bottomFade, { height: 120 }]}>
+                <LinearGradient colors={['rgba(2,4,9,0)', fadeBottom]} style={{ flex: 1 }} />
+              </View>
+              {lyricsList}
+
+              {shouldShowReturnToCurrentLine({ synced, manual, activeIndex }) ? (
+                <Pressable
+                  onPress={returnToCurrentLine}
+                  accessibilityRole="button"
+                  accessibilityLabel="Return to the current lyric line"
+                  style={({ pressed }) => ({
+                    position: 'absolute',
+                    alignSelf: 'center',
+                    bottom: 20,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    paddingHorizontal: 14,
+                    paddingVertical: 8,
+                    borderRadius: 999,
+                    backgroundColor: 'rgba(255,255,255,0.16)',
+                    opacity: pressed ? 0.7 : 1,
+                  })}
+                >
+                  <Ionicons name="arrow-down" size={13} color="#FFFFFF" />
+                  <Text variant="caption" style={{ color: '#FFFFFF', fontWeight: '700' }}>
+                    Current line
                   </Text>
                 </Pressable>
               ) : null}
             </View>
           </View>
-        ) : (
-          <View
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              paddingHorizontal: spacing.lg,
-              paddingTop: spacing.xs,
-              paddingBottom: spacing.xs,
-            }}
-          >
-            {closeButton}
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
-              {!prefs.focusMode ? (
-                <IconButton
-                  icon="document-text-outline"
-                  label="Import timed lyrics"
-                  size={38}
-                  background="rgba(255,255,255,0.08)"
-                  onPress={() => void handleImportLyrics()}
-                />
+        </View>
+      ) : (
+        <>
+          <View style={{ flex: 1 }}>
+            {portraitHeader}
+            <View style={{ flex: 1 }}>
+              {/* Soft edge fades keep the lyric spotlight from cutting off hard. */}
+              <View pointerEvents="none" style={styles.topFade}>
+                <LinearGradient colors={[fadeTop, 'rgba(4,7,6,0)']} style={{ flex: 1 }} />
+              </View>
+              <View pointerEvents="none" style={[styles.bottomFade, { height: bottomFadeHeight }]}>
+                <LinearGradient colors={['rgba(4,7,6,0)', fadeBottom]} style={{ flex: 1 }} />
+              </View>
+              {lyricsList}
+
+              {shouldShowReturnToCurrentLine({ synced, manual, activeIndex }) ? (
+                <Pressable
+                  onPress={returnToCurrentLine}
+                  accessibilityRole="button"
+                  accessibilityLabel="Return to the current lyric line"
+                  style={({ pressed }) => ({
+                    position: 'absolute',
+                    alignSelf: 'center',
+                    bottom: insets.bottom + 190,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    paddingHorizontal: 14,
+                    paddingVertical: 8,
+                    borderRadius: 999,
+                    backgroundColor: colors.accent,
+                    opacity: pressed ? 0.8 : 1,
+                    shadowColor: colors.black,
+                    shadowOpacity: 0.35,
+                    shadowRadius: 8,
+                    shadowOffset: { width: 0, height: 2 },
+                    elevation: 6,
+                  })}
+                >
+                  <Ionicons name="arrow-down" size={13} color={colors.onAccent} />
+                  <Text variant="caption" style={{ color: colors.onAccent, fontWeight: '700' }}>
+                    Current line
+                  </Text>
+                </Pressable>
               ) : null}
-              <IconButton
-                icon="options-outline"
-                label="Lyrics appearance"
-                size={38}
-                background="rgba(255,255,255,0.08)"
-                onPress={() => setSettingsVisible(true)}
-              />
-              {hasLyrics ? <SyncPill level={syncLevel} /> : null}
             </View>
           </View>
-        )}
 
-        <View style={{ flex: 1 }}>
-          {/* Soft edge fades keep the lyric spotlight from cutting off hard. */}
-          <View pointerEvents="none" style={styles.topFade}>
-            <LinearGradient colors={['rgba(4,7,6,0.92)', 'rgba(4,7,6,0)']} style={{ flex: 1 }} />
-          </View>
-          <View pointerEvents="none" style={[styles.bottomFade, { height: bottomFadeHeight }]}>
-            <LinearGradient colors={['rgba(4,7,6,0)', 'rgba(4,7,6,0.95)']} style={{ flex: 1 }} />
-          </View>
-          {lyricsList}
-
-          {shouldShowReturnToCurrentLine({ synced, manual, activeIndex }) ? (
-            <Pressable
-              onPress={returnToCurrentLine}
-              accessibilityRole="button"
-              accessibilityLabel="Return to the current lyric line"
-              style={({ pressed }) => ({
-                position: 'absolute',
-                alignSelf: 'center',
-                bottom: isLandscape ? 16 : insets.bottom + 190,
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 6,
-                paddingHorizontal: 14,
-                paddingVertical: 8,
-                borderRadius: 999,
-                backgroundColor: colors.accent,
-                opacity: pressed ? 0.8 : 1,
-                shadowColor: colors.black,
-                shadowOpacity: 0.35,
-                shadowRadius: 8,
-                shadowOffset: { width: 0, height: 2 },
-                elevation: 6,
-              })}
-            >
-              <Ionicons name="arrow-down" size={13} color={colors.onAccent} />
-              <Text variant="caption" style={{ color: colors.onAccent, fontWeight: '700' }}>
-                Current line
-              </Text>
-            </Pressable>
-          ) : null}
-        </View>
-      </View>
-
-      {!isLandscape ? (
-        <LinearGradient
-          pointerEvents="box-none"
-          colors={['rgba(4,7,6,0)', 'rgba(4,7,6,0.9)', 'rgba(4,7,6,0.99)']}
-          onLayout={(event) => {
-            const measured = event.nativeEvent.layout.height;
-            setControlsHeight((previous) =>
-              Math.abs(previous - measured) < 1 ? previous : measured
-            );
-          }}
-          style={[
-            styles.controls,
-            {
-              paddingHorizontal: spacing.lg,
-              paddingBottom: insets.bottom + spacing.sm,
-            },
-          ]}
-        >
-          {renderControls(false)}
-        </LinearGradient>
-      ) : null}
+          <LinearGradient
+            pointerEvents="box-none"
+            colors={['rgba(4,7,6,0)', 'rgba(4,7,6,0.9)', 'rgba(4,7,6,0.99)']}
+            onLayout={(event) => {
+              const measured = event.nativeEvent.layout.height;
+              setControlsHeight((previous) =>
+                Math.abs(previous - measured) < 1 ? previous : measured
+              );
+            }}
+            style={[
+              styles.controls,
+              {
+                paddingHorizontal: spacing.lg,
+                paddingBottom: insets.bottom + spacing.sm,
+              },
+            ]}
+          >
+            {renderControls()}
+          </LinearGradient>
+        </>
+      )}
 
       <LyricsSettingsSheet visible={settingsVisible} onClose={() => setSettingsVisible(false)} />
     </View>

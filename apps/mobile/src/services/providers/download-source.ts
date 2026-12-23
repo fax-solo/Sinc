@@ -19,6 +19,17 @@ import {
   rankDownloadCandidates,
   type DownloadCandidateIdentity,
 } from '../library/downloadCandidate';
+import {
+  DownloadPermissionError,
+  permissionAllowsDownload,
+  permissionFromLicenseUrl,
+  permissionFromTrackMetadata,
+  strongestPermission,
+  type DownloadPermission,
+} from '../library/downloadPermission';
+
+/** Identity ranking is separate from rights: rank as if permitted, attach the real state. */
+const PERMITTED_FOR_IDENTITY_RANKING: DownloadPermission = { state: 'verified_permitted' };
 
 export interface LocalDownloadSource {
   url: string;
@@ -26,8 +37,8 @@ export interface LocalDownloadSource {
   mimeType: string;
   /** Expected duration in ms when known (minimum-acceptance guard). */
   expectedDurationMs?: number;
-  /** Rights metadata known at resolution time (never invented). */
-  license?: { permitted: boolean; verified?: boolean; name?: string };
+  /** Explicit rights state for this recording; never optimistically granted. */
+  permission: DownloadPermission;
 }
 
 const AUDIO_EXTENSIONS = new Set([
@@ -436,30 +447,8 @@ export interface RankedArchivePick {
 }
 
 /**
- * Rights policy for an Archive item. An item that declares a permissive
- * Creative Commons / public-domain license is verified; an item with no
- * declared license is allowed but explicitly UNVERIFIED (never claimed as
- * licensed); a declared non-download license is rejected.
- */
-export function archiveLicense(licenseUrl?: string): {
-  permitted: boolean;
-  verified?: boolean;
-  name?: string;
-} {
-  if (!licenseUrl) {
-    return { permitted: true, verified: false, name: 'no license declared by the item' };
-  }
-  const lower = licenseUrl.toLowerCase();
-  const permissive =
-    /creativecommons\.org\/(publicdomain|zero|licenses\/(by|by-sa|by-nc|by-nd|by-nc-sa|by-nc-nd))|publicdomain/.test(
-      lower
-    );
-  return { permitted: permissive, verified: true, name: licenseUrl };
-}
-
-/**
  * Ranks every usable file of an Archive item. All candidates are inspected;
- * only files that pass the hard identity/licensing gates are scored.
+ * only files that pass the hard identity/permission gates are scored.
  */
 export function rankArchiveTracks(
   files: ArchiveFile[] | undefined,
@@ -467,7 +456,7 @@ export function rankArchiveTracks(
   itemTitles: readonly string[] = [],
   itemArtist = '',
   quality?: DownloadQualityPreference,
-  license?: { permitted: boolean; verified?: boolean; name?: string }
+  permission?: DownloadPermission
 ): RankedArchivePick[] {
   const request = {
     title: track.title,
@@ -506,7 +495,7 @@ export function rankArchiveTracks(
           )
         ),
         reliability: 0.7,
-        license,
+        permission,
         url: file.name,
       };
       return {
@@ -529,9 +518,12 @@ export function pickArchiveTrack(
   track: CanonicalTrack,
   itemTitles: readonly string[] = [],
   itemArtist = '',
-  quality?: DownloadQualityPreference
+  quality?: DownloadQualityPreference,
+  permission?: DownloadPermission
 ): ArchiveFilePick | null {
-  return rankArchiveTracks(files, track, itemTitles, itemArtist, quality)[0]?.pick ?? null;
+  return (
+    rankArchiveTracks(files, track, itemTitles, itemArtist, quality, permission)[0]?.pick ?? null
+  );
 }
 
 function archiveMimeType(name: string): string {
@@ -618,7 +610,13 @@ export async function findArchiveSource(
       )
     )
   );
-  let best: { url: string; mimeType: string; score: number } | null = null;
+  let best: {
+    url: string;
+    mimeType: string;
+    score: number;
+    permission: DownloadPermission;
+  } | null = null;
+  let deniedPermission: DownloadPermission | null = null;
   let firstMetadataError: unknown = null;
   for (let i = 0; i < docs.length; i += 1) {
     const result = settled[i];
@@ -636,6 +634,11 @@ export async function findArchiveSource(
         archiveText(meta.metadata?.artist) ||
         archiveText(meta.metadata?.creator) ||
         archiveText(doc.creator);
+      // Missing license metadata stays unknown: it is never treated as
+      // permission. A restrictive declared license is reported as such.
+      const permission = permissionFromLicenseUrl(meta.metadata?.licenseurl, {
+        provider: 'Internet Archive',
+      });
       // Every usable file of every item is inspected; the best-scoring one
       // wins instead of the first item that happens to contain a match.
       const ranked = rankArchiveTracks(
@@ -644,8 +647,21 @@ export async function findArchiveSource(
         itemTitles,
         itemArtist,
         quality,
-        archiveLicense(meta.metadata?.licenseurl)
+        permission
       );
+      // Did a recording match on identity alone? Rights are then the only
+      // reason it was refused, which is what the user must be told.
+      if (ranked.length === 0 && !permissionAllowsDownload(permission)) {
+        const identityOnly = rankArchiveTracks(meta.files, track, itemTitles, itemArtist, quality, {
+          state: 'verified_permitted',
+        });
+        if (identityOnly.length > 0) {
+          deniedPermission = deniedPermission
+            ? strongestPermission([deniedPermission, permission])
+            : permission;
+        }
+        continue;
+      }
       const top = ranked.find((entry) => {
         const name = entry.pick.file.name;
         if (!name) return false;
@@ -659,6 +675,7 @@ export async function findArchiveSource(
         url: `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${encodeURIComponent(top.pick.file.name)}`,
         mimeType: archiveMimeType(top.pick.file.name),
         score: top.score,
+        permission,
       };
     } catch {
       // A malformed item is a definitive miss for that item, not an outage.
@@ -673,8 +690,12 @@ export async function findArchiveSource(
       // Full expected duration: the downloader probes the finished file
       // and rejects lengths that do not match this track.
       expectedDurationMs: track.durationMs > 0 ? track.durationMs : undefined,
+      permission: best.permission,
     };
   }
+  // A recording existed but its rights are not established: that is a
+  // permanent, explainable outcome, not a transient provider outage.
+  if (deniedPermission) throw new DownloadPermissionError(deniedPermission);
   // Some item could not be inspected, so a null result is not a proven miss.
   // Surface the outage rather than caching it as "no licensed source".
   if (firstMetadataError) throw firstMetadataError;
@@ -727,11 +748,7 @@ export async function findJamendoSource(
           mimeType: 'audio/mpeg',
           reliability: 0.8,
           qualityRank: 6,
-          license: {
-            permitted: true,
-            verified: true,
-            name: hit.license_ccurl ?? 'Jamendo Creative Commons',
-          },
+          permission: PERMITTED_FOR_IDENTITY_RANKING,
           url: hit.audio,
         },
       ];
@@ -744,11 +761,9 @@ export async function findJamendoSource(
     provider: 'jamendo',
     mimeType: 'audio/mpeg',
     expectedDurationMs: track.durationMs > 0 ? track.durationMs : undefined,
-    license: {
-      permitted: true,
-      verified: true,
-      name: byUrl.get(best)?.license_ccurl ?? 'Jamendo Creative Commons',
-    },
+    permission: permissionFromLicenseUrl(byUrl.get(best)?.license_ccurl, {
+      provider: 'Jamendo',
+    }),
   };
 }
 
@@ -801,11 +816,7 @@ export async function findFmaSource(
           mimeType: 'audio/mpeg',
           reliability: 0.7,
           qualityRank: 5,
-          license: {
-            permitted: true,
-            verified: Boolean(hit.license_url),
-            name: hit.license_url ?? 'Free Music Archive Creative Commons',
-          },
+          permission: PERMITTED_FOR_IDENTITY_RANKING,
           url,
         },
       ];
@@ -818,7 +829,10 @@ export async function findFmaSource(
     provider: 'fma',
     mimeType: 'audio/mpeg',
     expectedDurationMs: track.durationMs > 0 ? track.durationMs : undefined,
-    license: { permitted: true, verified: true, name: 'Free Music Archive Creative Commons' },
+    permission: permissionFromLicenseUrl(
+      (json.dataset ?? []).find((hit) => (hit.track_file ?? hit.track_url) === best)?.license_url,
+      { provider: 'Free Music Archive' }
+    ),
   };
 }
 
@@ -842,8 +856,8 @@ export async function findAudiusSource(
     provider: 'audius',
     mimeType: 'audio/mpeg',
     expectedDurationMs: track.durationMs > 0 ? track.durationMs : undefined,
-    // Artist-uploaded catalog: permission is asserted by the platform, not
-    // proven by per-track license metadata.
-    license: { permitted: true, verified: false, name: 'Audius artist upload' },
+    // A stream URL is not download authorization: only the artist-enabled
+    // download flag (or a declared permissive license) makes this permitted.
+    permission: permissionFromTrackMetadata(track),
   };
 }

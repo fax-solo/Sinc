@@ -16,20 +16,13 @@ import {
   variantIdentityKey,
   type VariantKind,
 } from './trackVariant';
+import { permissionAllowsDownload, type DownloadPermission } from './downloadPermission';
 
 export interface DownloadRequestIdentity {
   title: string;
   artist: string;
   durationMs?: number | null;
   album?: string | null;
-}
-
-/** Rights metadata for a candidate. `permitted: false` is a hard rejection. */
-export interface CandidateLicense {
-  permitted: boolean;
-  /** True when the permission was actually established from metadata. */
-  verified?: boolean;
-  name?: string;
 }
 
 export interface DownloadCandidateIdentity {
@@ -45,16 +38,20 @@ export interface DownloadCandidateIdentity {
   qualityRank?: number;
   /** Provider reliability 0..1 (Archive 0.7, Jamendo 0.8, Audius 0.6...). */
   reliability?: number;
-  license?: CandidateLicense | null;
+  /** Explicit download permission for this recording (missing = unknown). */
+  permission?: DownloadPermission | null;
   url?: string;
   ref?: unknown;
 }
 
 export type CandidateRejection =
   | 'non_audio'
-  | 'unlicensed'
+  | 'permission_unknown'
+  | 'permission_restricted'
+  | 'not_permitted'
   | 'preview_or_sample'
   | 'incomplete_recording'
+  | 'duration_unavailable'
   | 'wrong_artist'
   | 'title_mismatch'
   | 'wrong_variant'
@@ -71,6 +68,8 @@ export interface CandidateEvidence {
   variantMissing: VariantKind[];
   variantExtra: VariantKind[];
   durationDeltaMs: number | null;
+  /** False when the provider omitted duration metadata. */
+  durationKnown: boolean;
 }
 
 export interface CandidateEvaluation {
@@ -198,6 +197,7 @@ export function evaluateDownloadCandidate(
     variantMissing: variant.missing ?? [],
     variantExtra: variant.extra ?? [],
     durationDeltaMs,
+    durationKnown: actualMs > 0,
   };
 
   const reject = (
@@ -217,8 +217,15 @@ export function evaluateDownloadCandidate(
   if (mime && !mime.startsWith('audio/') && mime !== 'application/ogg') {
     return reject('non_audio', `provider MIME ${mime} is not audio`);
   }
-  if (candidate.license && candidate.license.permitted === false) {
-    return reject('unlicensed', candidate.license.name ?? 'download rights were not granted');
+  const permission = candidate.permission ?? null;
+  if (!permissionAllowsDownload(permission)) {
+    if (permission?.state === 'not_permitted') {
+      return reject('not_permitted', permission.reason ?? 'download not permitted');
+    }
+    if (permission?.state === 'verified_restricted') {
+      return reject('permission_restricted', permission.reason ?? 'license restricts reuse');
+    }
+    return reject('permission_unknown', permission?.reason ?? 'no download permission metadata');
   }
   if (PREVIEW_PATTERN.test(candidate.title)) {
     return reject('preview_or_sample', 'candidate looks like a preview/sample');
@@ -264,6 +271,17 @@ export function evaluateDownloadCandidate(
     if (Math.abs(actualMs - expectedMs) > durationToleranceMs(expectedMs)) {
       return reject('wrong_duration');
     }
+  } else if (expectedMs != null && actualMs <= 0) {
+    // A provider that omits duration is not rejected outright, but it must be
+    // corroborated by an exact title and real artist evidence; otherwise the
+    // only identity signal would be a fuzzy title.
+    const corroborated =
+      titleExact && request.artist
+        ? artistMatches(request.artist, candidate.artist ?? '')
+        : titleExact;
+    if (!corroborated) {
+      return reject('duration_unavailable', 'provider did not report a duration');
+    }
   }
 
   // --- scoring (only after every gate) ------------------------------------
@@ -274,11 +292,13 @@ export function evaluateDownloadCandidate(
   score += Math.round(artistSim * 25);
   score +=
     durationDeltaMs == null
-      ? 0
+      ? expectedMs != null
+        ? -15 // missing duration reduces confidence but does not zero the candidate
+        : 0
       : Math.max(0, 20 - Math.round((durationDeltaMs / Math.max(1, expectedMs ?? 1)) * 100));
   score += Math.round((candidate.reliability ?? 0.5) * 10);
   score += Math.max(0, candidate.qualityRank ?? 0);
-  if (candidate.license?.permitted === true) score += candidate.license.verified ? 5 : 1;
+  score += permissionAllowsDownload(permission) ? 5 : 0;
   if (candidate.album && request.album) {
     score += tokenSimilarity(candidate.album, request.album) >= 0.5 ? 8 : 0;
   }

@@ -5,8 +5,12 @@ import {
   LYRICS_CACHE_MAX,
   LYRICS_REFRESH_COOLDOWN_MS,
   SYNC_MAX_MS,
+  isLyricsPinned,
+  pinLyrics,
+  retainLyricsPins,
   sanitizeLyrics,
   shouldRefreshLyrics,
+  unpinLyrics,
   useLyricsStore,
 } from './lyricsStore';
 import { useLyricsSources } from './lyricsSources';
@@ -44,6 +48,8 @@ beforeEach(() => {
   storage.remove(STORAGE_KEYS.LYRICS_OFFSETS);
   storage.remove(STORAGE_KEYS.LYRICS_MISSES);
   storage.remove(STORAGE_KEYS.LYRICS_REFRESHES);
+  storage.remove(STORAGE_KEYS.LYRICS_PINNED);
+  retainLyricsPins([]);
   useLyricsStore.setState({ cache: {}, loading: {}, offsets: {} });
   useLyricsSources.setState({ amllEnabled: true, revision: 0 });
   vi.clearAllMocks();
@@ -628,5 +634,31 @@ describe('lyricsStore caching rules', () => {
     expect(Object.keys(cache)).toHaveLength(LYRICS_CACHE_MAX);
     expect(cache['seed:0']).toBeUndefined();
     expect(cache['itunes:1']).toBeTruthy();
+  });
+
+  it('keeps pinned offline lyrics when the cache is full', async () => {
+    const seeded: Record<string, TrackLyrics> = {};
+    for (let index = 0; index < LYRICS_CACHE_MAX; index += 1) {
+      seeded[`seed:${index}`] = {
+        trackId: `seed:${index}`,
+        provider: 'lrclib',
+        synced: true,
+        lines: [{ timeMs: 0, text: `line ${index}` }],
+      };
+    }
+    // The oldest entry is pinned as part of an offline download.
+    pinLyrics('seed:0');
+    expect(isLyricsPinned('seed:0')).toBe(true);
+    useLyricsStore.setState({ cache: seeded });
+    getLyrics.mockResolvedValue(synced);
+    await useLyricsStore.getState().loadLyrics(track('itunes:1'));
+
+    const cache = useLyricsStore.getState().cache;
+    expect(cache['seed:0']).toBeTruthy();
+    expect(cache['seed:1']).toBeUndefined();
+    // Releasing the pin lets the normal eviction order apply again.
+    retainLyricsPins([]);
+    expect(isLyricsPinned('seed:0')).toBe(false);
+    unpinLyrics('seed:0');
   });
 });

@@ -258,8 +258,18 @@ describe('validateDownloadHit', () => {
 });
 
 describe('pickArchiveTrack', () => {
+  // Rights are a separate gate from identity: these cases exercise identity,
+  // so they pass an explicitly permitted license.
+  const PERMITTED = { state: 'verified_permitted' as const };
+  const pickArchive = (
+    files: Parameters<typeof pickArchiveTrack>[0],
+    t: Parameters<typeof pickArchiveTrack>[1],
+    itemTitles: readonly string[] = [],
+    itemArtist = ''
+  ) => pickArchiveTrack(files, t, itemTitles, itemArtist, undefined, PERMITTED);
+
   it('selects the matching track from a multi-track album item', () => {
-    const picked = pickArchiveTrack(
+    const picked = pickArchive(
       [
         {
           name: '01 Intro.mp3',
@@ -282,7 +292,7 @@ describe('pickArchiveTrack', () => {
   });
 
   it('returns null instead of taking an unrelated track from the item', () => {
-    const picked = pickArchiveTrack(
+    const picked = pickArchive(
       [
         {
           name: '01 Intro.mp3',
@@ -298,7 +308,7 @@ describe('pickArchiveTrack', () => {
   });
 
   it('rejects the Espresso cover item entirely', () => {
-    const picked = pickArchiveTrack(
+    const picked = pickArchive(
       [
         {
           name: 'soundcloudaud.com_Espresso - Sabrina Carpenter ( Best Cover Ever ).mp3',
@@ -315,7 +325,7 @@ describe('pickArchiveTrack', () => {
   });
 
   it('rejects the unrelated 1920s "Birds of a Feather" recording', () => {
-    const picked = pickArchiveTrack(
+    const picked = pickArchive(
       [
         {
           name: 'Birds of a feather - All Star Trio and their Orchestra.mp3',
@@ -333,7 +343,7 @@ describe('pickArchiveTrack', () => {
   });
 
   it('uses the item creator when file-level artist metadata is absent', () => {
-    const picked = pickArchiveTrack(
+    const picked = pickArchive(
       [{ name: 'Daylight.mp3', format: 'VBR MP3', title: 'Daylight', length: '3:30' }],
       track('Daylight', 'Ariana Grande', 210_000),
       [],
@@ -343,7 +353,7 @@ describe('pickArchiveTrack', () => {
   });
 
   it('selects the exact requested variant over the plain recording', () => {
-    const picked = pickArchiveTrack(
+    const picked = pickArchive(
       [
         {
           name: 'song.mp3',
@@ -366,7 +376,7 @@ describe('pickArchiveTrack', () => {
   });
 
   it('rejects an item that only has the altered version when the original was requested', () => {
-    const picked = pickArchiveTrack(
+    const picked = pickArchive(
       [
         {
           name: 'song-slowed.mp3',
@@ -382,7 +392,7 @@ describe('pickArchiveTrack', () => {
   });
 
   it('prefers the exact recording over a remaster of it', () => {
-    const picked = pickArchiveTrack(
+    const picked = pickArchive(
       [
         {
           name: 'song-remaster.mp3',

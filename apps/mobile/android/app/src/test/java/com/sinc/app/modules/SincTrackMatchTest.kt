@@ -569,6 +569,11 @@ class SincTrackMatchTest {
   }
 
   @Test
+  fun `strict refuses an unknown version label`() {
+    assertNull(strictBest("Song", "Song (Mystery Treatment)"))
+  }
+
+  @Test
   fun `searchTitle keeps slowed sped and nightcore requests`() {
     assertEquals("Song (Slowed + Reverb)", searchTitle("Song (Slowed + Reverb)"))
     assertEquals("Song [Sped Up]", searchTitle("Song [Sped Up]"))

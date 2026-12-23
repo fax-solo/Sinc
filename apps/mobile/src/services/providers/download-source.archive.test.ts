@@ -47,7 +47,11 @@ describe('findArchiveSource', () => {
       }
       if (url.includes('/metadata/album')) {
         return {
-          metadata: { title: 'Album', creator: 'Ariana Grande' },
+          metadata: {
+            title: 'Album',
+            creator: 'Ariana Grande',
+            licenseurl: 'http://creativecommons.org/licenses/by/4.0/',
+          },
           files: [
             {
               name: '01 Intro.mp3',
@@ -61,7 +65,11 @@ describe('findArchiveSource', () => {
       }
       if (url.includes('/metadata/single')) {
         return {
-          metadata: { title: 'Daylight', creator: 'Ariana Grande' },
+          metadata: {
+            title: 'Daylight',
+            creator: 'Ariana Grande',
+            licenseurl: 'http://creativecommons.org/licenses/by/4.0/',
+          },
           files: [
             {
               name: 'Daylight.mp3',
@@ -123,5 +131,72 @@ describe('findArchiveSource', () => {
     const source = await findArchiveSource(track('Espresso', 'Sabrina Carpenter', 175_000));
 
     expect(source).toBeNull();
+  });
+
+  function mockSingleItem(licenseurl?: string): void {
+    mockFetch((url) => {
+      if (url.includes('advancedsearch.php')) {
+        return {
+          response: {
+            docs: [{ identifier: 'item', title: 'Daylight', creator: 'Ariana Grande' }],
+          },
+        };
+      }
+      if (url.includes('/metadata/item')) {
+        return {
+          metadata: {
+            title: 'Daylight',
+            creator: 'Ariana Grande',
+            ...(licenseurl ? { licenseurl } : {}),
+          },
+          files: [
+            {
+              name: 'Daylight.mp3',
+              format: 'VBR MP3',
+              title: 'Daylight',
+              artist: 'Ariana Grande',
+              length: '3:30',
+            },
+          ],
+        };
+      }
+      throw new Error(`unexpected URL ${url}`);
+    });
+  }
+
+  it('rejects an item with no license metadata instead of treating it as permission', async () => {
+    mockSingleItem();
+    await expect(
+      findArchiveSource(track('Daylight', 'Ariana Grande', 210_000))
+    ).rejects.toMatchObject({ code: 'DOWNLOAD_PERMISSION_UNKNOWN' });
+  });
+
+  it('rejects an explicitly restrictive license', async () => {
+    mockSingleItem('https://creativecommons.org/licenses/by-nd/4.0/');
+    await expect(
+      findArchiveSource(track('Daylight', 'Ariana Grande', 210_000))
+    ).rejects.toMatchObject({ code: 'DOWNLOAD_NOT_PERMITTED' });
+  });
+
+  it('rejects an unknown license URL', async () => {
+    mockSingleItem('https://example.test/mystery-terms');
+    await expect(
+      findArchiveSource(track('Daylight', 'Ariana Grande', 210_000))
+    ).rejects.toMatchObject({ code: 'DOWNLOAD_PERMISSION_UNKNOWN' });
+  });
+
+  it('rejects an all-rights-reserved item', async () => {
+    mockSingleItem('https://example.test/all-rights-reserved');
+    await expect(
+      findArchiveSource(track('Daylight', 'Ariana Grande', 210_000))
+    ).rejects.toMatchObject({ code: 'DOWNLOAD_NOT_PERMITTED' });
+  });
+
+  it('accepts an explicit permissive license and keeps its attribution', async () => {
+    mockSingleItem('https://creativecommons.org/licenses/by/4.0/');
+    const source = await findArchiveSource(track('Daylight', 'Ariana Grande', 210_000));
+    expect(source?.provider).toBe('archive');
+    expect(source?.permission.state).toBe('verified_permitted');
+    expect(source?.permission.attribution).toContain('Attribution');
   });
 });

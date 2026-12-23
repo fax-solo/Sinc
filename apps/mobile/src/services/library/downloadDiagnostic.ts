@@ -36,6 +36,8 @@ export interface DownloadDiagnosticRecord {
   verificationReason?: string;
   publishedName?: string;
   publishedUri?: string;
+  /** Rights state that authorized the download, when recorded. */
+  permission?: { state?: string; reason?: string; license?: string; attribution?: string };
   attemptGeneration?: number;
   createdAt?: number;
 }
@@ -99,6 +101,34 @@ export function downloadFailureLabel(category: DownloadFailureCategory): string 
       return 'Audio verification failed';
     case 'STORAGE_FULL':
       return 'Not enough storage';
+    case 'DOWNLOAD_PERMISSION_UNKNOWN':
+      return 'Download permission unknown';
+    case 'DOWNLOAD_NOT_PERMITTED':
+      return 'Download not permitted';
+    case 'WRONG_ARTIST':
+      return 'Wrong artist';
+    case 'WRONG_VARIANT':
+      return 'Wrong version';
+    case 'AMBIGUOUS_VARIANT':
+      return 'Ambiguous version';
+    case 'RECORDING_IDENTITY_UNVERIFIED':
+      return 'Recording not verified';
+    case 'SOURCE_UNAVAILABLE':
+      return 'Source unavailable';
+    case 'NETWORK_INTERRUPTED':
+      return 'Connection interrupted';
+    case 'HTTP_RATE_LIMITED':
+      return 'Rate limited';
+    case 'INVALID_AUDIO_CONTAINER':
+      return 'Invalid audio container';
+    case 'UNSUPPORTED_AUDIO_CODEC':
+      return 'Unsupported codec';
+    case 'AUDIO_CONVERSION_FAILED':
+      return 'Audio conversion failed';
+    case 'AUDIO_TRUNCATED':
+      return 'Incomplete audio';
+    case 'AUDIO_VERIFICATION_FAILED':
+      return 'Audio verification failed';
     default:
       return 'Download failed';
   }
@@ -152,6 +182,21 @@ export function buildDownloadFailureReport(input: DownloadDiagnosticInput): stri
             record.verificationReason ? ` (${record.verificationReason})` : ''
           }`,
         ]
+      : []),
+    ...(record.permission?.state
+      ? [
+          `permission: ${record.permission.state}${
+            record.permission.reason
+              ? ` (${sanitizeDownloadText(record.permission.reason, 160)})`
+              : ''
+          }`,
+        ]
+      : []),
+    ...(record.permission?.license
+      ? [`license: ${sanitizeDownloadText(record.permission.license, 160)}`]
+      : []),
+    ...(record.permission?.attribution
+      ? [`attribution: ${sanitizeDownloadText(record.permission.attribution, 200)}`]
       : []),
     ...(seconds(diagnostic.sourceDurationSec) || seconds(diagnostic.downloadedDurationSec)
       ? [

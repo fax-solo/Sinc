@@ -551,8 +551,19 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     previewUrl: String?,
     quality: String?,
     downloadFolder: String?,
+    downloadPermission: String?,
+    downloadLicense: String?,
     promise: Promise,
   ) {
+    // Rights gate before any job is registered. A missing state is a refusal,
+    // and a declared license is re-evaluated instead of trusting the state.
+    if (!SincDownloadPermission.allowsDownload(downloadPermission, downloadLicense)) {
+      promise.reject(
+        SincDownloadPermission.rejectionCode(downloadPermission),
+        SincDownloadPermission.rejectionMessage(downloadPermission),
+      )
+      return
+    }
     val outDir = File(reactApplicationContext.filesDir, "sinc_yt")
     outDir.mkdirs()
     // Register on the bridge thread, before the executor queue. Downloads are
@@ -702,7 +713,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         // metadata and length gate. Require the finished audio to contain the
         // catalog preview before tagging or publishing it. A missing preview is
         // the only case that falls back to the metadata/length gates.
-        var verificationStatus = "unverified"
+        var contentVerified = false
         var verificationReason: String? = when {
           !validation.metadataAvailable -> validation.message ?: "duration metadata unavailable"
           previewUrl.isNullOrBlank() -> "no preview URL"
@@ -712,7 +723,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           val fingerprint = SincAudioFingerprint.verify(result.file, previewUrl)
           when (fingerprint.status) {
             SincAudioFingerprint.Status.AUDIO_MATCHED -> {
-              verificationStatus = "verified"
+              contentVerified = true
               Log.i(
                 LOG_TAG,
                 "fingerprint accepted jobId=$jobId score=${fingerprint.matches}/" +
@@ -757,6 +768,16 @@ class SincYtModule(reactContext: ReactApplicationContext) :
               )
             }
           }
+        }
+        // One signal is never "verified": duration and content fingerprint are
+        // independent evidence and both are required for that claim.
+        val verificationStatus =
+          SincDownloadRules.verificationOutcome(validation.isValid, contentVerified)
+        if (!validation.isValid && verificationReason == null) {
+          verificationReason = "duration could not be checked against a trustworthy reference"
+        }
+        if (!contentVerified && verificationReason == null) {
+          verificationReason = "audio fingerprint did not confirm the recording"
         }
         // Verification can take seconds; a pause/cancel during it must still
         // win over publishing.
@@ -2614,6 +2635,12 @@ class SincYtModule(reactContext: ReactApplicationContext) :
   private fun audioFormatFor(quality: String?): String = when (quality?.lowercase()) {
     "lossless" -> "bestaudio[ext=flac]/bestaudio[ext=wav]/bestaudio[ext=opus]/bestaudio/best"
     "standard" -> "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best"
+    // Numeric targets (128/192/256/320 kbps) are CAPS, not promises: prefer the
+    // best stream at or below the target and fall back to the best available.
+    // yt-dlp never transcodes here, so a lower-bitrate source is never
+    // relabelled as a higher one.
+    "128", "192", "256", "320" ->
+      "bestaudio[abr<=${quality.toInt()}]/bestaudio[ext=m4a]/bestaudio/best"
     else -> "bestaudio[ext=m4a]/bestaudio[ext=opus]/bestaudio/best"
   }
 

@@ -1,8 +1,10 @@
 package com.sinc.app.modules
 
 import com.sinc.app.modules.SincDownloadRules.isDurationAcceptable
+import com.sinc.app.modules.SincDownloadRules.permissionAllowsDownload
 import com.sinc.app.modules.SincDownloadRules.resolveCacheKey
 import com.sinc.app.modules.SincDownloadRules.validateAudio
+import com.sinc.app.modules.SincDownloadRules.verificationOutcome
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -118,5 +120,24 @@ class SincDownloadRulesTest {
     )
     assertNotEquals(original, slowed)
     assertNotEquals(slowed, slowedReverb)
+  }
+
+  @Test
+  fun permissionGateRefusesEverythingExceptVerifiedPermitted() {
+    assertTrue(permissionAllowsDownload("verified_permitted"))
+    assertTrue(permissionAllowsDownload(" VERIFIED_PERMITTED "))
+    assertFalse(permissionAllowsDownload("unknown"))
+    assertFalse(permissionAllowsDownload("verified_restricted"))
+    assertFalse(permissionAllowsDownload("not_permitted"))
+    assertFalse(permissionAllowsDownload(null))
+    assertFalse(permissionAllowsDownload(""))
+  }
+
+  @Test
+  fun verificationNeedsBothSignalsForTheVerifiedClaim() {
+    assertEquals("verified", verificationOutcome(true, true))
+    assertEquals("partially_verified", verificationOutcome(true, false))
+    assertEquals("partially_verified", verificationOutcome(false, true))
+    assertEquals("unverified", verificationOutcome(false, false))
   }
 }

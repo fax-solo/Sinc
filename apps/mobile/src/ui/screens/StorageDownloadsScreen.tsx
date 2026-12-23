@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
-import { Modal, Pressable, ScrollView, Switch, View } from 'react-native';
+import { useEffect, useMemo, useState } from 'react';
+import { Pressable, ScrollView, Switch, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '../components/Text';
 import { colors, radii, spacing } from '../theme';
@@ -22,25 +23,37 @@ import {
   type SincBackupPayload,
 } from '../../services/backup/backupService';
 import { ConfirmDialog, toast } from '../components/Overlays';
-import { PrimaryButton } from '../components/Buttons';
 import { formatBytes } from '../../utils/format';
+import { useDownloadsStore } from '../../services/library/downloadsStore';
+import {
+  describeAudioQuality,
+  useDownloadPreferences,
+} from '../../services/library/downloadPreferences';
+import { canvasStorageStats, clearAllCanvasAssets } from '../../services/canvas/canvasAssets';
+import { retainLyricsPins, lyricsStorageBytes } from '../../services/lyrics/lyricsStore';
+import { selectCurrentTrack, usePlayerStore } from '../../services/player/playerStore';
+import type { RootStackParamList } from '../../app/navigation/types';
 
 type PendingStorageAction = 'backup' | 'restore' | 'scan';
-
-/** Must match the native whitelist in SincStorageFolders.kt. */
-const DOWNLOAD_FOLDERS = ['Music/Sinc', 'Downloads/Sinc', 'Documents/Sinc'] as const;
+type PendingAssetRemoval = 'lyrics' | 'canvas' | null;
 
 export function StorageDownloadsScreen() {
-  const navigation = useNavigation();
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const insets = useSafeAreaInsets();
   const profile = useProfileStore();
+  const downloadPrefs = useDownloadPreferences();
+  const downloads = useDownloadsStore((state) => state.downloads);
+  const removeLyricsAsset = useDownloadsStore((state) => state.removeLyricsAsset);
+  const removeCanvasAsset = useDownloadsStore((state) => state.removeCanvasAsset);
+  const currentTrackId = usePlayerStore(selectCurrentTrack)?.id ?? null;
 
   const isSaving = useBackupStore((s) => s.isSaving);
   const isRestoring = useBackupStore((s) => s.isRestoring);
   const lastBackupTime = useBackupStore((s) => s.lastBackupTime);
   const [permissionAction, setPermissionAction] = useState<PendingStorageAction | null>(null);
-  const [folderPickerVisible, setFolderPickerVisible] = useState(false);
+  const [pendingAssetRemoval, setPendingAssetRemoval] = useState<PendingAssetRemoval>(null);
   const [includeHistory, setIncludeHistory] = useState(backupIncludesHistory());
+  const [canvasStats, setCanvasStats] = useState({ canvasBytes: 0, count: 0 });
 
   const [storageStats, setStorageStats] = useState({
     usedBytes: 0,
@@ -63,6 +76,26 @@ export function StorageDownloadsScreen() {
     }
   }, []);
 
+  // Canvas bytes live in native app storage; refresh whenever a download row
+  // changes (asset added/removed) so the breakdown is never stale.
+  useEffect(() => {
+    void canvasStorageStats().then(setCanvasStats);
+  }, [downloads]);
+
+  const audioBytes = useMemo(
+    () =>
+      downloads
+        .filter((record) => record.phase === 'completed')
+        .reduce((sum, record) => sum + (record.sizeBytes ?? 0), 0),
+    [downloads]
+  );
+  const lyricsBytes = lyricsStorageBytes();
+  const downloadedLyricsCount = useMemo(
+    () => downloads.filter((record) => record.lyricsAsset?.state === 'downloaded').length,
+    [downloads]
+  );
+  const totalOfflineBytes = audioBytes + lyricsBytes + canvasStats.canvasBytes;
+
   const hasStorageStats = storageStats.totalBytes > 0;
   const percentage = hasStorageStats
     ? Math.min(
@@ -82,6 +115,71 @@ export function StorageDownloadsScreen() {
     } else {
       toast('Download cache cleared', 'success');
     }
+  };
+
+  const removeSavedLyrics = async () => {
+    setPendingAssetRemoval(null);
+    let removed = 0;
+    let kept = 0;
+    for (const record of downloads) {
+      if (record.lyricsAsset?.state !== 'downloaded') continue;
+      // Never yank the lyrics out from under the song that is playing now.
+      if (record.track.id === currentTrackId) {
+        kept += 1;
+        continue;
+      }
+      await removeLyricsAsset(record.jobId).catch(() => undefined);
+      removed += 1;
+    }
+    // Pins without a download row would otherwise keep entries forever, while
+    // the playing track's pin is retained.
+    retainLyricsPins(
+      downloads
+        .filter((record) => record.lyricsAsset?.state === 'downloaded')
+        .map((record) => record.track.id)
+    );
+    toast(
+      removed > 0
+        ? `Removed lyrics from ${removed} download${removed === 1 ? '' : 's'}${
+            kept > 0 ? ` · kept the playing track` : ''
+          }`
+        : kept > 0
+          ? 'The playing track keeps its lyrics until playback stops'
+          : 'No saved lyrics to remove',
+      'success'
+    );
+  };
+
+  const removeSavedCanvas = async () => {
+    setPendingAssetRemoval(null);
+    let removed = 0;
+    let kept = 0;
+    for (const record of downloads) {
+      if (!record.canvasUri && record.canvasAsset?.state !== 'downloaded') continue;
+      if (record.track.id === currentTrackId) {
+        kept += 1;
+        continue;
+      }
+      await removeCanvasAsset(record.jobId).catch(() => undefined);
+      removed += 1;
+    }
+    // Orphaned files (e.g. an interrupted registry update) are cleaned too,
+    // except the playing track's file which the player may still hold open.
+    const playingCanvas = downloads.find(
+      (record) => record.track.id === currentTrackId && record.canvasUri
+    );
+    if (!playingCanvas) await clearAllCanvasAssets().catch(() => 0);
+    setCanvasStats(await canvasStorageStats());
+    toast(
+      removed > 0
+        ? `Removed Canvas from ${removed} download${removed === 1 ? '' : 's'}${
+            kept > 0 ? ` · kept the playing track` : ''
+          }`
+        : kept > 0
+          ? 'The playing track keeps its Canvas until playback stops'
+          : 'Downloaded Canvas removed',
+      'success'
+    );
   };
 
   const restoreAndToast = async (payload: SincBackupPayload) => {
@@ -284,7 +382,7 @@ export function StorageDownloadsScreen() {
           </View>
         </View>
 
-        {/* Download Settings */}
+        {/* Download settings entry */}
         <View style={{ marginBottom: spacing.xl }}>
           <Text
             style={{
@@ -294,7 +392,7 @@ export function StorageDownloadsScreen() {
               marginBottom: spacing.md,
             }}
           >
-            Download Settings
+            Downloads
           </Text>
           <View
             style={{
@@ -306,63 +404,185 @@ export function StorageDownloadsScreen() {
             }}
           >
             <Pressable
+              onPress={() => navigation.navigate('DownloadSettings')}
+              accessibilityRole="button"
+              accessibilityLabel="Open download settings"
               style={({ pressed }) => ({
                 flexDirection: 'row',
                 alignItems: 'center',
                 paddingHorizontal: spacing.md,
                 paddingVertical: spacing.md,
-                borderBottomWidth: 1,
-                borderBottomColor: colors.borderSoft,
                 opacity: pressed ? 0.7 : 1,
               })}
             >
               <Ionicons
-                name="arrow-down-circle-outline"
+                name="settings-outline"
                 size={20}
                 color={colors.textSecondary}
                 style={{ marginRight: spacing.md }}
               />
-              <Text style={{ flex: 1, fontSize: 15, fontWeight: '600', color: colors.text }}>
-                Download Quality
-              </Text>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <Text
-                  style={{ fontSize: 14, color: colors.textMuted, textTransform: 'capitalize' }}
-                >
-                  {profile.downloadQuality}
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
+                  Download settings
                 </Text>
-                <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+                <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 2 }}>
+                  {describeAudioQuality(downloadPrefs.audioQuality)} · Lyrics{' '}
+                  {downloadPrefs.downloadLyrics ? 'on' : 'off'} · Canvas{' '}
+                  {downloadPrefs.downloadCanvas ? 'on' : 'off'}
+                </Text>
               </View>
+              <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
             </Pressable>
+          </View>
+        </View>
 
+        {/* Offline storage */}
+        <View style={{ marginBottom: spacing.xl }}>
+          <Text
+            style={{
+              fontSize: 15,
+              fontWeight: '700',
+              color: colors.text,
+              marginBottom: spacing.md,
+            }}
+          >
+            Offline Storage
+          </Text>
+          <View
+            style={{
+              backgroundColor: colors.card,
+              borderRadius: radii.md,
+              borderWidth: 1,
+              borderColor: colors.borderSoft,
+              overflow: 'hidden',
+              marginBottom: spacing.sm,
+            }}
+          >
+            {[
+              { icon: 'musical-notes-outline' as const, label: 'Audio', bytes: audioBytes },
+              { icon: 'document-text-outline' as const, label: 'Lyrics', bytes: lyricsBytes },
+              {
+                icon: 'videocam-outline' as const,
+                label: 'Canvas',
+                bytes: canvasStats.canvasBytes,
+              },
+            ].map((row) => (
+              <View
+                key={row.label}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  paddingHorizontal: spacing.md,
+                  paddingVertical: spacing.sm,
+                  borderBottomWidth: 1,
+                  borderBottomColor: colors.borderSoft,
+                }}
+              >
+                <Ionicons
+                  name={row.icon}
+                  size={18}
+                  color={colors.textSecondary}
+                  style={{ marginRight: spacing.md }}
+                />
+                <Text style={{ flex: 1, fontSize: 14, fontWeight: '600', color: colors.text }}>
+                  {row.label}
+                </Text>
+                <Text style={{ fontSize: 13, color: colors.textMuted }}>
+                  {formatBytes(row.bytes)}
+                </Text>
+              </View>
+            ))}
             <View
               style={{
                 flexDirection: 'row',
                 alignItems: 'center',
                 paddingHorizontal: spacing.md,
+                paddingVertical: spacing.sm,
+              }}
+            >
+              <Text style={{ flex: 1, fontSize: 14, fontWeight: '700', color: colors.text }}>
+                Total offline
+              </Text>
+              <Text style={{ fontSize: 14, fontWeight: '700', color: colors.accent }}>
+                {formatBytes(totalOfflineBytes)}
+              </Text>
+            </View>
+          </View>
+          <View
+            style={{
+              backgroundColor: colors.card,
+              borderRadius: radii.md,
+              borderWidth: 1,
+              borderColor: colors.borderSoft,
+              overflow: 'hidden',
+            }}
+          >
+            <Pressable
+              onPress={() => setPendingAssetRemoval('lyrics')}
+              disabled={downloadedLyricsCount === 0}
+              accessibilityRole="button"
+              accessibilityLabel="Remove saved lyrics"
+              style={({ pressed }) => ({
+                flexDirection: 'row',
+                alignItems: 'center',
+                paddingHorizontal: spacing.md,
                 paddingVertical: spacing.md,
                 borderBottomWidth: 1,
                 borderBottomColor: colors.borderSoft,
-              }}
+                opacity: downloadedLyricsCount === 0 ? 0.4 : pressed ? 0.7 : 1,
+              })}
             >
               <Ionicons
-                name="wifi-outline"
+                name="document-text-outline"
                 size={20}
                 color={colors.textSecondary}
                 style={{ marginRight: spacing.md }}
               />
-              <Text style={{ flex: 1, fontSize: 15, fontWeight: '600', color: colors.text }}>
-                Download on Wi-Fi Only
-              </Text>
-              <Switch
-                value={profile.downloadOnWifiOnly}
-                onValueChange={(val) => profile.setDownloadOnWifiOnly(val)}
-                trackColor={{ false: colors.input, true: colors.accent }}
-                thumbColor={colors.white}
-              />
-            </View>
-
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
+                  Remove saved lyrics
+                </Text>
+                <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 2 }}>
+                  Keeps audio · user-imported lyrics are preserved
+                </Text>
+              </View>
+              <Ionicons name="trash-outline" size={16} color={colors.textMuted} />
+            </Pressable>
             <Pressable
+              onPress={() => setPendingAssetRemoval('canvas')}
+              disabled={canvasStats.count === 0}
+              accessibilityRole="button"
+              accessibilityLabel="Remove downloaded Canvas videos"
+              style={({ pressed }) => ({
+                flexDirection: 'row',
+                alignItems: 'center',
+                paddingHorizontal: spacing.md,
+                paddingVertical: spacing.md,
+                borderBottomWidth: 1,
+                borderBottomColor: colors.borderSoft,
+                opacity: canvasStats.count === 0 ? 0.4 : pressed ? 0.7 : 1,
+              })}
+            >
+              <Ionicons
+                name="videocam-outline"
+                size={20}
+                color={colors.textSecondary}
+                style={{ marginRight: spacing.md }}
+              />
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
+                  Remove downloaded Canvas
+                </Text>
+                <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 2 }}>
+                  {canvasStats.count} saved · keeps audio and lyrics
+                </Text>
+              </View>
+              <Ionicons name="trash-outline" size={16} color={colors.textMuted} />
+            </Pressable>
+            <Pressable
+              onPress={() => navigation.navigate('Downloads')}
+              accessibilityRole="button"
+              accessibilityLabel="Manage offline packages"
               style={({ pressed }) => ({
                 flexDirection: 'row',
                 alignItems: 'center',
@@ -372,18 +592,20 @@ export function StorageDownloadsScreen() {
               })}
             >
               <Ionicons
-                name="folder-outline"
+                name="albums-outline"
                 size={20}
                 color={colors.textSecondary}
                 style={{ marginRight: spacing.md }}
               />
-              <Text style={{ flex: 1, fontSize: 15, fontWeight: '600', color: colors.text }}>
-                Download Folder
-              </Text>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <Text style={{ fontSize: 14, color: colors.textMuted }}>Music/Sinc</Text>
-                <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
+                  Manage offline packages
+                </Text>
+                <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 2 }}>
+                  Retry extras or remove a complete package
+                </Text>
               </View>
+              <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
             </Pressable>
           </View>
         </View>
@@ -535,9 +757,9 @@ export function StorageDownloadsScreen() {
             </View>
 
             <Pressable
-              onPress={() => setFolderPickerVisible(true)}
+              onPress={() => navigation.navigate('DownloadSettings')}
               accessibilityRole="button"
-              accessibilityLabel="Choose download folder"
+              accessibilityLabel="Open download settings"
               style={({ pressed }) => ({
                 flexDirection: 'row',
                 alignItems: 'center',
@@ -612,75 +834,25 @@ export function StorageDownloadsScreen() {
         onCancel={() => setPermissionAction(null)}
       />
 
-      <Modal
-        visible={folderPickerVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setFolderPickerVisible(false)}
-      >
-        <View
-          style={{
-            flex: 1,
-            backgroundColor: 'rgba(0,0,0,0.6)',
-            justifyContent: 'center',
-            padding: spacing.lg,
-          }}
-        >
-          <View
-            style={{
-              backgroundColor: colors.card,
-              borderRadius: radii.lg,
-              padding: spacing.lg,
-              gap: spacing.sm,
-            }}
-          >
-            <Text variant="headline">Download folder</Text>
-            <Text variant="small" style={{ color: colors.textSecondary }}>
-              New downloads are saved here. Existing files stay where they are and are still found
-              when scanning.
-            </Text>
-            {DOWNLOAD_FOLDERS.map((folder) => {
-              const active = profile.downloadFolder === folder;
-              return (
-                <Pressable
-                  key={folder}
-                  onPress={() => {
-                    profile.setDownloadFolder(folder);
-                    setFolderPickerVisible(false);
-                    toast(`Downloads will be saved to ${folder}`, 'success');
-                  }}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Use ${folder}`}
-                  style={({ pressed }) => ({
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: spacing.sm,
-                    paddingVertical: spacing.sm,
-                    paddingHorizontal: spacing.sm,
-                    borderRadius: radii.md,
-                    backgroundColor: active ? colors.accentSoft : colors.background,
-                    opacity: pressed ? 0.7 : 1,
-                  })}
-                >
-                  <Ionicons
-                    name={active ? 'radio-button-on' : 'radio-button-off'}
-                    size={18}
-                    color={active ? colors.accent : colors.textMuted}
-                  />
-                  <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
-                    {folder}
-                  </Text>
-                </Pressable>
-              );
-            })}
-            <PrimaryButton
-              label="Close"
-              variant="secondary"
-              onPress={() => setFolderPickerVisible(false)}
-            />
-          </View>
-        </View>
-      </Modal>
+      <ConfirmDialog
+        visible={pendingAssetRemoval !== null}
+        title={
+          pendingAssetRemoval === 'canvas' ? 'Remove downloaded Canvas?' : 'Remove saved lyrics?'
+        }
+        message={
+          pendingAssetRemoval === 'canvas'
+            ? 'Canvas videos are deleted from this device. Audio downloads and lyrics are kept.'
+            : 'Lyrics saved with your downloads are removed. Downloaded audio stays, and lyrics you imported yourself are kept.'
+        }
+        confirmLabel="Remove"
+        destructive
+        onCancel={() => setPendingAssetRemoval(null)}
+        onConfirm={() => {
+          if (pendingAssetRemoval === 'canvas') void removeSavedCanvas();
+          else if (pendingAssetRemoval === 'lyrics') void removeSavedLyrics();
+          else setPendingAssetRemoval(null);
+        }}
+      />
     </View>
   );
 }
