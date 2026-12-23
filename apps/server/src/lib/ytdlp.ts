@@ -33,6 +33,24 @@ interface RunResult {
   code: number;
 }
 
+/**
+ * One honest, reportable line for a failed yt-dlp run.
+ *
+ * stderr usually ends with blank lines, so taking the last line verbatim lost
+ * the real reason and every report degraded to a bare "Download failed". The
+ * last ERROR line is preferred, and the exit code is always kept so a silent
+ * exit is still distinguishable.
+ */
+export function ytdlpFailureMessage(stderr: string, exitCode: number | null): string {
+  const lines = stderr
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const detail = (lines.filter((line) => /^ERROR/i.test(line)).pop() ?? lines.pop())?.slice(0, 300);
+  const code = exitCode ?? 'unknown';
+  return detail ? `yt-dlp exit ${code}: ${detail}` : `yt-dlp exit ${code} (no error output)`;
+}
+
 /** FIFO gate bounding how many yt-dlp child processes run at once. Each
  *  spawn costs real CPU/network, so an unbounded burst of track lookups
  *  would otherwise starve the box and slow every caller. */
@@ -580,7 +598,7 @@ export class YtdlpResolver {
             return;
           }
           if (code !== 0) {
-            reject(new Error(stderr.trim().split('\n').pop()?.slice(0, 300) || 'Download failed'));
+            reject(new Error(ytdlpFailureMessage(stderr, code)));
             return;
           }
           const candidate = path.join(destDir, `${filename}.mp3`);

@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { YtdlpResolver, encodeTrackId, decodeTrackId, isYtdlpId, providerForUrl } from './ytdlp.js';
+import { YtdlpResolver, encodeTrackId, decodeTrackId, isYtdlpId, providerForUrl, ytdlpFailureMessage } from './ytdlp.js';
 
 const { mockSpawn, mockSpawnSync } = vi.hoisted(() => ({
   mockSpawn: vi.fn(),
@@ -52,6 +52,33 @@ describe('ytdlp id helpers', () => {
   it('infers the provider from the host', () => {
     expect(providerForUrl('https://soundcloud.com/x')).toBe('soundcloud');
     expect(providerForUrl('https://youtube.com/watch?v=x')).toBe('youtube');
+  });
+});
+
+describe('ytdlpFailureMessage', () => {
+  it('keeps the error line when stderr ends with blank lines', () => {
+    const stderr = 'WARNING: falling back to another client\nERROR: [youtube] abc123: Video unavailable\n\n';
+    expect(ytdlpFailureMessage(stderr, 1)).toBe('yt-dlp exit 1: ERROR: [youtube] abc123: Video unavailable');
+  });
+
+  it('prefers the last ERROR line over trailing non-error noise', () => {
+    const stderr = "ERROR: Sign in to confirm you're not a bot\nWaiting 30 seconds before retrying\n";
+    expect(ytdlpFailureMessage(stderr, 1)).toBe("yt-dlp exit 1: ERROR: Sign in to confirm you're not a bot");
+  });
+
+  it('falls back to the last non-blank line', () => {
+    expect(ytdlpFailureMessage('some warning\n', 2)).toBe('yt-dlp exit 2: some warning');
+  });
+
+  it('keeps the exit code when stderr is empty', () => {
+    expect(ytdlpFailureMessage('\n \n', 3)).toBe('yt-dlp exit 3 (no error output)');
+    expect(ytdlpFailureMessage('', null)).toBe('yt-dlp exit unknown (no error output)');
+  });
+
+  it('truncates very long error lines', () => {
+    const message = ytdlpFailureMessage(`ERROR: ${'x'.repeat(500)}`, 1);
+    expect(message.length).toBeLessThanOrEqual('yt-dlp exit 1: '.length + 300);
+    expect(message.startsWith('yt-dlp exit 1: ERROR: ')).toBe(true);
   });
 });
 

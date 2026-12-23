@@ -2667,9 +2667,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         onStderrLine = { line -> onDownloadProgress(jobId, line) },
       )
       if (completed.code != 0) {
-        val message = completed.stderr.split('\n').lastOrNull()?.trim()?.take(300)
-          ?: "Download failed"
-        throw IllegalStateException(message)
+        throw IllegalStateException(SincYtdlpError.describe(completed.stderr, completed.code))
       }
       val raw = producedFile(template)
       if (raw == null || raw.length() == 0L) {
