@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { CanonicalTrack } from '../types/index.js';
 import {
   detectVersion,
+  detectVersions,
   diagnoseTrackSearch,
   extractBaseStem,
   mergeAndDedupeTracks,
@@ -10,6 +11,7 @@ import {
   rankPersonalizedTracks,
   rankTracksForQuery,
   scoreTrack,
+  trackTextIdentity,
 } from './search.js';
 
 function track(
@@ -363,6 +365,30 @@ describe('ranking: versions stay distinguishable', () => {
     expect(extractBaseStem('Live Forever')).toBe('live forever');
   });
 
+  it('detects every version tag without matching ordinary words', () => {
+    expect(detectVersions('Live Forever')).toEqual([]);
+    expect(detectVersions('Song (Live Remix)')).toEqual(expect.arrayContaining(['live', 'remix']));
+    expect(detectVersions('Special Edition')).toEqual([]);
+    expect(trackTextIdentity(track('1', 'Live Forever', 'Artist'))).toContain('|original');
+  });
+
+  it('does not merge a title that merely contains a version word', () => {
+    expect(
+      mergeAndDedupeTracks([
+        track('1', 'Live Forever', 'Artist'),
+        track('2', 'Live Forever (Live)', 'Artist'),
+      ])
+    ).toHaveLength(2);
+  });
+
+  it('matches a remaster request against a remastered title', () => {
+    const remastered = track('1', 'Song (Remastered 2011)', 'Artist');
+    const plain = track('2', 'Song', 'Artist');
+    expect(scoreTrack('Song Remaster', remastered).score).toBeGreaterThan(
+      scoreTrack('Song Remaster', plain).score
+    );
+  });
+
   it('does not merge a remix of a live version with the studio original', () => {
     const original = track('1', 'Song', 'Artist');
     const remixLive = track('2', 'Song (Live Remix)', 'Artist');
@@ -404,6 +430,15 @@ describe('deduplication: identity priority', () => {
   it('never merges the same title by different artists', () => {
     expect(
       mergeAndDedupeTracks([track('1', 'Hello', 'Adele'), track('2', 'Hello', 'Lionel Richie')])
+    ).toHaveLength(2);
+  });
+
+  it('never merges different providers that reuse the same numeric id', () => {
+    expect(
+      mergeAndDedupeTracks([
+        track('1', 'Alpha', 'Artist A', { providerIds: { itunes: '42' } }),
+        track('2', 'Beta', 'Artist B', { providerIds: { deezer: '42' } }),
+      ])
     ).toHaveLength(2);
   });
 

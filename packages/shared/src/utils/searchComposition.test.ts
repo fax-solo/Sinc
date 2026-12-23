@@ -19,10 +19,16 @@ const album = (score: number): TopResultCandidate => ({
   title: 'After Dark',
   score,
 });
+const playlist = (score: number): TopResultCandidate => ({
+  type: 'playlist',
+  id: 'p1',
+  title: 'After Dark',
+  score,
+});
 
 describe('cross-entity Top Result', () => {
   it('compares normalized confidence, not raw category scores', () => {
-    // A perfect artist name (100/100) beats an exact track title (130/180)
+    // A perfect artist name (100/100) beats an exact track title (130/130)
     // when the query is an artist.
     const result = selectTopResult([track(130), artist(100)], 'artist');
     expect(result?.type).toBe('artist');
@@ -43,5 +49,37 @@ describe('cross-entity Top Result', () => {
     const second = selectTopResult([album(60), artist(100)], 'mixed');
     expect(first?.type).toBe('artist');
     expect(first).toEqual(second);
+  });
+
+  it('keeps an exact artist ahead of an unrelated oversized track score', () => {
+    const result = selectTopResult([track(400), artist(100)], 'artist');
+    expect(result?.type).toBe('artist');
+    expect(result?.confidence).toBeLessThanOrEqual(1);
+  });
+
+  it('keeps an exact album ahead of an unrelated oversized track score', () => {
+    const result = selectTopResult([track(400), album(100)], 'album');
+    expect(result?.type).toBe('album');
+  });
+
+  it('keeps an exact track ahead of a popular artist for track intent', () => {
+    const result = selectTopResult([track(130), { ...artist(100), id: 'a-popular' }], 'track');
+    expect(result?.type).toBe('track');
+  });
+
+  it('returns no winner for equally perfect mixed-intent candidates', () => {
+    expect(selectTopResult([track(130), artist(100)], 'mixed')).toBeNull();
+  });
+
+  it('never lets a huge raw score escape the 0..1 confidence range', () => {
+    const result = selectTopResult([track(1_000_000), playlist(120)], 'playlist');
+    expect(result?.type).toBe('playlist');
+    expect(result?.confidence).toBeGreaterThanOrEqual(0);
+    expect(result?.confidence).toBeLessThanOrEqual(1);
+  });
+
+  it('does not force the requested category when its relevance is weak', () => {
+    const result = selectTopResult([track(10), artist(100)], 'track');
+    expect(result?.type).toBe('artist');
   });
 });

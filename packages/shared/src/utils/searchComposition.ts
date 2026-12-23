@@ -5,7 +5,9 @@
  * an exact artist name both mean "perfect match" but the track scale reaches
  * several hundred while the artist scale stops near one hundred. Each category
  * leader is therefore normalized by that category's own excellence reference
- * before they are compared.
+ * and clamped to 0..1 *before* candidates are compared. Intent priors are
+ * applied on top of the clamped value; the reported confidence is clamped
+ * again so it always stays in range.
  */
 import type { SearchIntent } from './queryPlan.js';
 
@@ -29,9 +31,13 @@ export interface TopResult {
   confidence: number;
 }
 
-/** A score at or above this is a perfect match for its category. */
+/**
+ * A score at or above this is a perfect match for its category. The track
+ * reference is the exact-title tier (130): a perfect *name* match. Title plus
+ * artist matches score higher and simply clamp at 1.
+ */
 const CATEGORY_EXCELLENCE: Record<TopResultEntityType, number> = {
-  track: 180,
+  track: 130,
   artist: 100,
   album: 100,
   playlist: 120,
@@ -57,7 +63,9 @@ function clamp01(value: number): number {
 /**
  * Picks one top result across entity types, or null when the leader is not
  * confident enough or is too close to the runner-up. Deterministic: equal
- * confidences break by raw score, then type name, then id.
+ * adjusted confidences only fall back to raw score within the same entity
+ * type, never across types (a huge track score must not overpower an exact
+ * artist or album match).
  */
 export function selectTopResult(
   candidates: TopResultCandidate[],
@@ -65,28 +73,31 @@ export function selectTopResult(
 ): TopResult | null {
   const scored = candidates
     .filter((candidate) => candidate.score > 0 && candidate.id)
-    .map((candidate) => ({
-      ...candidate,
-      confidence:
-        candidate.score / CATEGORY_EXCELLENCE[candidate.type] + intentPrior(candidate.type, intent),
-    }))
+    .map((candidate) => {
+      const normalized = clamp01(candidate.score / CATEGORY_EXCELLENCE[candidate.type]);
+      return {
+        ...candidate,
+        normalized,
+        adjusted: normalized + intentPrior(candidate.type, intent),
+      };
+    })
     .sort(
       (a, b) =>
-        b.confidence - a.confidence ||
-        b.score - a.score ||
+        b.adjusted - a.adjusted ||
+        (a.type === b.type ? b.score - a.score : 0) ||
         a.type.localeCompare(b.type) ||
         a.id.localeCompare(b.id)
     );
 
   const first = scored[0];
-  if (!first || first.confidence < MIN_CONFIDENCE) return null;
+  if (!first || first.adjusted < MIN_CONFIDENCE) return null;
   const second = scored[1];
-  if (second && first.confidence < second.confidence * LEAD_RATIO) return null;
+  if (second && first.adjusted < second.adjusted * LEAD_RATIO) return null;
   return {
     type: first.type,
     id: first.id,
     title: first.title,
     ...(first.subtitle ? { subtitle: first.subtitle } : {}),
-    confidence: Math.round(clamp01(first.confidence) * 100) / 100,
+    confidence: Math.round(clamp01(first.adjusted) * 100) / 100,
   };
 }

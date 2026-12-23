@@ -130,15 +130,42 @@ describe('query planning: retrieval assessment', () => {
     expect(assessCandidateQuality({ scores: [40], exactMatches: 1 }).quality).toBe('strong');
   });
 
-  it('does not expand when a provider failed or the match is strong', () => {
-    expect(assessCandidateQuality({ scores: [130] }).shouldExpand).toBe(false);
-    expect(
-      assessCandidateQuality({ scores: [], correction: 'mamazota', hasProviderFailure: true })
-        .shouldExpand
-    ).toBe(false);
+  it('stops on a strong exact match', () => {
+    const assessment = assessCandidateQuality({ scores: [130], correction: 'mamazota' });
+    expect(assessment.shouldExpand).toBe(false);
+    expect(assessment.reason).toContain('strong');
+  });
+
+  it('expands a weak match only when a correction is supported', () => {
+    expect(assessCandidateQuality({ scores: [20] }).shouldExpand).toBe(false);
     expect(assessCandidateQuality({ scores: [20], correction: 'mamazota' }).shouldExpand).toBe(
       true
     );
+  });
+
+  it('expands an empty result with a supported correction', () => {
+    const assessment = assessCandidateQuality({ scores: [], correction: 'mamazota' });
+    expect(assessment.quality).toBe('empty');
+    expect(assessment.shouldExpand).toBe(true);
+    expect(assessment.reason).toContain('correction');
+  });
+
+  it('allows one safe fallback for an empty result without a correction', () => {
+    expect(assessCandidateQuality({ scores: [] }).shouldExpand).toBe(true);
+  });
+
+  it('does not treat a provider failure as an empty result', () => {
+    const failed = assessCandidateQuality({ scores: [], hasProviderFailure: true });
+    expect(failed.shouldExpand).toBe(false);
+    expect(failed.reason).toContain('failed');
+    // A correction is evidence of its own and may still be tried.
+    expect(
+      assessCandidateQuality({
+        scores: [],
+        correction: 'mamazota',
+        hasProviderFailure: true,
+      }).shouldExpand
+    ).toBe(true);
   });
 
   it('infers a live artist entity only when artist evidence leads', () => {

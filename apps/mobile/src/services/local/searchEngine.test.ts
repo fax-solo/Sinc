@@ -538,8 +538,12 @@ describe('searchEngine', () => {
   it('live All search adds an artist entity only when track evidence points there', async () => {
     const mocks = categoryMocks();
     mocks.artists.deezer.mockResolvedValue([artist('a1', 'deezer', 'Mr.Kitty')]);
+    const partials: SearchResults[] = [];
 
-    const results = await searchCatalog('Mr.Kitty', 'all', undefined, { mode: 'live' });
+    const results = await searchCatalog('Mr.Kitty', 'all', undefined, {
+      mode: 'live',
+      onPartial: (partial) => partials.push(partial),
+    });
 
     expect(mocks.tracks.itunes).toHaveBeenCalledTimes(1);
     expect(mocks.artists.deezer).toHaveBeenCalledTimes(1);
@@ -547,6 +551,25 @@ describe('searchEngine', () => {
     expect(mocks.artists.itunes).not.toHaveBeenCalled();
     expect(mocks.artists.audius).not.toHaveBeenCalled();
     expect(results.artists?.data[0]?.name).toBe('Mr.Kitty');
+    // The progressive stream must include the late artist entity too, not
+    // just the tracks that arrived first.
+    expect(
+      partials.some((partial) => partial.artists?.data.some((entry) => entry.name === 'Mr.Kitty'))
+    ).toBe(true);
+  });
+
+  it('does not spend fallback requests on categories the search did not ask for', async () => {
+    vi.spyOn(itunes, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(deezer, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+    const deezerArtists = vi.spyOn(deezer, 'searchArtists').mockResolvedValue([]);
+    const audiusArtists = vi.spyOn(audius, 'searchArtists').mockResolvedValue([]);
+
+    await searchCatalog('Amr Diab', 'tracks');
+
+    // The alias variant exists, but this search asked for tracks only.
+    expect(deezerArtists).not.toHaveBeenCalled();
+    expect(audiusArtists).not.toHaveBeenCalled();
   });
 
   it('live search fetches the selected Artists category', async () => {

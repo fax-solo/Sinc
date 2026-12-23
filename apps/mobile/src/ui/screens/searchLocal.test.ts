@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { CanonicalAlbum, CanonicalArtist, CanonicalTrack } from '@sinc/shared';
 import type { LocalPlaylist } from '../../services/library/libraryStore';
-import { pickTopResult, searchLocalLibrary, splitTopResult } from './searchLocal';
+import {
+  pickTopResult,
+  searchLocalLibrary,
+  splitTopResult,
+  topTrackIsConsistent,
+} from './searchLocal';
 
 function track(id: string, title: string, artist: string): CanonicalTrack {
   return {
@@ -150,5 +155,25 @@ describe('pickTopResult', () => {
     const { top, rest } = splitTopResult(rows);
     expect(top).toBeNull();
     expect(rest).toEqual(rows);
+  });
+});
+
+describe('topTrackIsConsistent', () => {
+  it('accepts the track leader when the engine made no cross-entity choice', () => {
+    expect(topTrackIsConsistent(undefined, 't1')).toBe(true);
+  });
+
+  it('accepts only the exact track the engine chose', () => {
+    expect(topTrackIsConsistent({ type: 'track', id: 't1' }, 't1')).toBe(true);
+    expect(topTrackIsConsistent({ type: 'track', id: 't2' }, 't1')).toBe(false);
+  });
+
+  it('rejects the track card when the engine chose another entity type', () => {
+    expect(topTrackIsConsistent({ type: 'artist', id: 'a1' }, 't1')).toBe(false);
+    expect(topTrackIsConsistent({ type: 'album', id: 'al1' }, 't1')).toBe(false);
+  });
+
+  it('rejects a missing track id', () => {
+    expect(topTrackIsConsistent(undefined, undefined)).toBe(false);
   });
 });

@@ -31,7 +31,7 @@ import { openSongMenu } from '../songMenu/songMenuStore';
 import { parseSpotifyUrl, openSpotifyUrl } from '../../services/providers/spotifyUrl';
 import { TrackSelectionFooter } from '../selection/TrackSelectionFooter';
 import { useTrackSelection } from '../selection/useTrackSelection';
-import { searchLocalLibrary } from './searchLocal';
+import { searchLocalLibrary, topTrackIsConsistent } from './searchLocal';
 import { rankSearchTracks } from './searchRanking';
 import {
   buildSearchSuggestions,
@@ -531,6 +531,8 @@ export function SearchScreen() {
     engineTop?.type === 'playlist'
       ? remotePlaylists.find((playlist) => playlist.id === engineTop.id)
       : undefined;
+  const showTrackTopResult =
+    !spotlightArtist && topTrackIsConsistent(engineTop, topResult?.track.id);
 
   // "Featuring <artist>": albums and playlists already in the result set that
   // belong to the spotted artist. Real provider items only, never invented.
@@ -1284,7 +1286,7 @@ export function SearchScreen() {
                 </View>
               ) : null}
 
-              {topResult && !spotlightArtist && (!engineTop || engineTop.type === 'track') ? (
+              {showTrackTopResult && topResult ? (
                 <View style={{ marginTop: spacing.md, marginBottom: spacing.lg }}>
                   <SectionHeader title="Top result" />
                   <SongRow

@@ -281,6 +281,15 @@ export interface RetrievalAssessment {
  * Decides whether the literal round already found something worth stopping
  * for. Scores are the ranking layer's own base relevance, so the threshold is
  * expressed in that scale rather than an arbitrary provider rank.
+ *
+ * Expansion contract:
+ * - a strong exact match stops immediately;
+ * - a supported correction may expand on a weak *or* empty round;
+ * - an empty round without a correction may use one safe fallback;
+ * - a weak round without a correction does not expand (no blind guessing);
+ * - a provider failure is never treated as an empty answer, so it never
+ *   triggers the empty-round fallback. A correction is evidence of its own
+ *   and may still be tried.
  */
 export function assessCandidateQuality(input: {
   scores: number[];
@@ -297,18 +306,25 @@ export function assessCandidateQuality(input: {
       : bestScore > 0
         ? 'weak'
         : 'empty';
-  // A failed provider may hold the only good answer: guessing another query
-  // only adds latency in that case.
+  const hasCorrection = Boolean(input.correction);
   const shouldExpand =
-    quality !== 'strong' && !input.hasProviderFailure && (!input.correction || quality !== 'empty');
+    quality === 'strong'
+      ? false
+      : hasCorrection
+        ? true
+        : quality === 'empty' && !input.hasProviderFailure;
   const reason =
     quality === 'strong'
       ? 'literal round found a strong match'
-      : input.hasProviderFailure
-        ? 'a provider failed; expanding could not be trusted'
-        : input.correction
-          ? 'no strong match; a supported correction exists'
-          : 'no strong match';
+      : hasCorrection
+        ? `${
+            quality === 'empty' ? 'empty result' : 'weak match'
+          }; expand with the supported correction`
+        : input.hasProviderFailure
+          ? 'provider failed; not treated as an empty result'
+          : quality === 'empty'
+            ? 'empty result; safe fallback allowed'
+            : 'weak match without correction; do not expand';
   return { quality, bestScore, strongMatches, shouldExpand, reason };
 }
 

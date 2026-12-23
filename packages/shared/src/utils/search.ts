@@ -58,41 +58,67 @@ export const KNOWN_VERSION_TAGS = [
   'original mix',
 ] as const;
 
+/** True when [phrase] occurs in [value] as a whole word sequence. */
+function containsWholePhrase(value: string, phrase: string): boolean {
+  return phrase.length > 0 && ` ${value} `.includes(` ${phrase} `);
+}
+
 /**
- * Detects version tags only where they actually signal a version: inside
+ * Every version tag that actually signals a version: inside
  * parentheses/brackets, after a dash, or as a trailing word. A song literally
- * titled "Live Forever" is not a live version.
+ * titled "Live Forever" is not a live version, and "edit" inside "edition" is
+ * not an edit. Tags are returned in the canonical KNOWN_VERSION_TAGS order,
+ * without tags subsumed by a longer one ("radio edit" supersedes "edit").
  */
-export function detectVersion(text: string): string | null {
-  if (!text) return null;
+export function detectVersions(text: string): string[] {
+  if (!text) return [];
   const norm = normalizeText(text);
   const groups = [...text.matchAll(/[([{]([^)\]}]*)[)\]}]/g)].map((match) =>
     normalizeText(match[1] ?? '')
   );
   const dashIndex = norm.lastIndexOf(' - ');
   const tail = dashIndex >= 0 ? norm.slice(dashIndex + 3) : '';
+  const found: string[] = [];
   for (const tag of KNOWN_VERSION_TAGS) {
     const normalizedTag = normalizeText(tag);
     if (!normalizedTag) continue;
-    if (groups.some((group) => group.includes(normalizedTag))) return tag;
-    if (tail.includes(normalizedTag)) return tag;
-    if (norm.endsWith(` ${normalizedTag}`)) return tag;
+    if (
+      groups.some((group) => containsWholePhrase(group, normalizedTag)) ||
+      containsWholePhrase(tail, normalizedTag) ||
+      norm.endsWith(` ${normalizedTag}`)
+    ) {
+      found.push(tag);
+    }
   }
-  return null;
+  return found.filter((tag) => !found.some((other) => other !== tag && other.includes(tag)));
 }
 
 /**
- * Strips parentheticals and a trailing version tag to extract the core stem.
- * Unlike a blind keyword strip, "Live Forever" keeps its title.
+ * Detects the primary version tag only where it actually signals a version.
+ * Kept for callers that need one label; use [detectVersions] when every
+ * version matters (identity, requested-version matching).
+ */
+export function detectVersion(text: string): string | null {
+  return detectVersions(text)[0] ?? null;
+}
+
+/**
+ * Strips parentheticals and every trailing version tag to extract the core
+ * stem. Unlike a blind keyword strip, "Live Forever" keeps its title.
  */
 export function extractBaseStem(title: string): string {
   const withoutParens = title.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ');
   let norm = normalizeText(withoutParens);
-  for (const tag of KNOWN_VERSION_TAGS) {
-    const normalizedTag = normalizeText(tag);
-    if (normalizedTag && norm.endsWith(` ${normalizedTag}`)) {
-      norm = norm.slice(0, -(normalizedTag.length + 1));
-      break;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const tag of KNOWN_VERSION_TAGS) {
+      const normalizedTag = normalizeText(tag);
+      if (normalizedTag && norm.endsWith(` ${normalizedTag}`)) {
+        norm = norm.slice(0, -(normalizedTag.length + 1)).trim();
+        changed = true;
+        break;
+      }
     }
   }
   return norm.trim().replace(/\s+/g, ' ');
@@ -576,10 +602,13 @@ export function buildPopularityNormalizer<T>(
   }
   const boundsByProvider = new Map<string, { min: number; max: number }>();
   for (const [provider, values] of byProvider) {
-    boundsByProvider.set(provider, {
-      min: Math.min(...values),
-      max: Math.max(...values),
-    });
+    let min = Number.POSITIVE_INFINITY;
+    let max = Number.NEGATIVE_INFINITY;
+    for (const value of values) {
+      if (value < min) min = value;
+      if (value > max) max = value;
+    }
+    boundsByProvider.set(provider, { min, max });
   }
   const NEUTRAL = 0.5;
   return (item: T) => {
@@ -678,6 +707,8 @@ export function rankTracksForQuery(
     options?.correctedQuery && normalizeText(options.correctedQuery) !== normalizeText(query)
       ? options.correctedQuery
       : null;
+  const parsedCorrection = correction ? parseQuery(correction) : null;
+  const correctedNorm = parsedCorrection?.normalized ?? '';
   const correctionConfidence = Math.min(1, Math.max(0, options?.correctionConfidence ?? 0.8));
   const parsedQuery = parseQuery(query);
   const queryTokens = parsedQuery.tokens.filter(isMeaningfulToken);
@@ -693,9 +724,8 @@ export function rankTracksForQuery(
     let correctedTitle = false;
     let correctedTitleArtistConfirmed = false;
 
-    if (correction) {
-      const corrected = scoreTrack(correction, track);
-      const correctedNorm = normalizeText(correction);
+    if (parsedCorrection) {
+      const corrected = scoreTrack(parsedCorrection, track);
       const correctedExactArtist = corrected.matchReasons.includes('exact_artist');
       // The title is the head of the corrected query ("mamazota" in
       // "mamazota arlene"), so a two-word query can confirm the artist.
@@ -1117,8 +1147,12 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
   const primaryArtist = artistNorms[0] ?? '';
   const albumTitle = normalizeText(track.album?.title ?? '');
   const albumArtist = normalizeText(track.album?.artist?.name ?? '');
-  const trackVersion =
-    detectVersion(track.title) ?? (track.album?.title ? detectVersion(track.album.title) : null);
+  const trackVersions = [
+    ...new Set([
+      ...detectVersions(track.title),
+      ...(track.album?.title ? detectVersions(track.album.title) : []),
+    ]),
+  ];
   const titleTokens = tokenize(track.title);
   const artistTokens = artistMatchNorms.flatMap((name) => name.split(' ').filter(Boolean));
 
@@ -1313,26 +1347,35 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
 
   // 7. Version awareness: distinct versions stay distinct.
   if (parsed.requestedVersion) {
-    if (trackVersion && trackVersion === parsed.requestedVersion) {
+    const requestedFamilies = new Set(versionFamilies([parsed.requestedVersion]));
+    const hasRequested = versionFamilies(trackVersions).some((family) =>
+      requestedFamilies.has(family)
+    );
+    if (hasRequested) {
       score += 80;
-      matchReasons.push(`requested_version_match(${trackVersion})`);
-    } else if (trackVersion) {
+      matchReasons.push(`requested_version_match(${parsed.requestedVersion})`);
+    } else if (trackVersions.length > 0) {
       score -= 90;
-      matchReasons.push(`version_mismatch(${trackVersion})`);
+      matchReasons.push(`version_mismatch(${trackVersions.join('+')})`);
     } else {
       score -= 30;
       matchReasons.push('missing_requested_version');
     }
-  } else if (trackVersion) {
-    if (['remix', 'mashup', 'sped up', 'slowed'].includes(trackVersion)) {
+  } else if (trackVersions.length > 0) {
+    const families = versionFamilies(trackVersions);
+    if (families.some((family) => ['remix', 'mashup', 'sped up', 'slowed'].includes(family))) {
       score -= 45;
-      matchReasons.push(`penalize_unrequested_${trackVersion}`);
-    } else if (['live', 'cover', 'karaoke', 'instrumental', 'acoustic'].includes(trackVersion)) {
+      matchReasons.push(`penalize_unrequested_${trackVersions.join('+')}`);
+    } else if (
+      families.some((family) =>
+        ['live', 'cover', 'karaoke', 'instrumental', 'acoustic'].includes(family)
+      )
+    ) {
       score -= 35;
-      matchReasons.push(`penalize_unrequested_${trackVersion}`);
+      matchReasons.push(`penalize_unrequested_${trackVersions.join('+')}`);
     } else {
       score -= 10;
-      matchReasons.push(`minor_version_penalty(${trackVersion})`);
+      matchReasons.push(`minor_version_penalty(${trackVersions.join('+')})`);
     }
   }
 
@@ -1440,17 +1483,28 @@ export function scorePlaylist(query: string, playlist: CanonicalPlaylist): numbe
 }
 
 /**
- * Splits a title into (base stem, version key). Every known version tag in a
- * title is kept, so a remix of a live version never collapses into the studio
- * original.
+ * Splits a title into (base stem, version key). Every version tag in a
+ * version-signaling position is kept, so a remix of a live version never
+ * collapses into the studio original, while a song literally titled
+ * "Live Forever" stays an original recording.
  */
 function versionKey(title: string): string {
-  const norm = normalizeText(title);
-  const tags = KNOWN_VERSION_TAGS.filter((tag) => {
-    const normalizedTag = normalizeText(tag);
-    return normalizedTag.length > 0 && norm.includes(normalizedTag);
-  });
+  const tags = detectVersions(title);
   return tags.length > 0 ? tags.join('+') : 'original';
+}
+
+/**
+ * Tags that mean the same version for matching purposes but are spelled
+ * differently by providers ("Remastered 2011" vs a "remaster" request).
+ */
+function versionFamily(tag: string): string {
+  if (tag === 'remaster' || tag === 'remastered') return 'remaster';
+  if (tag === 'edit' || tag === 'radio edit') return 'edit';
+  return tag;
+}
+
+function versionFamilies(tags: string[]): string[] {
+  return [...new Set(tags.map(versionFamily))];
 }
 
 /**
@@ -1517,8 +1571,10 @@ export function mergeAndDedupeTracks(tracks: CanonicalTrack[], query?: string): 
       const hit = byMbid.get(mbid);
       if (hit !== undefined) candidates.push(hit);
     }
-    for (const providerId of Object.values(track.providerIds)) {
-      const hit = byProviderId.get(providerId);
+    for (const [provider, providerId] of Object.entries(track.providerIds)) {
+      // Provider ids are only unique inside their own provider: iTunes "42"
+      // and Deezer "42" are different recordings.
+      const hit = byProviderId.get(`${provider}:${providerId}`);
       if (hit !== undefined) candidates.push(hit);
     }
 
@@ -1548,8 +1604,9 @@ export function mergeAndDedupeTracks(tracks: CanonicalTrack[], query?: string): 
     merged.push({ ...track, providerIds: { ...track.providerIds } });
     if (isrc) byIsrc.set(isrc, newIndex);
     if (mbid) byMbid.set(mbid, newIndex);
-    for (const providerId of Object.values(track.providerIds)) {
-      if (!byProviderId.has(providerId)) byProviderId.set(providerId, newIndex);
+    for (const [provider, providerId] of Object.entries(track.providerIds)) {
+      const key = `${provider}:${providerId}`;
+      if (!byProviderId.has(key)) byProviderId.set(key, newIndex);
     }
     if (!byTextKey.has(textKey)) byTextKey.set(textKey, newIndex);
   }

@@ -410,8 +410,16 @@ export async function searchCatalog(
   // ---------------------------------------------------------------------
   // Stage 2: evaluate the literal round before spending anything else.
   // ---------------------------------------------------------------------
+  const stage1ProviderPositionOf = trackProviderPositionOf(trackOutcomes);
   const literalTrackRanking = needTracks
-    ? rankTracks(trackPool, trimmed, undefined, options?.popularityWeight)
+    ? rankTracks(
+        trackPool,
+        trimmed,
+        undefined,
+        options?.popularityWeight,
+        undefined,
+        stage1ProviderPositionOf
+      )
     : [];
   const trackExact = literalTrackRanking.filter(
     (row) => row.features.exactTitle || row.features.exactArtist
@@ -447,6 +455,7 @@ export async function searchCatalog(
         signal
       );
       artistOutcomes.push(extra);
+      partialArtists.push(extra);
       artistPool.push(...poolFromOutcomes([extra], nonLatin));
       emitPartial();
     } else if (liveIntent === 'album' && !needAlbums) {
@@ -458,6 +467,7 @@ export async function searchCatalog(
         signal
       );
       albumOutcomes.push(extra);
+      partialAlbums.push(extra);
       albumPool.push(...poolFromOutcomes([extra], nonLatin));
       emitPartial();
     }
@@ -566,42 +576,50 @@ export async function searchCatalog(
   const usableFallback = (value: string | null): string | null =>
     value && normalizeText(value) !== normalized ? value.trim() : null;
 
-  const fallbackTrackQuery = usableFallback(
-    fallbackFor(
-      trackQuality,
-      trackCorrection,
-      trackPool.flatMap((t) => [t.title, ...t.artists.map((a) => a.name)]),
-      trackOutcomes,
-      categoryFailed(trackOutcomes)
-    )
-  );
-  const fallbackArtistQuery = usableFallback(
-    fallbackFor(
-      artistQuality,
-      artistCorrection,
-      artistPool.map((a) => a.name),
-      artistOutcomes,
-      categoryFailed(artistOutcomes)
-    )
-  );
-  const fallbackAlbumQuery = usableFallback(
-    fallbackFor(
-      albumQuality,
-      albumCorrection,
-      albumPool.map((a) => a.title),
-      albumOutcomes,
-      categoryFailed(albumOutcomes)
-    )
-  );
-  const fallbackPlaylistQuery = usableFallback(
-    fallbackFor(
-      playlistQuality,
-      playlistCorrection,
-      playlistPool.map((p) => p.name),
-      playlistOutcomes,
-      categoryFailed(playlistOutcomes)
-    )
-  );
+  const fallbackTrackQuery = needTracks
+    ? usableFallback(
+        fallbackFor(
+          trackQuality,
+          trackCorrection,
+          trackPool.flatMap((t) => [t.title, ...t.artists.map((a) => a.name)]),
+          trackOutcomes,
+          categoryFailed(trackOutcomes)
+        )
+      )
+    : null;
+  const fallbackArtistQuery = needArtists
+    ? usableFallback(
+        fallbackFor(
+          artistQuality,
+          artistCorrection,
+          artistPool.map((a) => a.name),
+          artistOutcomes,
+          categoryFailed(artistOutcomes)
+        )
+      )
+    : null;
+  const fallbackAlbumQuery = needAlbums
+    ? usableFallback(
+        fallbackFor(
+          albumQuality,
+          albumCorrection,
+          albumPool.map((a) => a.title),
+          albumOutcomes,
+          categoryFailed(albumOutcomes)
+        )
+      )
+    : null;
+  const fallbackPlaylistQuery = needPlaylists
+    ? usableFallback(
+        fallbackFor(
+          playlistQuality,
+          playlistCorrection,
+          playlistPool.map((p) => p.name),
+          playlistOutcomes,
+          categoryFailed(playlistOutcomes)
+        )
+      )
+    : null;
 
   if (fallbackTrackQuery || fallbackArtistQuery || fallbackAlbumQuery || fallbackPlaylistQuery) {
     const tasksFor = (fallbackQuery: string) =>
@@ -720,14 +738,16 @@ export async function searchCatalog(
   // ---------------------------------------------------------------------
   const providerPositionOf = trackProviderPositionOf(trackOutcomes);
   const trackRanking = pickRelevant(
-    rankTracks(
-      trackPool,
-      trimmed,
-      trackCorrection?.corrected,
-      options?.popularityWeight,
-      trackCorrection?.confidence,
-      providerPositionOf
-    ),
+    !fallbackTrackQuery && !trackCorrection
+      ? literalTrackRanking
+      : rankTracks(
+          trackPool,
+          trimmed,
+          trackCorrection?.corrected,
+          options?.popularityWeight,
+          trackCorrection?.confidence,
+          providerPositionOf
+        ),
     RELEVANCE_FLOOR.tracks,
     hasTextMatch
   );
@@ -735,11 +755,13 @@ export async function searchCatalog(
 
   const finalArtistPool = deduplicateArtists(artistPool);
   const artistRanking = pickRelevant(
-    rankNamedEntities(finalArtistPool, trimmed, {
-      namesOf: (artist) => [artist.name, ...artist.genres],
-      correctedQuery: artistCorrection?.corrected,
-      popularityOf: buildPopularityNormalizer(finalArtistPool, artistPopularitySignals),
-    }),
+    !fallbackArtistQuery && !artistCorrection
+      ? literalArtistRanking
+      : rankNamedEntities(finalArtistPool, trimmed, {
+          namesOf: (artist) => [artist.name, ...artist.genres],
+          correctedQuery: artistCorrection?.corrected,
+          popularityOf: buildPopularityNormalizer(finalArtistPool, artistPopularitySignals),
+        }),
     RELEVANCE_FLOOR.artists
   );
   const rankedArtists = needArtists
@@ -748,10 +770,12 @@ export async function searchCatalog(
 
   const finalAlbumPool = deduplicateAlbums(albumPool);
   const albumRanking = pickRelevant(
-    rankNamedEntities(finalAlbumPool, trimmed, {
-      namesOf: (album) => [album.title, album.artist?.name],
-      correctedQuery: albumCorrection?.corrected,
-    }),
+    !fallbackAlbumQuery && !albumCorrection
+      ? literalAlbumRanking
+      : rankNamedEntities(finalAlbumPool, trimmed, {
+          namesOf: (album) => [album.title, album.artist?.name],
+          correctedQuery: albumCorrection?.corrected,
+        }),
     RELEVANCE_FLOOR.albums
   );
   const rankedAlbums = needAlbums
@@ -760,11 +784,13 @@ export async function searchCatalog(
 
   const finalPlaylistPool = uniqueById(playlistPool);
   const playlistRanking = pickRelevant(
-    rankNamedEntities(finalPlaylistPool, trimmed, {
-      namesOf: (playlist) => [playlist.name, playlist.owner?.name],
-      baseScoreOf: (playlist, value) => scorePlaylist(value, playlist),
-      correctedQuery: playlistCorrection?.corrected,
-    }),
+    !fallbackPlaylistQuery && !playlistCorrection
+      ? literalPlaylistRanking
+      : rankNamedEntities(finalPlaylistPool, trimmed, {
+          namesOf: (playlist) => [playlist.name, playlist.owner?.name],
+          baseScoreOf: (playlist, value) => scorePlaylist(value, playlist),
+          correctedQuery: playlistCorrection?.corrected,
+        }),
     RELEVANCE_FLOOR.playlists
   );
   const rankedPlaylists = needPlaylists

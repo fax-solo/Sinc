@@ -103,7 +103,14 @@ export function trackProviderPositionOf(
       if (existing === undefined || index < existing) byText.set(key, index);
     });
   }
-  return (track) => byId.get(track.id) ?? byText.get(trackTextIdentity(track));
+  return (track) => {
+    const byIdPosition = byId.get(track.id);
+    const byTextPosition = byText.get(trackTextIdentity(track));
+    if (byIdPosition === undefined) return byTextPosition;
+    if (byTextPosition === undefined) return byIdPosition;
+    // A merged recording keeps the strongest position any provider gave it.
+    return Math.min(byIdPosition, byTextPosition);
+  };
 }
 
 /**

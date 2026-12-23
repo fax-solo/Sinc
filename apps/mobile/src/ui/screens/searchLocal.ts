@@ -41,6 +41,26 @@ export function splitTopResult<T extends RankedTrackLike>(
   return { top, rest: rows.filter((row) => row.track.id !== top.track.id) };
 }
 
+export interface EngineTopResultLike {
+  type: string;
+  id: string;
+}
+
+/**
+ * Whether the track card may be rendered as Top Result. With no engine
+ * decision the ranked track leader is used; when the engine picked something
+ * else, the track card is shown only if it is exactly that same track. This
+ * keeps the card and the sections on one decision.
+ */
+export function topTrackIsConsistent(
+  engineTop: EngineTopResultLike | undefined,
+  topTrackId: string | undefined
+): boolean {
+  if (!topTrackId) return false;
+  if (!engineTop) return true;
+  return engineTop.type === 'track' && engineTop.id === topTrackId;
+}
+
 export interface LocalSearchResults {
   tracks: CanonicalTrack[];
   artists: CanonicalArtist[];
