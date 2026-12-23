@@ -118,6 +118,8 @@ class PlayerService {
   private preparedNextTrackId: string | null = null;
   /** Dedupes URL resolutions shared by prefetch and next-track preparation. */
   private sourceResolutions = new Map<string, Promise<{ uri: string; mimeType?: string } | null>>();
+  /** URI currently warming in the native disk cache, keyed by track id. */
+  private warmRequests = new Map<string, string>();
   /** Last latency/rebuffer metrics reported by native (diagnostics and tests). */
   private lastPlaybackMetrics: NativePlaybackMetrics | null = null;
   /** Serializes commands to keep rapid taps from interleaving. */
@@ -159,6 +161,14 @@ class PlayerService {
     player.addMetricsListener?.((event) => {
       this.lastPlaybackMetrics = event;
     });
+    // The native side keeps the latest snapshot; restore it after a JS reload
+    // so the diagnostics view is not blank until the next playback event.
+    void nativeBridge.player
+      .getMetrics?.()
+      .then((metrics) => {
+        if (metrics) this.lastPlaybackMetrics = metrics;
+      })
+      .catch(() => undefined);
     useLibraryStore.subscribe((state, previous) => {
       if (state.favoriteIds === previous.favoriteIds) return;
       const current = selectCurrentTrack(usePlayerStore.getState());
@@ -252,6 +262,7 @@ class PlayerService {
       await this.stopSoftly();
       usePlayerStore.getState().clearQueue();
       this.preparedNextTrackId = null;
+      this.cancelAllWarmRequests();
     });
   }
 
@@ -458,6 +469,7 @@ class PlayerService {
       }
       await nativeBridge.player.stop();
       this.preparedNextTrackId = null;
+      this.cancelAllWarmRequests();
       const store = usePlayerStore.getState();
       store.setStatus('idle');
       usePlayerProgressStore.getState().reset();
@@ -870,13 +882,12 @@ class PlayerService {
       if (currentIndex + 1 < queue.length) indices.push(currentIndex + 1);
       if (currentIndex + 2 < queue.length) indices.push(currentIndex + 2);
     }
-    const nativeNext = this.peekNextTrack()?.id;
+    // Drop warms for tracks that left the queue/upcoming window before
+    // starting new ones, so at most one warm per upcoming track is alive.
+    this.pruneWarmRequests();
     for (const idx of indices) {
       const next = queue[idx];
-      if (!next) continue;
-      // The native next item is preloaded by Media3 itself; the others are
-      // warmed into the shared disk cache.
-      this.warmTrack(next, next.id !== nativeNext);
+      if (next) this.warmTrack(next);
     }
     this.prepareNextForQueue();
   }
@@ -885,28 +896,43 @@ class PlayerService {
   private static readonly WARM_COOLDOWN_MS = 4 * 60 * 1000;
   private warmedAt = new Map<string, number>();
 
-  /** Fire-and-forget URL warm (plus optional byte preload) for one track. */
-  private warmTrack(track: CanonicalTrack, preloadBytes = true): void {
+  /** Fire-and-forget URL warm (plus byte preload when useful) for one track. */
+  private warmTrack(track: CanonicalTrack): void {
     if (!nativeBridge.yt.available?.()) return;
     // Locally downloaded tracks play straight from disk; nothing to resolve.
     if (useDownloadsStore.getState().getDownload(track.id)?.localUri) return;
-    // The current track is already being streamed by the player: a second
-    // writer on the same cache spans would only duplicate the request.
-    if (selectCurrentTrack(usePlayerStore.getState())?.id === track.id) return;
+    if (!this.isWarmCandidate(track.id)) return;
     const last = this.warmedAt.get(track.id) ?? 0;
     if (Date.now() - last < PlayerService.WARM_COOLDOWN_MS) return;
     this.warmedAt.set(track.id, Date.now());
     const cached = getCachedStream(track.id);
     if (cached) {
-      if (preloadBytes) this.preloadBytes(cached.uri, cached.mimeType);
+      this.preloadBytes(track.id, cached.uri, cached.mimeType);
       return;
     }
     // Resolve fully (not just the native query cache) and remember the URL in
     // the JS cache: skipping then goes straight to ExoPlayer with no resolve
     // round-trips at all.
     void this.resolveSource(track).then((source) => {
-      if (source && preloadBytes) this.preloadBytes(source.uri, source.mimeType);
+      // The queue may have moved while resolving: never start a stale warm.
+      if (source && this.isWarmCandidate(track.id)) {
+        this.preloadBytes(track.id, source.uri, source.mimeType);
+      }
     });
+  }
+
+  /**
+   * True when a track is worth warming: still ahead in the queue, not the
+   * current track (the player is already streaming it) and not the native next
+   * item (Media3's preload pool owns that one, warming it twice would double
+   * the transfer).
+   */
+  private isWarmCandidate(trackId: string): boolean {
+    const { queue, currentIndex, shuffle } = usePlayerStore.getState();
+    const index = queue.findIndex((t) => t.id === trackId);
+    if (index < 0 || index === currentIndex) return false;
+    if (this.peekNextTrack()?.id === trackId) return false;
+    return shuffle === 'on' || index > currentIndex;
   }
 
   /** Shared, de-duplicated URL resolution used by prefetch and next-prepare. */
@@ -931,10 +957,42 @@ class PlayerService {
   }
 
   /** Warms the first bytes of a resolved stream into the shared disk cache. */
-  private preloadBytes(uri: string, mimeType?: string): void {
+  private preloadBytes(trackId: string, uri: string, mimeType?: string): void {
     const preload = nativeBridge.player.preloadStream;
     if (!preload) return;
-    void preload(uri, mimeType).catch(() => false);
+    const previous = this.warmRequests.get(trackId);
+    if (previous && previous !== uri) this.cancelWarmRequest(trackId);
+    this.warmRequests.set(trackId, uri);
+    void preload(uri, mimeType)
+      .then((accepted) => {
+        if (!accepted && this.warmRequests.get(trackId) === uri) {
+          this.warmRequests.delete(trackId);
+        }
+      })
+      .catch(() => {
+        if (this.warmRequests.get(trackId) === uri) this.warmRequests.delete(trackId);
+      });
+  }
+
+  /** Cancels warms whose track left the queue or upcoming window. */
+  private pruneWarmRequests(): void {
+    for (const trackId of [...this.warmRequests.keys()]) {
+      if (!this.isWarmCandidate(trackId)) this.cancelWarmRequest(trackId);
+    }
+  }
+
+  private cancelWarmRequest(trackId: string): void {
+    const uri = this.warmRequests.get(trackId);
+    if (!uri) return;
+    this.warmRequests.delete(trackId);
+    const cancel = nativeBridge.player.cancelPreload;
+    if (cancel) void cancel(uri).catch(() => undefined);
+  }
+
+  private cancelAllWarmRequests(): void {
+    this.warmRequests.clear();
+    const cancelAll = nativeBridge.player.cancelPreloads;
+    if (cancelAll) void cancelAll().catch(() => undefined);
   }
 
   /**
@@ -975,6 +1033,9 @@ class PlayerService {
     void this.resolveSource(next).then((source) => {
       if (!source || generation !== this.generation) return;
       if (this.peekNextTrack()?.id !== next.id) return;
+      // Media3's preload pool now owns this track; stop any byte warm so the
+      // same bytes are not fetched twice.
+      this.cancelWarmRequest(next.id);
       this.preparedNextTrackId = next.id;
       void prepareNext
         .call(player, next.id, source.uri, source.mimeType, {
@@ -996,6 +1057,7 @@ class PlayerService {
     const store = usePlayerStore.getState();
     if (!selectCurrentTrack(store)) return;
     if (store.status === 'idle' || store.status === 'error') return;
+    this.pruneWarmRequests();
     this.prepareNextForQueue();
   }
 
@@ -1011,6 +1073,7 @@ class PlayerService {
     this.loadAbort = null;
     this.preparedNextTrackId = null;
     this.sourceResolutions.clear();
+    this.warmRequests.clear();
     this.warmedAt.clear();
     this.lastPlaybackMetrics = null;
   }

@@ -177,6 +177,24 @@ class SincPlayerModule(reactContext: ReactApplicationContext) :
     }
   }
 
+  /** Cancels the background warm for one stream URI (queue moved on). */
+  @ReactMethod
+  fun cancelPreload(uri: String, promise: Promise) {
+    mainHandler.post {
+      StreamPreloader.cancel(uri)
+      promise.resolve(null)
+    }
+  }
+
+  /** Cancels every background warm (stop, cleared queue, released player). */
+  @ReactMethod
+  fun cancelPreloads(promise: Promise) {
+    mainHandler.post {
+      StreamPreloader.cancelAll()
+      promise.resolve(null)
+    }
+  }
+
   @ReactMethod
   fun addListener(eventName: String) {}
 
@@ -322,23 +340,31 @@ class SincPlayerModule(reactContext: ReactApplicationContext) :
 
   /** Time-to-first-audible-audio and rebuffer metrics for the current load. */
   fun emitMetrics(metrics: Map<String, Any>) {
+    mainHandler.post { emit("SincPlayerMetrics", metricsToMap(metrics)) }
+  }
+
+  /** Latest metrics snapshot, for JS after a reload or for diagnostics. */
+  @ReactMethod
+  fun getMetrics(promise: Promise) {
     mainHandler.post {
-      val payload =
-        Arguments.createMap().apply {
-          for ((key, value) in metrics) {
-            when (value) {
-              is String -> putString(key, value)
-              is Boolean -> putBoolean(key, value)
-              is Int -> putInt(key, value)
-              is Long -> putDouble(key, value.toDouble())
-              is Double -> putDouble(key, value)
-              else -> putString(key, value.toString())
-            }
-          }
-        }
-      emit("SincPlayerMetrics", payload)
+      val metrics = PlaybackMetrics.latestMetrics()
+      promise.resolve(metrics?.let { metricsToMap(it) })
     }
   }
+
+  private fun metricsToMap(metrics: Map<String, Any>): WritableMap =
+    Arguments.createMap().apply {
+      for ((key, value) in metrics) {
+        when (value) {
+          is String -> putString(key, value)
+          is Boolean -> putBoolean(key, value)
+          is Int -> putInt(key, value)
+          is Long -> putDouble(key, value.toDouble())
+          is Double -> putDouble(key, value)
+          else -> putString(key, value.toString())
+        }
+      }
+    }
 
   /** Called from [PlaybackService] when the player hits an error. */
   fun emitError(message: String?) {

@@ -17,8 +17,15 @@ import java.util.concurrent.Executors
  * This is byte preloading, not URL resolution: after it runs, ExoPlayer opens
  * the track from the disk cache and only fetches the tail from the network.
  * It is intentionally small (a couple of MB at most), single-threaded and
- * lower priority than playback: the executor never competes with the audio
- * renderer, and a preload that is no longer useful is simply cancelled.
+ * cancellable per URI via [PreloadClaims]:
+ *
+ * - a queued task that was cancelled never opens a connection;
+ * - a running task notices cancellation between cache blocks and stops;
+ * - cancelling and re-requesting the same URI is safe: the old task loses its
+ *   claim and the new one resumes from whatever is already cached.
+ *
+ * Warm bytes remain in the shared cache after cancellation, so a later
+ * request is cheaper, never duplicated.
  */
 @OptIn(UnstableApi::class)
 object StreamPreloader {
@@ -29,7 +36,8 @@ object StreamPreloader {
     Thread(runnable, "sinc-stream-preload").apply { isDaemon = true }
   }
 
-  private val active = ConcurrentHashMap<String, CacheWriter>()
+  private val claims = PreloadClaims()
+  private val writers = ConcurrentHashMap<String, CacheWriter>()
 
   /**
    * @return true when a warm was accepted (fresh, useful and not already
@@ -41,53 +49,75 @@ object StreamPreloader {
     // An HLS playlist is not the audio itself: segments live at other URLs,
     // so caching the manifest would warm nothing.
     if (isHls(uri, mimeType)) return false
-    if (active.containsKey(uri)) return false
+    val token = claims.claim(uri) ?: return false
 
     val appContext = context.applicationContext
     executor.execute {
-      // Cache access (index lookup, span locking) stays off the main thread.
-      val cache = StreamCache.get(appContext)
-      if (cache.isCached(uri, 0, maxBytes)) return@execute
-      val dataSource =
-        StreamCache.preloadDataSourceFactory(appContext).createDataSource()
-      val writer = CacheWriter(
-        dataSource,
-        DataSpec.Builder().setUri(uri).setLength(maxBytes).build(),
-        ByteArray(TEMP_BUFFER_BYTES),
-        null,
-      )
-      if (active.putIfAbsent(uri, writer) != null) {
-        dataSource.close()
-        return@execute
-      }
-      val startedAt = System.currentTimeMillis()
       try {
-        writer.cache()
-        Log.i(
-          LOG_TAG,
-          "warmed ${cache.getCachedBytes(uri, 0, maxBytes)} bytes in " +
-            "${System.currentTimeMillis() - startedAt}ms for ${uri.take(80)}",
-        )
-      } catch (e: InterruptedIOException) {
-        // Cancelled because playback stopped or the queue moved on.
-        Log.d(LOG_TAG, "warm cancelled: ${e.message}")
-      } catch (e: IOException) {
-        Log.w(LOG_TAG, "warm failed for ${uri.take(80)}: ${e.message}")
+        // A request may have been cancelled (or superseded) while queued:
+        // never start a network transfer for it.
+        if (!claims.isCurrent(uri, token)) return@execute
+        // Cache access (index lookup, span locking) stays off the main thread.
+        val cache = StreamCache.get(appContext)
+        if (!claims.isCurrent(uri, token)) return@execute
+        if (cache.isCached(uri, 0, maxBytes)) return@execute
+
+        val dataSource =
+          StreamCache.preloadDataSourceFactory(appContext).createDataSource()
+        // Checked between blocks: a cancel mid-transfer stops promptly
+        // instead of competing with playback for the rest of the file.
+        val writer = CacheWriter(
+          dataSource,
+          DataSpec.Builder().setUri(uri).setLength(maxBytes).build(),
+          ByteArray(TEMP_BUFFER_BYTES),
+        ) { _, _, _ ->
+          if (!claims.isCurrent(uri, token)) writers[uri]?.cancel()
+        }
+        writers[uri] = writer
+        if (!claims.isCurrent(uri, token)) writer.cancel()
+
+        val startedAt = System.currentTimeMillis()
+        try {
+          writer.cache()
+          Log.i(
+            LOG_TAG,
+            "warmed ${cache.getCachedBytes(uri, 0, maxBytes)} bytes in " +
+              "${System.currentTimeMillis() - startedAt}ms for ${uri.take(80)}",
+          )
+        } catch (e: InterruptedIOException) {
+          // Cancelled because playback stopped or the queue moved on.
+          Log.d(LOG_TAG, "warm cancelled: ${e.message}")
+        } catch (e: IOException) {
+          Log.w(LOG_TAG, "warm failed for ${uri.take(80)}: ${e.message}")
+        } finally {
+          writers.remove(uri, writer)
+          dataSource.close()
+        }
       } finally {
-        active.remove(uri, writer)
-        dataSource.close()
+        claims.release(uri, token)
       }
     }
     return true
   }
 
-  fun cancelAll() {
-    for (writer in active.values) writer.cancel()
-    active.clear()
+  /** Cancels the warm for [uri], whether queued or running. */
+  fun cancel(uri: String) {
+    claims.cancel(uri)
+    writers[uri]?.cancel()
   }
 
+  /** Cancels every warm (queue replaced, playback stopped, player released). */
+  fun cancelAll() {
+    claims.cancelAll()
+    val running = writers.values.toList()
+    writers.clear()
+    for (writer in running) writer.cancel()
+  }
+
+  internal fun isWarming(uri: String): Boolean = writers.containsKey(uri)
+
+  internal fun pendingCount(): Int = claims.pendingCount()
+
   internal fun isHls(uri: String, mimeType: String?): Boolean =
-    uri.contains(".m3u8") ||
-      mimeType?.contains("mpegurl") == true ||
-      mimeType?.contains("m3u8") == true
+    PlaybackDecisions.streamKind(uri, mimeType) == PlaybackDecisions.StreamKind.HLS
 }

@@ -57,6 +57,9 @@ const {
     prepareNext: vi.fn(async () => true),
     clearNext: vi.fn(async () => {}),
     preloadStream: vi.fn(async () => true),
+    cancelPreload: vi.fn(async () => {}),
+    cancelPreloads: vi.fn(async () => {}),
+    getMetrics: vi.fn(async () => null),
     play: vi.fn(async () => {}),
     pause: vi.fn(async () => {}),
     seekTo: vi.fn(async () => {}),
@@ -204,6 +207,8 @@ beforeEach(() => {
   vi.mocked(fakePlayer.prepareNext!).mockClear();
   vi.mocked(fakePlayer.clearNext!).mockClear();
   vi.mocked(fakePlayer.preloadStream!).mockClear();
+  vi.mocked(fakePlayer.cancelPreload!).mockClear();
+  vi.mocked(fakePlayer.cancelPreloads!).mockClear();
   vi.mocked(fakePlayer.play).mockClear();
   vi.mocked(fakePlayer.pause).mockClear();
   vi.mocked(fakePlayer.stop).mockClear();
@@ -780,5 +785,81 @@ describe('playerService', () => {
     metricsListeners.forEach((l) => l(metrics));
 
     expect(playerService.getPlaybackMetrics()).toEqual(metrics);
+  });
+
+  it('cancels a byte warm when its track leaves the queue', async () => {
+    const tracks = [track('itunes:1'), track('itunes:2'), track('itunes:3')];
+    stubResolvePlayback(tracks);
+    await playerService.playQueue(tracks);
+    await vi.waitFor(() =>
+      expect(fakePlayer.preloadStream).toHaveBeenCalledWith(
+        'https://example.com/itunes:3.m3u8',
+        'application/vnd.apple.mpegurl'
+      )
+    );
+
+    playerService.removeFromQueue(2);
+
+    await vi.waitFor(() =>
+      expect(fakePlayer.cancelPreload).toHaveBeenCalledWith('https://example.com/itunes:3.m3u8')
+    );
+  });
+
+  it('cancels every byte warm when playback stops', async () => {
+    const tracks = [track('itunes:1'), track('itunes:2'), track('itunes:3')];
+    stubResolvePlayback(tracks);
+    await playerService.playQueue(tracks);
+    await vi.waitFor(() => expect(fakePlayer.preloadStream).toHaveBeenCalled());
+
+    await playerService.stop();
+
+    expect(fakePlayer.cancelPreloads).toHaveBeenCalled();
+  });
+
+  it('does not prepare the same next track twice', async () => {
+    const tracks = [track('itunes:1'), track('itunes:2')];
+    stubResolvePlayback(tracks);
+    await playerService.playQueue(tracks);
+    await vi.waitFor(() => expect(fakePlayer.prepareNext).toHaveBeenCalledTimes(1));
+
+    // A queue edit that leaves the same next item must not duplicate it.
+    playerService.setShuffle(false);
+    await flush();
+
+    expect(fakePlayer.prepareNext).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not prepare a next item for repeat one or shuffle', async () => {
+    const tracks = [track('itunes:1'), track('itunes:2')];
+    stubResolvePlayback(tracks);
+
+    usePlayerStore.setState({ repeat: 'one' });
+    await playerService.playQueue(tracks);
+    await flush();
+    await flush();
+    expect(fakePlayer.prepareNext).not.toHaveBeenCalled();
+
+    usePlayerStore.setState({ repeat: 'off', shuffle: 'on' });
+    await playerService.playQueue(tracks);
+    await flush();
+    await flush();
+    expect(fakePlayer.prepareNext).not.toHaveBeenCalled();
+  });
+
+  it('prepares the first track when repeat all wraps the queue', async () => {
+    const tracks = [track('itunes:1'), track('itunes:2')];
+    stubResolvePlayback(tracks);
+    usePlayerStore.setState({ repeat: 'all' });
+
+    await playerService.playQueue(tracks, 1);
+
+    await vi.waitFor(() =>
+      expect(fakePlayer.prepareNext).toHaveBeenCalledWith(
+        'itunes:1',
+        'https://example.com/itunes:1.m3u8',
+        'application/vnd.apple.mpegurl',
+        expect.objectContaining({ title: 'Track itunes:1' })
+      )
+    );
   });
 });

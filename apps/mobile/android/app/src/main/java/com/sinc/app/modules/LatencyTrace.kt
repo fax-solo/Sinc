@@ -36,7 +36,8 @@ class LatencyTrace {
   private var rebufferAccumMs = 0L
 
   @Synchronized
-  fun begin(trackId: String, nowMs: Long, preloaded: Boolean, preloadStartedAtMs: Long) {    this.trackId = trackId
+  fun begin(trackId: String, nowMs: Long, preloaded: Boolean, preloadStartedAtMs: Long) {
+    this.trackId = trackId
     startedAtMs = nowMs
     preparedAtMs = -1
     firstPlayAtMs = -1
@@ -51,19 +52,31 @@ class LatencyTrace {
   @Synchronized
   fun currentTrackId(): String? = trackId
 
+  /** @return true when this call recorded the (first) prepared mark. */
   @Synchronized
-  fun markPrepared(nowMs: Long) {
-    if (trackId != null && preparedAtMs < 0) preparedAtMs = nowMs
+  fun markPrepared(nowMs: Long): Boolean {
+    if (trackId == null || preparedAtMs >= 0) return false
+    preparedAtMs = nowMs
+    return true
   }
 
+  /** @return true when this call recorded the (first) play mark. */
   @Synchronized
-  fun markFirstPlay(nowMs: Long) {
-    if (trackId != null && firstPlayAtMs < 0) firstPlayAtMs = nowMs
+  fun markFirstPlay(nowMs: Long): Boolean {
+    if (trackId == null || firstPlayAtMs >= 0) return false
+    firstPlayAtMs = nowMs
+    return true
   }
 
+  /**
+   * @return true when this call recorded the (first) audible mark. Only audio
+   *   output advancing calls this; `isPlaying` never does.
+   */
   @Synchronized
-  fun markFirstAudible(nowMs: Long) {
-    if (trackId != null && firstAudibleAtMs < 0) firstAudibleAtMs = nowMs
+  fun markFirstAudible(nowMs: Long): Boolean {
+    if (trackId == null || firstAudibleAtMs >= 0) return false
+    firstAudibleAtMs = nowMs
+    return true
   }
 
   /** Returns true when this buffering event is a real rebuffer (audio was audible). */
@@ -75,12 +88,14 @@ class LatencyTrace {
     return true
   }
 
+  /** @return true when an open rebuffer was closed (its final duration is now in the snapshot). */
   @Synchronized
-  fun markBufferingEnd(nowMs: Long) {
+  fun markBufferingEnd(nowMs: Long): Boolean {
     val startedAt = rebufferStartedAtMs
-    if (startedAt < 0) return
+    if (startedAt < 0) return false
     rebufferAccumMs += (nowMs - startedAt).coerceAtLeast(0)
     rebufferStartedAtMs = -1
+    return true
   }
 
   @Synchronized

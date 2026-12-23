@@ -195,6 +195,9 @@ class PlaybackService : MediaSessionService() {
       Log.i("SincPlayer", "state=$label track=${SincPlayerModule.sharedTrackId}")
       when (state) {
         Player.STATE_BUFFERING -> {
+          // Playback is waiting for data: background warming would compete
+          // with the track the user is listening to. Bytes already cached stay.
+          StreamPreloader.cancelAll()
           if (PlaybackMetrics.onBufferingStart()) {
             appContext?.let { context ->
               bufferPolicy?.apply {
@@ -215,6 +218,7 @@ class PlaybackService : MediaSessionService() {
           activeModule?.emitCompletion(
             exoPlayer?.currentMediaItem?.mediaId ?: SincPlayerModule.sharedTrackId
           )
+          PlaybackMetrics.onEnded()
         }
         else -> Unit
       }
@@ -238,11 +242,7 @@ class PlaybackService : MediaSessionService() {
       // can advance the queue and bookkeeping exactly once, and start the
       // latency trace for the new item from the transition instant (its audio
       // may start before JS even hears about the completion).
-      if (
-        reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
-        oldId != null &&
-        oldId != newId
-      ) {
+      if (PlaybackDecisions.shouldReportCompletion(reason, oldId, newId)) {
         activeModule?.emitCompletion(oldId)
         newId?.let { PlaybackMetrics.beginLoad(it, preloaded = true) }
       }
@@ -251,6 +251,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onPlayerError(error: PlaybackException) {
       Log.i("SincPlayer", "error code=${error.errorCode} msg=${error.message}")
+      PlaybackMetrics.onEnded()
       activeModule?.emitError(error.message)
       notifyState()
     }

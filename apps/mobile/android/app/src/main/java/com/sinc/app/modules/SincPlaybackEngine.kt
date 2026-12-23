@@ -60,45 +60,51 @@ object SincPlaybackEngine {
         null
       }
 
-    // The player already owns this track: auto-advanced, resumed after a JS
-    // reload, or replayed at the end of the queue. Keep the buffered source.
-    if (currentId == trackId && exo.playerError == null) {
-      if (exo.playbackState == Player.STATE_ENDED) {
-        // A real replay: start a fresh trace and rewind the finished item.
-        PlaybackMetrics.beginLoad(trackId, preloaded = false, nowMs = now)
-        exo.seekTo(0)
-      } else {
-        // Auto-advanced: the trace began at the transition, do not reset it.
-        PlaybackMetrics.beginLoadIfChanged(trackId, preloaded = true, nowMs = now)
+    when (PlaybackDecisions.planLoad(currentId, nextId, trackId, exo.playerError != null)) {
+      // The player already owns this track: auto-advanced, resumed after a JS
+      // reload, or replayed at the end of the queue. Keep the buffered source.
+      PlaybackDecisions.LoadAction.REUSE_CURRENT -> {
+        if (exo.playbackState == Player.STATE_ENDED) {
+          // A real replay: start a fresh trace and rewind the finished item.
+          PlaybackMetrics.beginLoad(trackId, preloaded = false, nowMs = now)
+          exo.seekTo(0)
+        } else {
+          // Auto-advanced: the trace began at the transition, do not reset it.
+          PlaybackMetrics.beginLoadIfChanged(trackId, preloaded = true, nowMs = now)
+          if (exo.playbackState == Player.STATE_READY) PlaybackMetrics.onPrepared()
+        }
+        exo.playWhenReady = true
+        Log.i(TAG, "load reused current track=$trackId")
+        return LoadOutcome(reused = true, preloaded = false)
       }
-      exo.playWhenReady = true
-      Log.i(TAG, "load reused current track=$trackId")
-      return LoadOutcome(reused = true, preloaded = false)
-    }
 
-    // The next track was already prepared by Media3: promote it instead of
-    // rebuilding the source. replaceMediaItem keeps the prepared period when
-    // the URI is unchanged and refreshes metadata/URL otherwise.
-    if (nextId == trackId) {
-      PlaybackMetrics.beginLoad(trackId, preloaded = true, nowMs = now)
-      exo.replaceMediaItem(nextIndex, item)
-      exo.seekToNextMediaItem()
-      exo.playWhenReady = true
-      Log.i(TAG, "load reused preloaded next track=$trackId")
-      return LoadOutcome(reused = true, preloaded = true)
-    }
+      // The next track was already prepared by Media3: promote it instead of
+      // rebuilding the source. replaceMediaItem keeps the prepared period when
+      // the URI is unchanged and refreshes metadata/URL otherwise.
+      PlaybackDecisions.LoadAction.PROMOTE_NEXT -> {
+        PlaybackMetrics.beginLoad(trackId, preloaded = true, nowMs = now)
+        exo.replaceMediaItem(nextIndex, item)
+        exo.seekToNextMediaItem()
+        exo.playWhenReady = true
+        Log.i(TAG, "load reused preloaded next track=$trackId")
+        return LoadOutcome(reused = true, preloaded = true)
+      }
 
-    PlaybackMetrics.beginLoad(trackId, preloaded = false, nowMs = now)
-    exo.setMediaSource(buildSource(context, item, mimeType))
-    exo.prepare()
-    exo.playWhenReady = true
-    Log.i(TAG, "load prepared fresh track=$trackId hls=${isHls(uri, mimeType)}")
-    return LoadOutcome(reused = false, preloaded = false)
+      PlaybackDecisions.LoadAction.REBUILD -> {
+        PlaybackMetrics.beginLoad(trackId, preloaded = false, nowMs = now)
+        exo.setMediaSource(buildSource(context, item, mimeType))
+        exo.prepare()
+        exo.playWhenReady = true
+        Log.i(TAG, "load prepared fresh track=$trackId hls=${isHls(uri, mimeType)}")
+        return LoadOutcome(reused = false, preloaded = false)
+      }
+    }
   }
 
   /**
    * Appends [trackId] after the current item so Media3 can prepare and
-   * pre-buffer it. Idempotent for the same id+URI; replaces a stale next item.
+   * pre-buffer it. Idempotent for the same id+URI; replaces a stale next item
+   * (queue edit, reorder or an expired URL) instead of stacking duplicates.
    */
   fun prepareNext(
     context: Context,
@@ -111,26 +117,35 @@ object SincPlaybackEngine {
     val currentIndex = exo.currentMediaItemIndex
     val currentId = exo.currentMediaItem?.mediaId
     if (currentIndex < 0 || currentId == null) return false
-    // Never queue a duplicate of the playing item: the playlist identity is
-    // the track id and a duplicate would make "current" ambiguous.
-    if (currentId == trackId) return false
 
     val item = buildItem(trackId, uri, metadata)
     val nextIndex = currentIndex + 1
     val existing = if (nextIndex < exo.mediaItemCount) exo.getMediaItemAt(nextIndex) else null
-    if (existing?.mediaId == trackId && existing.localConfiguration?.uri?.toString() == uri) {
-      // Already prepared; preloading continues on its own.
-      return true
+    val action =
+      PlaybackDecisions.planNext(
+        currentId = currentId,
+        nextId = existing?.mediaId,
+        nextUri = existing?.localConfiguration?.uri?.toString(),
+        trackId = trackId,
+        uri = uri,
+      )
+
+    return when (action) {
+      PlaybackDecisions.NextAction.IGNORE -> false
+      PlaybackDecisions.NextAction.KEEP -> true
+      PlaybackDecisions.NextAction.REPLACE,
+      PlaybackDecisions.NextAction.APPEND -> {
+        // Keep exactly [current, next]: drop the stale next item and any
+        // history so the playlist (and its preload pool) cannot grow.
+        while (exo.mediaItemCount > nextIndex) exo.removeMediaItem(exo.mediaItemCount - 1)
+        while (exo.currentMediaItemIndex > 0) exo.removeMediaItem(0)
+
+        PlaybackMetrics.notePreloadStarted(trackId)
+        exo.addMediaSource(buildSource(context, item, mimeType))
+        Log.i(TAG, "prepareNext ${if (action == PlaybackDecisions.NextAction.REPLACE) "replaced" else "queued"} track=$trackId")
+        true
+      }
     }
-
-    // Keep exactly [current, next]: drop the stale next item and any history.
-    while (exo.mediaItemCount > nextIndex) exo.removeMediaItem(exo.mediaItemCount - 1)
-    while (exo.currentMediaItemIndex > 0) exo.removeMediaItem(0)
-
-    PlaybackMetrics.notePreloadStarted(trackId)
-    exo.addMediaSource(buildSource(context, item, mimeType))
-    Log.i(TAG, "prepareNext queued track=$trackId")
-    return true
   }
 
   fun clearNext() {

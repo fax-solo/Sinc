@@ -88,6 +88,12 @@ export interface NativePlayerModule {
   clearNext?(): Promise<void>;
   /** Warms the first bytes of a remote stream into the shared disk cache. */
   preloadStream?(uri: string, mimeType?: string, maxBytes?: number): Promise<boolean>;
+  /** Cancels one background byte warm (its track left the upcoming window). */
+  cancelPreload?(uri: string): Promise<void>;
+  /** Cancels every background byte warm (stop / queue cleared / released). */
+  cancelPreloads?(): Promise<void>;
+  /** Latest latency/rebuffer snapshot; survives a JS reload. */
+  getMetrics?(): Promise<NativePlaybackMetrics | null>;
   play(): Promise<void>;
   pause(): Promise<void>;
   seekTo(positionMs: number): Promise<void>;

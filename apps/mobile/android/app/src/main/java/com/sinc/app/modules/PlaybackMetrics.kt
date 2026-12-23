@@ -14,6 +14,9 @@ object PlaybackMetrics {
   private val trace = LatencyTrace()
   private val preloadStartedAt = ConcurrentHashMap<String, Long>()
 
+  /** Last snapshot sent to JS; survives a JS reload until the next event. */
+  @Volatile private var latest: Map<String, Any>? = null
+
   fun notePreloadStarted(trackId: String, nowMs: Long = SystemClock.elapsedRealtime()) {
     if (preloadStartedAt.size >= 16) preloadStartedAt.clear()
     preloadStartedAt[trackId] = nowMs
@@ -21,6 +24,7 @@ object PlaybackMetrics {
 
   fun beginLoad(trackId: String, preloaded: Boolean, nowMs: Long = SystemClock.elapsedRealtime()) {
     trace.begin(trackId, nowMs, preloaded, preloadStartedAt[trackId] ?: -1L)
+    emit()
   }
 
   /**
@@ -38,13 +42,11 @@ object PlaybackMetrics {
   }
 
   fun onPrepared() {
-    trace.markPrepared(nowMs())
-    emit()
+    if (trace.markPrepared(nowMs())) emit()
   }
 
   fun onFirstPlay() {
-    trace.markFirstPlay(nowMs())
-    emit()
+    if (trace.markFirstPlay(nowMs())) emit()
   }
 
   /**
@@ -59,8 +61,7 @@ object PlaybackMetrics {
       } else {
         0
       }
-    trace.markFirstAudible(now - callbackDelayMs)
-    emit()
+    if (trace.markFirstAudible(now - callbackDelayMs)) emit()
   }
 
   /** Returns true when the event was a real rebuffer rather than initial buffering. */
@@ -70,9 +71,17 @@ object PlaybackMetrics {
     return rebuffer
   }
 
+  /** Emits the final rebuffer duration when a stall closes. */
   fun onBufferingEnd() {
-    trace.markBufferingEnd(nowMs())
+    if (trace.markBufferingEnd(nowMs())) emit()
   }
+
+  /** Final snapshot for the current item (playlist end, stop, error). */
+  fun onEnded() {
+    emit()
+  }
+
+  fun latestMetrics(): Map<String, Any>? = latest
 
   fun snapshotMap(): Map<String, Any>? {
     val snapshot = trace.snapshot(nowMs()) ?: return null
@@ -90,6 +99,7 @@ object PlaybackMetrics {
 
   private fun emit() {
     val metrics = snapshotMap() ?: return
+    latest = metrics
     val summary = metrics.entries.joinToString(" ") { "${it.key}=${it.value}" }
     android.util.Log.i("SincPlayer", "metrics $summary")
     PlaybackService.activeModule?.emitMetrics(metrics)

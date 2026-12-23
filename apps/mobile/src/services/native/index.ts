@@ -80,6 +80,13 @@ function createPlayer(): NativePlayerModule {
       typeof module.preloadStream === 'function'
         ? (uri, mimeType, maxBytes) => module.preloadStream(uri, mimeType ?? null, maxBytes ?? 0)
         : undefined,
+    cancelPreload:
+      typeof module.cancelPreload === 'function'
+        ? (uri: string) => module.cancelPreload(uri)
+        : undefined,
+    cancelPreloads:
+      typeof module.cancelPreloads === 'function' ? () => module.cancelPreloads() : undefined,
+    getMetrics: typeof module.getMetrics === 'function' ? () => module.getMetrics() : undefined,
     play: () => module.play(),
     pause: () => module.pause(),
     seekTo: (positionMs) => module.seekTo(positionMs),

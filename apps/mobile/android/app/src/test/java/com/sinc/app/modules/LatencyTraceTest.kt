@@ -90,4 +90,46 @@ class LatencyTraceTest {
     assertNull(snapshot.prepareMs)
     assertNull(snapshot.playMs)
   }
+
+  @Test
+  fun `play does not imply audible`() {
+    val trace = LatencyTrace()
+    trace.begin("t7", 1_000, preloaded = false, preloadStartedAtMs = -1)
+
+    assertTrue(trace.markFirstPlay(1_200))
+
+    val snapshot = trace.snapshot(1_300)!!
+    assertEquals(200L, snapshot.playMs)
+    // Only the audio output advancing may report audibility.
+    assertNull(snapshot.audibleMs)
+  }
+
+  @Test
+  fun `marks are recorded once and report whether they changed the trace`() {
+    val trace = LatencyTrace()
+    trace.begin("t8", 1_000, preloaded = false, preloadStartedAtMs = -1)
+
+    assertTrue(trace.markPrepared(1_100))
+    assertFalse(trace.markPrepared(1_200))
+    assertTrue(trace.markFirstAudible(1_300))
+    assertFalse(trace.markFirstAudible(1_400))
+
+    val snapshot = trace.snapshot(2_000)!!
+    assertEquals(100L, snapshot.prepareMs)
+    assertEquals(300L, snapshot.audibleMs)
+  }
+
+  @Test
+  fun `closing a rebuffer reports its final duration exactly once`() {
+    val trace = LatencyTrace()
+    trace.begin("t9", 1_000, preloaded = false, preloadStartedAtMs = -1)
+    trace.markFirstAudible(1_100)
+    assertTrue(trace.markBuffering(1_500))
+
+    assertTrue(trace.markBufferingEnd(2_300))
+    assertEquals(800L, trace.snapshot(2_300)!!.rebufferMs)
+    // A second end event (READY + isPlaying both firing) must not double-count.
+    assertFalse(trace.markBufferingEnd(2_500))
+    assertEquals(800L, trace.snapshot(2_500)!!.rebufferMs)
+  }
 }
