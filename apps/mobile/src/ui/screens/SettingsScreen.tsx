@@ -81,16 +81,19 @@ export function SettingsScreen() {
             })}
           >
             <ProfileAvatar size={48} style={{ marginRight: spacing.md }} />
-            <View style={{ flex: 1 }}>
-              <Text style={{ fontSize: 17, fontWeight: '700', color: colors.text }}>
-                {profile.username}
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text
+                numberOfLines={1}
+                style={{ fontSize: 17, fontWeight: '700', color: colors.text }}
+              >
+                {profile.displayName.trim() || profile.username.trim() || 'Your profile'}
               </Text>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 }}>
-                <Text style={{ fontSize: 13, fontWeight: '600', color: colors.accent }}>
-                  {profile.badge}
-                </Text>
-                <Ionicons name="shield-checkmark" size={13} color={colors.accent} />
-              </View>
+              <Text
+                numberOfLines={1}
+                style={{ fontSize: 13, fontWeight: '600', color: colors.accent, marginTop: 2 }}
+              >
+                {profile.username.trim() ? `@${profile.username.trim()}` : 'Set a username'}
+              </Text>
             </View>
             <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
           </Pressable>

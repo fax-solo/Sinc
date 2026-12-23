@@ -428,8 +428,9 @@ export function computeListeningInsights(
     }
   }
 
-  // If few/no rich events exist yet (e.g. legacy listening before event tracking),
-  // supplement play count and estimated minutes from playStats safely without fabricating fake numbers.
+  // Legacy listening recorded before rich events existed still contributes its
+  // real play and completion counts. Duration is never estimated from play
+  // counts: if no duration was recorded, listening time stays unavailable.
   if (inWindowEvents.length === 0 && range === 'all') {
     for (const [, stat] of Object.entries(playStats)) {
       if (stat.lastPlayedAt >= cutoffMs) {
@@ -437,8 +438,6 @@ export function computeListeningInsights(
         completions += stat.completedCount;
       }
     }
-    // Estimated ~3.5 min per recorded play only if positive
-    totalDurationMs = totalPlays * 3.5 * 60 * 1000;
   }
 
   const totalMinutes = Math.round(totalDurationMs / 60000);

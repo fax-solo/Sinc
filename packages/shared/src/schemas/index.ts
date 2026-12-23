@@ -80,6 +80,14 @@ export const UserSettingsSchema = z.object({
   }),
   biometricLock: z.boolean(),
   analyticsEnabled: z.boolean(),
+  // Optional profile presentation that travels with account settings.
+  bio: z.string().max(100).optional(),
+  badge: z.string().max(24).optional(),
+  avatarId: z.string().max(40).optional(),
+  accentColor: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/)
+    .optional(),
 });
 
 export const UserSchema = z.object({

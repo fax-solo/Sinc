@@ -1,9 +1,25 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { AppError, LoginSchema, RefreshSchema, RegisterSchema } from '@sinc/shared';
+import type { AuthService } from './service.js';
+import type { TokenService } from './tokens.js';
+import { authGuard } from '../../plugins/guard.js';
+import type { AuthenticatedRequest } from '../../plugins/guard.js';
+import { DemoService } from './demo.js';
 
-const UpdateProfileSchema = z.object({
-  username: z.string().trim().min(2).max(32).optional(),
+/**
+ * Only profile fields are accepted. Unknown keys (for example a `userId`
+ * supplied by a client) are stripped, and ownership always comes from the
+ * authenticated token in the route handler.
+ */
+export const UpdateMeSchema = z.object({
+  username: z
+    .string()
+    .trim()
+    .min(3, 'Username must be at least 3 characters')
+    .max(32, 'Username must be at most 32 characters')
+    .regex(/^[a-zA-Z0-9_]+$/, 'Username may only contain letters, numbers and underscores')
+    .optional(),
   displayName: z.string().trim().max(40).nullable().optional(),
   avatarUrl: z
     .string()
@@ -26,11 +42,6 @@ const UpdateProfileSchema = z.object({
     .partial()
     .optional(),
 });
-import type { AuthService } from './service.js';
-import type { TokenService } from './tokens.js';
-import { authGuard } from '../../plugins/guard.js';
-import type { AuthenticatedRequest } from '../../plugins/guard.js';
-import { DemoService } from './demo.js';
 
 function parseBody<T>(schema: z.ZodType<T>, body: unknown): T {
   const parsed = schema.safeParse(body);
@@ -82,7 +93,7 @@ export function registerAuthRoutes(
 
   app.patch('/auth/me', { preHandler: guard }, async (request) => {
     const { userId } = (request as AuthenticatedRequest).auth;
-    const data = parseBody(UpdateProfileSchema, request.body);
+    const data = parseBody(UpdateMeSchema, request.body);
     return authService.updateProfile(userId, data);
   });
 }

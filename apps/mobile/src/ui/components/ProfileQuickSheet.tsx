@@ -3,13 +3,12 @@ import { Modal, Pressable, ScrollView, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useState } from 'react';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from './Text';
 import { colors, radii, spacing } from '../theme';
 import { useProfileStore } from '../../features/profile/profileStore';
 import { ProfileAvatar } from './ProfileAvatar';
 import type { RootStackParamList } from '../../app/navigation/types';
-import { LogOutModal } from './LogOutModal';
 
 interface ProfileQuickSheetProps {
   visible: boolean;
@@ -18,8 +17,9 @@ interface ProfileQuickSheetProps {
 
 export function ProfileQuickSheet({ visible, onClose }: ProfileQuickSheetProps) {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const profile = useProfileStore();
-  const [logOutModalVisible, setLogOutModalVisible] = useState(false);
+  const insets = useSafeAreaInsets();
+  const username = useProfileStore((state) => state.username);
+  const displayName = useProfileStore((state) => state.displayName);
 
   const navigateTo = (
     screen: keyof RootStackParamList,
@@ -46,7 +46,7 @@ export function ProfileQuickSheet({ visible, onClose }: ProfileQuickSheetProps) 
               borderTopRightRadius: radii.xxl,
               paddingTop: spacing.md,
               paddingHorizontal: spacing.lg,
-              paddingBottom: spacing.xxl,
+              paddingBottom: insets.bottom + spacing.lg,
               maxHeight: '85%',
             }}
           >
@@ -65,6 +65,10 @@ export function ProfileQuickSheet({ visible, onClose }: ProfileQuickSheetProps) 
             {/* User Header */}
             <Pressable
               onPress={() => navigateTo('EditProfile')}
+              accessibilityRole="button"
+              accessibilityLabel={
+                username ? `Edit profile for ${displayName || username}` : 'Create your profile'
+              }
               style={{
                 flexDirection: 'row',
                 alignItems: 'center',
@@ -75,16 +79,19 @@ export function ProfileQuickSheet({ visible, onClose }: ProfileQuickSheetProps) 
               }}
             >
               <ProfileAvatar size={52} style={{ marginRight: spacing.md }} />
-              <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 18, fontWeight: '800', color: colors.text }}>
-                  {profile.username}
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text
+                  numberOfLines={1}
+                  style={{ fontSize: 18, fontWeight: '800', color: colors.text }}
+                >
+                  {displayName.trim() || username.trim() || 'Your profile'}
                 </Text>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 }}>
-                  <Text style={{ fontSize: 13, fontWeight: '600', color: colors.accent }}>
-                    {profile.badge}
-                  </Text>
-                  <Ionicons name="shield-checkmark" size={13} color={colors.accent} />
-                </View>
+                <Text
+                  numberOfLines={1}
+                  style={{ fontSize: 13, fontWeight: '600', color: colors.accent, marginTop: 2 }}
+                >
+                  {username.trim() ? `@${username.trim()}` : 'Set a username'}
+                </Text>
               </View>
               <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
             </Pressable>
@@ -142,43 +149,10 @@ export function ProfileQuickSheet({ visible, onClose }: ProfileQuickSheetProps) 
                 onPress={() => navigateTo('About')}
               />
 
-              {/* Log Out Button */}
-              <Pressable
-                onPress={() => setLogOutModalVisible(true)}
-                style={({ pressed }) => ({
-                  marginTop: spacing.md,
-                  minHeight: 52,
-                  borderRadius: radii.md,
-                  backgroundColor: 'rgba(255, 91, 101, 0.12)',
-                  borderWidth: 1,
-                  borderColor: 'rgba(255, 91, 101, 0.25)',
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: spacing.sm,
-                  opacity: pressed ? 0.7 : 1,
-                })}
-              >
-                <Ionicons name="log-out-outline" size={18} color={colors.error} />
-                <Text style={{ fontSize: 15, fontWeight: '700', color: colors.error }}>
-                  Log Out
-                </Text>
-              </Pressable>
             </ScrollView>
           </View>
         </View>
       </Modal>
-
-      {/* Confirmation Modal */}
-      <LogOutModal
-        visible={logOutModalVisible}
-        onCancel={() => setLogOutModalVisible(false)}
-        onConfirm={() => {
-          setLogOutModalVisible(false);
-          onClose();
-          profile.resetProfile();
-        }}
-      />
     </>
   );
 }

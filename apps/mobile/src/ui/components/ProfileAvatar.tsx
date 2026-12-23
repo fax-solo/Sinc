@@ -5,6 +5,7 @@ import {
   resolveProfileAvatarUri,
   useProfileStore,
 } from '../../features/profile/profileStore';
+import { Text } from './Text';
 
 interface ProfileAvatarProps {
   size: number;
@@ -20,9 +21,9 @@ interface ProfileAvatarProps {
 
 /**
  * The single avatar renderer for the whole app. Uses the custom profile photo
- * when one is set, falls back to the chosen preset, and falls back again if the
- * custom URI cannot be loaded (deleted file, dead link) instead of showing a
- * blank circle.
+ * when one is set, falls back to the chosen preset, and falls back again to the
+ * profile initial if even the preset cannot be loaded (offline, dead link)
+ * instead of showing a blank circle.
  */
 export function ProfileAvatar({
   size,
@@ -43,8 +44,15 @@ export function ProfileAvatar({
     avatarId: effectiveAvatarId,
     customAvatarUri: effectiveCustomUri,
   });
-  const [failedUris, setFailedUris] = useState<ReadonlySet<string>>(new Set());
-  const source = failedUris.has(uri) ? preset.url : uri;
+  // Tracks failures for the currently requested avatar only, so switching to a
+  // new photo starts clean instead of inheriting an old failure.
+  const [failure, setFailure] = useState<{ uri: string; presetFailed: boolean } | null>(null);
+  const currentFailure = failure && failure.uri === uri ? failure : null;
+  const source = currentFailure ? preset.url : uri;
+  const showInitial = currentFailure?.presetFailed ?? false;
+  const initial = (profile.displayName.trim() || profile.username.trim() || 'S')
+    .charAt(0)
+    .toUpperCase();
 
   return (
     <View
@@ -61,15 +69,43 @@ export function ProfileAvatar({
         style,
       ]}
     >
-      <Image
-        source={{ uri: source }}
-        resizeMode="cover"
-        style={{ width: '100%', height: '100%' }}
-        onError={() => {
-          if (source === preset.url) return;
-          setFailedUris((previous) => new Set(previous).add(uri));
-        }}
-      />
+      {showInitial ? (
+        <View
+          style={{
+            position: 'absolute',
+            top: 0,
+            right: 0,
+            bottom: 0,
+            left: 0,
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <Text
+            style={{
+              fontSize: Math.max(14, Math.round(size * 0.36)),
+              fontWeight: '800',
+              color: '#FFFFFF',
+            }}
+          >
+            {initial}
+          </Text>
+        </View>
+      ) : (
+        <Image
+          source={{ uri: source }}
+          resizeMode="cover"
+          style={{ width: '100%', height: '100%' }}
+          onError={() => {
+            setFailure((previous) => {
+              if (!previous || previous.uri !== uri) {
+                return { uri, presetFailed: source === preset.url };
+              }
+              return { uri, presetFailed: true };
+            });
+          }}
+        />
+      )}
       {children}
     </View>
   );

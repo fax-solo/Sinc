@@ -634,6 +634,7 @@ function isFreshDeviceState(): boolean {
   // timestamp rather than a choice the user made.
   const profileUntouched =
     profile.username === DEFAULT_PROFILE.username &&
+    profile.displayName === DEFAULT_PROFILE.displayName &&
     profile.bio === DEFAULT_PROFILE.bio &&
     profile.avatarId === DEFAULT_PROFILE.avatarId &&
     !profile.customAvatarUri &&

@@ -34,7 +34,7 @@ import {
   useNotificationStore,
   type AppNotification,
 } from '../../features/notifications/notificationStore';
-import { useAuthStore, LOCAL_USER } from '../../features/auth/authStore';
+import { getLocalUser, useAuthStore } from '../../features/auth/authStore';
 import { DEFAULT_PROFILE, useProfileStore } from '../../features/profile/profileStore';
 import {
   usePersonalizationStore,
@@ -225,7 +225,7 @@ function resetLocalState(): void {
   useSearchStore.setState({ query: '', type: 'all', recentSearches: [] });
   useNotificationStore.setState({ notifications: [] });
   useAuthStore.setState({
-    user: LOCAL_USER,
+    user: getLocalUser(),
     accessToken: null,
     refreshToken: null,
     status: 'signedIn',

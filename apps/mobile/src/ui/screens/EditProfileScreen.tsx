@@ -1,4 +1,4 @@
-import { useState, type ComponentProps } from 'react';
+import { useRef, useState, type ComponentProps } from 'react';
 import { Image, Pressable, ScrollView, TextInput, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import { useNavigation } from '@react-navigation/native';
@@ -6,14 +6,14 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '../components/Text';
 import { colors, radii, spacing } from '../theme';
 import {
-  ACCENT_COLORS,
   AVATAR_PRESETS,
-  BADGE_PRESETS,
   isValidAvatarUrl,
-  MAX_BADGE_LENGTH,
   MAX_BIO_LENGTH,
+  MAX_DISPLAY_NAME_LENGTH,
   MAX_USERNAME_LENGTH,
+  normalizeUsername,
   useProfileStore,
+  validateProfileDraft,
 } from '../../features/profile/profileStore';
 import { ProfileAvatar } from '../components/ProfileAvatar';
 import { nativeBridge } from '../../services/native';
@@ -25,20 +25,29 @@ import {
 } from '../../services/backup/backupService';
 import { ConfirmDialog, toast } from '../components/Overlays';
 
+interface FieldErrors {
+  username?: string;
+  displayName?: string;
+  bio?: string;
+}
+
 export function EditProfileScreen() {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
 
   const profile = useProfileStore();
   const [username, setUsername] = useState(profile.username);
+  const [displayName, setDisplayName] = useState(profile.displayName);
   const [bio, setBio] = useState(profile.bio);
-  const [badge, setBadge] = useState(profile.badge);
-  const [accentColor, setAccentColor] = useState(profile.accentColor);
   const [selectedAvatarId, setSelectedAvatarId] = useState(profile.avatarId);
   const [customAvatarUrl, setCustomAvatarUrl] = useState(profile.customAvatarUri ?? '');
   const [showCustomAvatar, setShowCustomAvatar] = useState(Boolean(profile.customAvatarUri));
+  const [errors, setErrors] = useState<FieldErrors>({});
   const [backupPromptVisible, setBackupPromptVisible] = useState(false);
+  const [resetPromptVisible, setResetPromptVisible] = useState(false);
   const [saveInProgress, setSaveInProgress] = useState(false);
+  // Ref guard closes the gap between a tap and the disabled re-render.
+  const saveInFlight = useRef(false);
 
   const trimmedCustomUrl = customAvatarUrl.trim();
   const customUrlInvalid = trimmedCustomUrl.length > 0 && !isValidAvatarUrl(trimmedCustomUrl);
@@ -59,6 +68,7 @@ export function EditProfileScreen() {
   };
 
   const finishAfterBackup = (message: string, tone: 'success' | 'default' | 'error') => {
+    saveInFlight.current = false;
     setSaveInProgress(false);
     setBackupPromptVisible(false);
     toast(message, tone);
@@ -70,52 +80,97 @@ export function EditProfileScreen() {
     if (res.success) {
       finishAfterBackup('Profile updated and backed up', 'success');
     } else if (res.errorCode === 'STORAGE_PERMISSION_REQUIRED') {
+      saveInFlight.current = false;
       setSaveInProgress(false);
       setBackupPromptVisible(true);
     } else {
-      finishAfterBackup('Profile updated, but the backup could not be saved', 'error');
+      finishAfterBackup('Profile updated, but the backup could not be saved', 'default');
     }
   };
 
   const handleSave = async () => {
-    if (saveInProgress) return;
+    if (saveInFlight.current) return;
+
+    const draftErrors = validateProfileDraft(
+      { username, displayName, bio },
+      { currentUsername: profile.username }
+    );
+    if (Object.keys(draftErrors).length > 0) {
+      setErrors(draftErrors);
+      toast(
+        draftErrors.username ??
+          draftErrors.displayName ??
+          draftErrors.bio ??
+          'Check your profile details',
+        'error'
+      );
+      return;
+    }
     if (customUrlInvalid) {
       toast('Enter a valid http://, https://, or file:// image URI', 'error');
       return;
     }
+
+    setErrors({});
+    saveInFlight.current = true;
     setSaveInProgress(true);
-    profile.updateProfile({
-      username: (username.trim() || 'Solo').slice(0, MAX_USERNAME_LENGTH),
-      bio: (bio.trim() || 'Music Lover 🎵').slice(0, MAX_BIO_LENGTH),
-      badge: badge.trim().slice(0, MAX_BADGE_LENGTH),
-      accentColor,
-      avatarId: selectedAvatarId,
-      customAvatarUri: trimmedCustomUrl || undefined,
-    });
-    const access = await getBackupStorageAccess();
-    if (access && !access.granted) {
+
+    // Local profile is authoritative on this device. Empty optional fields are
+    // stored as empty (cleared), while the username can never be blank here
+    // because it was validated above.
+    try {
+      profile.updateProfile({
+        username: normalizeUsername(username),
+        displayName: displayName.trim().slice(0, MAX_DISPLAY_NAME_LENGTH),
+        bio: bio.trim().slice(0, MAX_BIO_LENGTH),
+        avatarId: selectedAvatarId,
+        customAvatarUri: trimmedCustomUrl || undefined,
+      });
+    } catch {
+      saveInFlight.current = false;
       setSaveInProgress(false);
-      setBackupPromptVisible(true);
+      toast('Could not save your profile. Please try again.', 'error');
       return;
     }
-    await saveBackupAndFinish();
+
+    try {
+      const access = await getBackupStorageAccess();
+      if (access && !access.granted) {
+        saveInFlight.current = false;
+        setSaveInProgress(false);
+        setBackupPromptVisible(true);
+        return;
+      }
+      await saveBackupAndFinish();
+    } catch {
+      saveInFlight.current = false;
+      setSaveInProgress(false);
+      toast('Profile updated, but the backup could not be saved', 'default');
+      navigation.goBack();
+    }
   };
 
   const handleAllowBackupAccess = async () => {
+    if (saveInFlight.current) return;
+    saveInFlight.current = true;
     setBackupPromptVisible(false);
     setSaveInProgress(true);
-    const granted = await requestBackupStorageAccess();
-    if (granted) {
-      await saveBackupAndFinish();
-      return;
-    }
-    const res = await saveBackupWithPicker();
-    if (res.success) {
-      finishAfterBackup('Profile updated and backup saved to the selected file', 'success');
-    } else if (res.cancelled) {
-      finishAfterBackup('Profile updated. Recovery backup was not saved.', 'default');
-    } else {
-      finishAfterBackup('Profile updated, but the backup could not be saved', 'error');
+    try {
+      const granted = await requestBackupStorageAccess();
+      if (granted) {
+        await saveBackupAndFinish();
+        return;
+      }
+      const res = await saveBackupWithPicker();
+      if (res.success) {
+        finishAfterBackup('Profile updated and backup saved to the selected file', 'success');
+      } else if (res.cancelled) {
+        finishAfterBackup('Profile updated. Recovery backup was not saved.', 'default');
+      } else {
+        finishAfterBackup('Profile updated, but the backup could not be saved', 'default');
+      }
+    } catch {
+      finishAfterBackup('Profile updated, but the backup could not be saved', 'default');
     }
   };
 
@@ -127,17 +182,20 @@ export function EditProfileScreen() {
   };
 
   const handleReset = () => {
+    setResetPromptVisible(false);
     profile.resetProfile();
     const fresh = useProfileStore.getState();
     setUsername(fresh.username);
+    setDisplayName(fresh.displayName);
     setBio(fresh.bio);
-    setBadge(fresh.badge);
-    setAccentColor(fresh.accentColor);
     setSelectedAvatarId(fresh.avatarId);
     setCustomAvatarUrl('');
     setShowCustomAvatar(false);
-    toast('Profile reset to defaults', 'default');
+    setErrors({});
+    toast('Profile reset', 'default');
   };
+
+  const accentColor = profile.accentColor || colors.accent;
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
@@ -155,6 +213,8 @@ export function EditProfileScreen() {
         <Pressable
           onPress={() => navigation.goBack()}
           hitSlop={12}
+          accessibilityRole="button"
+          accessibilityLabel="Go back"
           style={({ pressed }) => ({
             width: 40,
             height: 40,
@@ -167,7 +227,7 @@ export function EditProfileScreen() {
         >
           <Ionicons name="chevron-back" size={20} color={colors.text} />
         </Pressable>
-        <Text variant="headline">Edit Profile</Text>
+        <Text style={{ fontSize: 18, fontWeight: '700', color: colors.text }}>Edit Profile</Text>
         <View style={{ width: 40 }} />
       </View>
 
@@ -177,13 +237,14 @@ export function EditProfileScreen() {
           paddingBottom: insets.bottom + spacing.xxl,
         }}
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
       >
-        {/* Avatar Display with Camera Button */}
+        {/* Avatar */}
         <View style={{ alignItems: 'center', marginVertical: spacing.lg }}>
           <View style={{ position: 'relative' }}>
             <ProfileAvatar
-              size={108}
-              borderWidth={3}
+              size={96}
+              borderWidth={2}
               borderColor={accentColor}
               avatarId={selectedAvatarId}
               customAvatarUri={customAvatarUrl}
@@ -195,11 +256,11 @@ export function EditProfileScreen() {
               accessibilityLabel="Choose profile photo"
               style={({ pressed }) => ({
                 position: 'absolute',
-                bottom: 2,
-                right: 2,
-                width: 32,
-                height: 32,
-                borderRadius: 16,
+                bottom: 0,
+                right: 0,
+                width: 30,
+                height: 30,
+                borderRadius: 15,
                 backgroundColor: accentColor,
                 borderWidth: 2,
                 borderColor: colors.background,
@@ -208,7 +269,7 @@ export function EditProfileScreen() {
                 opacity: pressed ? 0.8 : 1,
               })}
             >
-              <Ionicons name="camera" size={16} color={colors.onAccent} />
+              <Ionicons name="camera" size={15} color={colors.onAccent} />
             </Pressable>
           </View>
           <View
@@ -250,93 +311,51 @@ export function EditProfileScreen() {
           </Text>
         </View>
 
-        {/* Username Field */}
-        <View style={{ marginBottom: spacing.lg }}>
-          <View
-            style={{
-              flexDirection: 'row',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              marginBottom: spacing.xs,
-            }}
-          >
-            <Text variant="caption" style={{ color: colors.textSecondary }}>
-              Username
-            </Text>
-            <Text variant="caption" style={{ color: colors.textMuted }}>
-              {username.length}/{MAX_USERNAME_LENGTH}
-            </Text>
-          </View>
-          <View
-            style={{
-              backgroundColor: colors.card,
-              borderRadius: radii.md,
-              borderWidth: 1,
-              borderColor: colors.borderSoft,
-              paddingHorizontal: spacing.md,
-              paddingVertical: spacing.sm,
-            }}
-          >
-            <TextInput
-              value={username}
-              onChangeText={(text) => setUsername(text.slice(0, MAX_USERNAME_LENGTH))}
-              placeholder="Username"
-              placeholderTextColor={colors.textMuted}
-              style={{
-                color: colors.text,
-                fontSize: 16,
-                fontWeight: '600',
-                padding: 0,
-              }}
-            />
-          </View>
-        </View>
+        {/* Username */}
+        <ProfileField
+          label="Username"
+          value={username}
+          onChangeText={(text) => {
+            setUsername(text.slice(0, MAX_USERNAME_LENGTH));
+            if (errors.username) setErrors((prev) => ({ ...prev, username: undefined }));
+          }}
+          placeholder="your_handle"
+          maxLength={MAX_USERNAME_LENGTH}
+          error={errors.username}
+          helper="Letters, numbers and underscores. Shown as @username."
+          autoCapitalize="none"
+          autoCorrect={false}
+        />
 
-        {/* Bio Field */}
-        <View style={{ marginBottom: spacing.lg }}>
-          <View
-            style={{
-              flexDirection: 'row',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              marginBottom: spacing.xs,
-            }}
-          >
-            <Text variant="caption" style={{ color: colors.textSecondary }}>
-              Bio
-            </Text>
-            <Text variant="caption" style={{ color: colors.textMuted }}>
-              {bio.length}/100
-            </Text>
-          </View>
-          <View
-            style={{
-              backgroundColor: colors.card,
-              borderRadius: radii.md,
-              borderWidth: 1,
-              borderColor: colors.borderSoft,
-              paddingHorizontal: spacing.md,
-              paddingVertical: spacing.sm,
-            }}
-          >
-            <TextInput
-              value={bio}
-              onChangeText={(text) => setBio(text.slice(0, 100))}
-              placeholder="Music Lover 🎵"
-              placeholderTextColor={colors.textMuted}
-              multiline
-              numberOfLines={2}
-              style={{
-                color: colors.text,
-                fontSize: 15,
-                padding: 0,
-                minHeight: 44,
-              }}
-            />
-          </View>
-        </View>
+        {/* Display name */}
+        <ProfileField
+          label="Display name"
+          value={displayName}
+          onChangeText={(text) => {
+            setDisplayName(text.slice(0, MAX_DISPLAY_NAME_LENGTH));
+            if (errors.displayName) setErrors((prev) => ({ ...prev, displayName: undefined }));
+          }}
+          placeholder="Your name"
+          maxLength={MAX_DISPLAY_NAME_LENGTH}
+          error={errors.displayName}
+          helper="Optional. Shown above your username."
+        />
 
-        {/* Avatar Preset Selection */}
+        {/* Bio */}
+        <ProfileField
+          label="Bio"
+          value={bio}
+          onChangeText={(text) => {
+            setBio(text.slice(0, MAX_BIO_LENGTH));
+            if (errors.bio) setErrors((prev) => ({ ...prev, bio: undefined }));
+          }}
+          placeholder="Tell people what you listen to"
+          maxLength={MAX_BIO_LENGTH}
+          error={errors.bio}
+          multiline
+        />
+
+        {/* Avatar presets */}
         <View style={{ marginBottom: spacing.lg }}>
           <Text variant="caption" style={{ marginBottom: spacing.sm, color: colors.textSecondary }}>
             Avatar
@@ -355,6 +374,8 @@ export function EditProfileScreen() {
                     setSelectedAvatarId(preset.id);
                     setCustomAvatarUrl('');
                   }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Avatar ${preset.name}`}
                   style={({ pressed }) => ({
                     opacity: pressed ? 0.8 : 1,
                   })}
@@ -362,8 +383,8 @@ export function EditProfileScreen() {
                   <Image
                     source={{ uri: preset.url }}
                     style={{
-                      width: 68,
-                      height: 68,
+                      width: 64,
+                      height: 64,
                       borderRadius: radii.md,
                       backgroundColor: preset.backgroundColor,
                       borderWidth: isSelected ? 3 : 1,
@@ -378,8 +399,8 @@ export function EditProfileScreen() {
               accessibilityRole="button"
               accessibilityLabel="Use custom avatar URL"
               style={({ pressed }) => ({
-                width: 68,
-                height: 68,
+                width: 64,
+                height: 64,
                 borderRadius: radii.md,
                 backgroundColor: colors.card,
                 borderWidth: showCustomAvatar || trimmedCustomUrl ? 2 : 1,
@@ -418,7 +439,12 @@ export function EditProfileScreen() {
                   style={{ flex: 1, color: colors.text, fontSize: 14, padding: 0 }}
                 />
                 {customAvatarUrl ? (
-                  <Pressable onPress={() => setCustomAvatarUrl('')} hitSlop={8}>
+                  <Pressable
+                    onPress={() => setCustomAvatarUrl('')}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel="Clear image URL"
+                  >
                     <Ionicons name="close-circle" size={18} color={colors.textMuted} />
                   </Pressable>
                 ) : null}
@@ -453,115 +479,13 @@ export function EditProfileScreen() {
           ) : null}
         </View>
 
-        {/* Badge / Status Picker */}
-        <View style={{ marginBottom: spacing.lg }}>
-          <View
-            style={{
-              flexDirection: 'row',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              marginBottom: spacing.xs,
-            }}
-          >
-            <Text variant="caption" style={{ color: colors.textSecondary }}>
-              Badge
-            </Text>
-            <Text variant="caption" style={{ color: colors.textMuted }}>
-              {badge.length}/{MAX_BADGE_LENGTH}
-            </Text>
-          </View>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={{ gap: spacing.xs, marginBottom: spacing.sm }}
-          >
-            {BADGE_PRESETS.map((preset) => {
-              const active = badge.trim() === preset;
-              return (
-                <Pressable
-                  key={preset}
-                  onPress={() => setBadge(active ? '' : preset)}
-                  style={({ pressed }) => ({
-                    paddingHorizontal: 12,
-                    paddingVertical: 6,
-                    borderRadius: radii.full,
-                    backgroundColor: active ? `${accentColor}28` : colors.card,
-                    borderWidth: 1,
-                    borderColor: active ? accentColor : colors.borderSoft,
-                    opacity: pressed ? 0.75 : 1,
-                  })}
-                >
-                  <Text
-                    style={{
-                      fontSize: 12,
-                      fontWeight: '700',
-                      color: active ? accentColor : colors.textSecondary,
-                    }}
-                  >
-                    {preset}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-          <View
-            style={{
-              backgroundColor: colors.card,
-              borderRadius: radii.md,
-              borderWidth: 1,
-              borderColor: colors.borderSoft,
-              paddingHorizontal: spacing.md,
-              paddingVertical: spacing.sm,
-            }}
-          >
-            <TextInput
-              value={badge}
-              onChangeText={(text) => setBadge(text.slice(0, MAX_BADGE_LENGTH))}
-              placeholder="Custom badge (optional)"
-              placeholderTextColor={colors.textMuted}
-              style={{ color: colors.text, fontSize: 14, padding: 0 }}
-            />
-          </View>
-        </View>
-
-        {/* Accent Color Selection */}
-        <View style={{ marginBottom: spacing.xl }}>
-          <Text variant="caption" style={{ marginBottom: spacing.sm, color: colors.textSecondary }}>
-            Accent Color
-          </Text>
-          <View style={{ flexDirection: 'row', gap: spacing.md, flexWrap: 'wrap' }}>
-            {ACCENT_COLORS.map((swatch) => {
-              const isSelected = accentColor.toLowerCase() === swatch.color.toLowerCase();
-              return (
-                <Pressable
-                  key={swatch.id}
-                  onPress={() => setAccentColor(swatch.color)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Accent color ${swatch.label}`}
-                  style={({ pressed }) => ({
-                    width: 40,
-                    height: 40,
-                    borderRadius: 20,
-                    backgroundColor: swatch.color,
-                    borderWidth: isSelected ? 3 : 1,
-                    borderColor: isSelected ? colors.text : colors.borderSoft,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    opacity: pressed ? 0.8 : 1,
-                  })}
-                >
-                  {isSelected ? <Ionicons name="checkmark" size={18} color="#000" /> : null}
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
-
-        {/* Buttons */}
-        <View style={{ gap: spacing.md, marginTop: spacing.md }}>
+        {/* Actions */}
+        <View style={{ gap: spacing.md, marginTop: spacing.sm }}>
           <Pressable
             onPress={() => void handleSave()}
             disabled={saveInProgress}
+            accessibilityRole="button"
+            accessibilityLabel={saveInProgress ? 'Saving profile' : 'Save profile changes'}
             style={({ pressed }) => ({
               backgroundColor: accentColor,
               borderRadius: radii.full,
@@ -578,6 +502,8 @@ export function EditProfileScreen() {
 
           <Pressable
             onPress={() => navigation.goBack()}
+            accessibilityRole="button"
+            accessibilityLabel="Cancel editing"
             style={({ pressed }) => ({
               paddingVertical: 14,
               alignItems: 'center',
@@ -591,7 +517,9 @@ export function EditProfileScreen() {
           </Pressable>
 
           <Pressable
-            onPress={handleReset}
+            onPress={() => setResetPromptVisible(true)}
+            accessibilityRole="button"
+            accessibilityLabel="Reset profile"
             style={({ pressed }) => ({
               paddingVertical: 10,
               alignItems: 'center',
@@ -600,7 +528,7 @@ export function EditProfileScreen() {
             })}
           >
             <Text style={{ color: colors.textMuted, fontSize: 13, fontWeight: '600' }}>
-              Reset to Defaults
+              Reset profile
             </Text>
           </Pressable>
         </View>
@@ -615,6 +543,99 @@ export function EditProfileScreen() {
         onConfirm={() => void handleAllowBackupAccess()}
         onCancel={handleSkipBackupPrompt}
       />
+
+      <ConfirmDialog
+        visible={resetPromptVisible}
+        title="Reset profile?"
+        message="This clears your username, display name, bio and avatar on this device. Your library, playlists and listening history are kept."
+        confirmLabel="Reset"
+        cancelLabel="Cancel"
+        onConfirm={handleReset}
+        onCancel={() => setResetPromptVisible(false)}
+      />
+    </View>
+  );
+}
+
+function ProfileField({
+  label,
+  value,
+  onChangeText,
+  placeholder,
+  maxLength,
+  error,
+  helper,
+  multiline,
+  autoCapitalize,
+  autoCorrect,
+}: {
+  label: string;
+  value: string;
+  onChangeText: (text: string) => void;
+  placeholder: string;
+  maxLength: number;
+  error?: string;
+  helper?: string;
+  multiline?: boolean;
+  autoCapitalize?: 'none' | 'sentences' | 'words' | 'characters';
+  autoCorrect?: boolean;
+}) {
+  return (
+    <View style={{ marginBottom: spacing.lg }}>
+      <View
+        style={{
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          marginBottom: spacing.xs,
+        }}
+      >
+        <Text variant="caption" style={{ color: colors.textSecondary }}>
+          {label}
+        </Text>
+        <Text variant="caption" style={{ color: colors.textMuted }}>
+          {value.length}/{maxLength}
+        </Text>
+      </View>
+      <View
+        style={{
+          backgroundColor: colors.card,
+          borderRadius: radii.md,
+          borderWidth: 1,
+          borderColor: error ? colors.error : colors.borderSoft,
+          paddingHorizontal: spacing.md,
+          paddingVertical: spacing.sm,
+        }}
+      >
+        <TextInput
+          value={value}
+          onChangeText={onChangeText}
+          placeholder={placeholder}
+          placeholderTextColor={colors.textMuted}
+          maxLength={maxLength}
+          multiline={multiline}
+          autoCapitalize={autoCapitalize}
+          autoCorrect={autoCorrect}
+          accessibilityLabel={label}
+          style={{
+            color: colors.text,
+            fontSize: 15,
+            fontWeight: '600',
+            padding: 0,
+            minHeight: multiline ? 44 : undefined,
+            textAlignVertical: multiline ? 'top' : 'center',
+          }}
+        />
+      </View>
+      {error ? (
+        <Text variant="caption" style={{ color: colors.error, marginTop: 4 }}>
+          {error}
+        </Text>
+      ) : helper ? (
+        <Text variant="caption" style={{ color: colors.textMuted, marginTop: 4 }}>
+          {helper}
+        </Text>
+      ) : null}
     </View>
   );
 }

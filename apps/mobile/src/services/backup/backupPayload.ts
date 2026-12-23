@@ -204,6 +204,7 @@ export function pickProfileFields(profile: UserProfileData): UserProfileData {
   const avatarUri = profile.customAvatarUri?.trim();
   return {
     username: profile.username,
+    displayName: profile.displayName,
     bio: profile.bio,
     avatarId: profile.avatarId,
     // Only portable URLs belong in the profile payload; a restored custom
@@ -259,6 +260,7 @@ function normalizeProfile(raw: unknown): BackupProfile {
   return {
     id: pickString(source.id, 'local'),
     username: pickString(source.username, defaults.username),
+    displayName: pickString(source.displayName, defaults.displayName),
     bio: pickString(source.bio, defaults.bio),
     avatarId: pickString(source.avatarId, defaults.avatarId),
     customAvatarUri: safeCustomAvatarUri ?? legacyAvatarUrl,

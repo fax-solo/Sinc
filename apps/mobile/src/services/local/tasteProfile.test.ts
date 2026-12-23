@@ -300,4 +300,13 @@ describe('tasteProfile', () => {
     expect(insights30d.playCount).toBe(2);
     expect(insights30d.topArtists).toHaveLength(2);
   });
+
+  it('reports legacy play counts without estimating listening time', () => {
+    const playStats = { t1: { count: 10, completedCount: 4, lastPlayedAt: NOW - 1000 } };
+    const result = computeListeningInsights([], playStats, 'all', NOW);
+    // Counts are real recorded history...
+    expect(result.playCount).toBe(10);
+    // ...but duration was never recorded, so it must stay 0 (not 10 × 3.5 min).
+    expect(result.totalMinutes).toBe(0);
+  });
 });

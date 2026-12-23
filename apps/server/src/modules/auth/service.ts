@@ -52,21 +52,36 @@ export class AuthService {
 
   async register(input: RegisterInput, userAgent?: string, ip?: string): Promise<AuthResponse> {
     const existing = await prisma.user.findFirst({
-      where: { OR: [{ email: input.email }, { username: input.username }] },
+      where: {
+        OR: [
+          { email: input.email },
+          { username: { equals: input.username, mode: 'insensitive' } },
+        ],
+      },
       select: { id: true },
     });
     if (existing) {
       throw new ConflictError('An account with this email or username already exists');
     }
 
-    const user = await prisma.user.create({
-      data: {
-        email: input.email,
-        username: input.username,
-        displayName: input.displayName ?? null,
-        passwordHash: await hashPassword(input.password),
-      },
-    });
+    let user: User;
+    try {
+      user = await prisma.user.create({
+        data: {
+          email: input.email,
+          username: input.username,
+          displayName: input.displayName ?? null,
+          passwordHash: await hashPassword(input.password),
+        },
+      });
+    } catch (error) {
+      // A concurrent registration can still lose the race against the unique
+      // constraint; surface it as a normal conflict instead of a 500.
+      if (isUniqueConstraintError(error)) {
+        throw new ConflictError('An account with this email or username already exists');
+      }
+      throw error;
+    }
 
     return this.establishSession(user, userAgent, ip);
   }
@@ -157,13 +172,19 @@ export class AuthService {
     return toCanonicalUser(user);
   }
 
+  /**
+   * Updates the profile of the authenticated user. `userId` must come from the
+   * verified access token; this method never reads an owner id from the body.
+   */
   async updateProfile(userId: string, input: UpdateProfileInput): Promise<CanonicalUser> {
     const existing = await prisma.user.findUnique({ where: { id: userId } });
     if (!existing) throw new AuthenticationError('User not found');
 
     if (input.username !== undefined && input.username !== existing.username) {
-      const taken = await prisma.user.findUnique({
-        where: { username: input.username },
+      // The database unique index is case-sensitive, so "Alex" and "alex"
+      // would otherwise both be allowed. Compare case-insensitively here.
+      const taken = await prisma.user.findFirst({
+        where: { username: { equals: input.username, mode: 'insensitive' } },
         select: { id: true },
       });
       if (taken && taken.id !== userId) {
@@ -179,19 +200,33 @@ export class AuthService {
         : {};
     const mergedSettings =
       input.settings !== undefined ? { ...currentSettings, ...input.settings } : undefined;
+    // An empty display name means "no display name", not an empty label.
+    const displayName =
+      input.displayName === undefined
+        ? undefined
+        : input.displayName === null || input.displayName.trim() === ''
+          ? null
+          : input.displayName.trim();
 
-    const updated = await prisma.user.update({
-      where: { id: userId },
-      data: {
-        ...(input.username !== undefined ? { username: input.username } : {}),
-        ...(input.displayName !== undefined ? { displayName: input.displayName } : {}),
-        ...(input.avatarUrl !== undefined ? { avatarUrl: input.avatarUrl } : {}),
-        ...(mergedSettings !== undefined
-          ? { settings: mergedSettings as Prisma.InputJsonValue }
-          : {}),
-      },
-    });
-    return toCanonicalUser(updated);
+    try {
+      const updated = await prisma.user.update({
+        where: { id: userId },
+        data: {
+          ...(input.username !== undefined ? { username: input.username } : {}),
+          ...(displayName !== undefined ? { displayName } : {}),
+          ...(input.avatarUrl !== undefined ? { avatarUrl: input.avatarUrl } : {}),
+          ...(mergedSettings !== undefined
+            ? { settings: mergedSettings as Prisma.InputJsonValue }
+            : {}),
+        },
+      });
+      return toCanonicalUser(updated);
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        throw new ConflictError('That username is already taken');
+      }
+      throw error;
+    }
   }
 
   private async establishSession(
@@ -237,4 +272,11 @@ export class AuthService {
   private hashRefreshToken(token: string): string {
     return createHash('sha256').update(token).digest('hex');
   }
+}
+
+/** Prisma P2002 (unique constraint) without importing the runtime namespace. */
+function isUniqueConstraintError(error: unknown): boolean {
+  return (
+    typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'P2002'
+  );
 }

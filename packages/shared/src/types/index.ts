@@ -112,6 +112,11 @@ export interface UserSettings {
   };
   biometricLock: boolean;
   analyticsEnabled: boolean;
+  /** Optional profile presentation stored with the account settings. */
+  bio?: string;
+  badge?: string;
+  avatarId?: string;
+  accentColor?: string;
 }
 
 export interface PlaybackSource {

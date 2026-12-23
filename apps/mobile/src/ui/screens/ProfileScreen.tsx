@@ -1,5 +1,5 @@
 import { useMemo, useState, type ComponentProps } from 'react';
-import { Pressable, ScrollView, View } from 'react-native';
+import { Modal, Pressable, ScrollView, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation } from '@react-navigation/native';
@@ -21,20 +21,62 @@ import { usePersonalizationStore } from '../../services/local/personalizationSto
 import type { RootStackParamList } from '../../app/navigation/types';
 import { ProfileQuickSheet } from '../components/ProfileQuickSheet';
 import { ConfirmDialog, toast } from '../components/Overlays';
+import {
+  buildAchievementInput,
+  computeListeningStreak,
+  evaluateAchievements,
+  type AchievementIcon,
+  type AchievementProgress,
+} from '../../features/profile/achievements';
+import {
+  buildJourneySummary,
+  buildListeningTrend,
+  buildProfileStats,
+  describeIdentity,
+  describeListeningTrend,
+  formatListeningTime,
+  type ListeningTrendBucket,
+  type ProfileStatIcon,
+} from '../../features/profile/profilePresentation';
+
+const ACHIEVEMENT_ICONS: Record<AchievementIcon, ComponentProps<typeof Ionicons>['name']> = {
+  note: 'musical-note-outline',
+  flame: 'flame-outline',
+  time: 'time-outline',
+  headset: 'headset-outline',
+  heart: 'heart-outline',
+  list: 'list-outline',
+  compass: 'compass-outline',
+  albums: 'albums-outline',
+  trophy: 'trophy-outline',
+};
+
+const STAT_ICONS: Record<ProfileStatIcon, ComponentProps<typeof Ionicons>['name']> = {
+  headset: 'headset-outline',
+  play: 'play-outline',
+  heart: 'heart-outline',
+};
 
 export function ProfileScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const insets = useSafeAreaInsets();
 
-  const profile = useProfileStore();
+  const username = useProfileStore((state) => state.username);
+  const displayName = useProfileStore((state) => state.displayName);
+  const bio = useProfileStore((state) => state.bio);
+  const accentColor = useProfileStore((state) => state.accentColor);
+
   const favorites = useLibraryStore((state) => state.favoriteTracks);
   const playlists = useLibraryStore((state) => state.playlists);
+  const recentlyPlayed = useLibraryStore((state) => state.recentlyPlayed);
   const playStats = useLibraryStore((state) => state.playStats);
+  const artistPlayStats = useLibraryStore((state) => state.artistPlayStats);
   const downloads = useDownloadsStore((state) => state.downloads);
   const lastBackupTime = useBackupStore((state) => state.lastBackupTime);
   const isSavingBackup = useBackupStore((state) => state.isSaving);
 
   const [sheetVisible, setSheetVisible] = useState(false);
+  const [achievementsVisible, setAchievementsVisible] = useState(false);
   const [backupPermissionVisible, setBackupPermissionVisible] = useState(false);
 
   const completedDownloads = useMemo(
@@ -43,35 +85,47 @@ export function ProfileScreen() {
   );
 
   const events = usePersonalizationStore((state) => state.events);
+
+  // All-time real listening data. Nothing is estimated: minutes come from
+  // recorded playback durations and plays from recorded events/play counts.
   const insights = useMemo(() => {
     void events;
     void playStats;
-    return usePersonalizationStore.getState().getInsights('30d');
+    return usePersonalizationStore.getState().getInsights('all');
   }, [events, playStats]);
 
-  // Total unique songs available
-  const totalSongsCount = useMemo(() => {
-    const ids = new Set<string>();
-    favorites.forEach((t) => ids.add(t.id));
-    completedDownloads.forEach((d) => ids.add(d.track.id));
-    return ids.size;
-  }, [favorites, completedDownloads]);
+  const identity = useMemo(
+    () => describeIdentity({ username, displayName }),
+    [username, displayName]
+  );
 
-  // Total listening minutes calculated from real events and verified play counts (no fabricated numbers)
-  const totalMinutes = useMemo(() => {
-    if (insights.totalMinutes > 0) return insights.totalMinutes;
-    const totalPlays = Object.values(playStats).reduce((acc, s) => acc + s.count, 0);
-    return Math.round(totalPlays * 3.5);
-  }, [insights, playStats]);
+  const stats = useMemo(
+    () => buildProfileStats({ insights, likedCount: favorites.length }),
+    [insights, favorites.length]
+  );
 
-  const formattedMinutes = useMemo(() => {
-    if (totalMinutes >= 1000) {
-      return `${(totalMinutes / 1000).toFixed(1)}k`;
-    }
-    return `${totalMinutes}`;
-  }, [totalMinutes]);
+  const journey = useMemo(() => buildJourneySummary(insights), [insights]);
+  const listeningTrend = useMemo(() => buildListeningTrend(events), [events]);
+  const streak = useMemo(() => computeListeningStreak(events), [events]);
 
-  const accent = profile.accentColor || colors.accent;
+  const achievementProgress = useMemo(() => {
+    const input = buildAchievementInput({
+      insights,
+      events,
+      playStats,
+      artistPlayStats,
+      favoriteCount: favorites.length,
+      playlistCount: playlists.length,
+    });
+    return evaluateAchievements(input);
+  }, [insights, events, playStats, artistPlayStats, favorites.length, playlists.length]);
+
+  const earnedAchievements = useMemo(
+    () => achievementProgress.filter((achievement) => achievement.earned),
+    [achievementProgress]
+  );
+
+  const accent = accentColor || colors.accent;
 
   const saveWithPicker = async () => {
     const res = await saveBackupWithPicker();
@@ -98,26 +152,36 @@ export function ProfileScreen() {
   };
 
   const handleManualBackup = async () => {
-    const access = await getBackupStorageAccess();
-    if (access && !access.granted) {
-      setBackupPermissionVisible(true);
-      return;
+    try {
+      const access = await getBackupStorageAccess();
+      if (access && !access.granted) {
+        setBackupPermissionVisible(true);
+        return;
+      }
+      await saveDirect();
+    } catch {
+      toast('Could not save backup. Check storage access and try again.', 'error');
     }
-    await saveDirect();
   };
 
   const handleAllowBackupAccess = async () => {
     setBackupPermissionVisible(false);
-    const granted = await requestBackupStorageAccess();
-    if (granted) {
-      await saveDirect();
-    } else {
-      await saveWithPicker();
+    try {
+      const granted = await requestBackupStorageAccess();
+      if (granted) {
+        await saveDirect();
+      } else {
+        await saveWithPicker();
+      }
+    } catch {
+      toast('Could not save backup. Check storage access and try again.', 'error');
     }
   };
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.background }}>
+    <View style={{ flex: 1, backgroundColor: colors.background, overflow: 'hidden' }}>
+      <ProfileBackdrop />
+
       <ScrollView
         contentContainerStyle={{
           paddingTop: insets.top + spacing.sm,
@@ -126,24 +190,24 @@ export function ProfileScreen() {
         }}
         showsVerticalScrollIndicator={false}
       >
-        {/* Top Header with Settings Cog */}
+        {/* Header */}
         <View
           style={{
             flexDirection: 'row',
             alignItems: 'center',
-            justifyContent: 'flex-end',
-            marginBottom: spacing.xs,
+            justifyContent: 'space-between',
+            marginBottom: spacing.md,
           }}
         >
           <Pressable
-            onPress={() => setSheetVisible(true)}
+            onPress={() => navigation.goBack()}
             hitSlop={12}
             accessibilityRole="button"
-            accessibilityLabel="Open settings menu"
+            accessibilityLabel="Go back"
             style={({ pressed }) => ({
-              width: 42,
-              height: 42,
-              borderRadius: 21,
+              width: 38,
+              height: 38,
+              borderRadius: 19,
               backgroundColor: colors.card,
               borderWidth: 1,
               borderColor: colors.borderSoft,
@@ -152,272 +216,412 @@ export function ProfileScreen() {
               opacity: pressed ? 0.7 : 1,
             })}
           >
-            <Ionicons name="settings-outline" size={20} color={colors.text} />
+            <Ionicons name="chevron-back" size={19} color={colors.text} />
+          </Pressable>
+          <Pressable
+            onPress={() => setSheetVisible(true)}
+            hitSlop={12}
+            accessibilityRole="button"
+            accessibilityLabel="Open settings menu"
+            style={({ pressed }) => ({
+              width: 38,
+              height: 38,
+              borderRadius: 19,
+              backgroundColor: colors.card,
+              borderWidth: 1,
+              borderColor: colors.borderSoft,
+              alignItems: 'center',
+              justifyContent: 'center',
+              opacity: pressed ? 0.7 : 1,
+            })}
+          >
+            <Ionicons name="settings-outline" size={18} color={colors.text} />
           </Pressable>
         </View>
 
-        {/* Profile Hero Avatar & Name */}
-        <View style={{ alignItems: 'center', marginBottom: spacing.lg }}>
-          <View style={{ position: 'relative', marginBottom: spacing.md }}>
-            <Pressable
-              onPress={() => navigation.navigate('EditProfile')}
-              accessibilityRole="button"
-              accessibilityLabel="Edit profile"
-              style={({ pressed }) => ({ opacity: pressed ? 0.85 : 1 })}
-            >
-              <ProfileAvatar size={96} borderWidth={2} borderColor={accent} />
-            </Pressable>
-            <Pressable
-              onPress={() => navigation.navigate('EditProfile')}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel="Change profile picture"
-              style={({ pressed }) => ({
-                position: 'absolute',
-                bottom: 0,
-                right: 0,
-                width: 30,
-                height: 30,
-                borderRadius: 15,
-                backgroundColor: accent,
-                borderWidth: 2,
-                borderColor: colors.background,
-                alignItems: 'center',
-                justifyContent: 'center',
-                opacity: pressed ? 0.8 : 1,
-              })}
-            >
-              <Ionicons name="pencil" size={14} color={colors.onAccent} />
-            </Pressable>
-          </View>
+        {/* Identity */}
+        <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: spacing.md }}>
+          <Pressable
+            onPress={() => navigation.navigate('EditProfile')}
+            accessibilityRole="button"
+            accessibilityLabel="Edit profile picture"
+            style={({ pressed }) => ({ opacity: pressed ? 0.85 : 1 })}
+          >
+            <ProfileAvatar size={78} borderWidth={2} borderColor={accent}>
+              <View
+                style={{
+                  position: 'absolute',
+                  bottom: 0,
+                  right: 0,
+                  width: 24,
+                  height: 24,
+                  borderRadius: 12,
+                  backgroundColor: accent,
+                  borderWidth: 2,
+                  borderColor: colors.background,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Ionicons name="pencil" size={11} color={colors.onAccent} />
+              </View>
+            </ProfileAvatar>
+          </Pressable>
 
-          <Text
-            style={{
-              fontSize: 24,
-              fontWeight: '800',
-              color: colors.text,
-              marginTop: spacing.xs,
-              marginBottom: 4,
-            }}
-          >
-            {profile.username}
-          </Text>
-          <Text
-            style={{
-              fontSize: 14,
-              fontWeight: '500',
-              color: colors.textMuted,
-              textAlign: 'center',
-            }}
-          >
-            {profile.bio}
-          </Text>
-          {profile.badge ? (
-            <View
-              style={{
-                marginTop: spacing.xs,
-                paddingHorizontal: 12,
-                paddingVertical: 4,
-                borderRadius: radii.full,
-                backgroundColor: `${accent}22`,
-                borderWidth: 1,
-                borderColor: `${accent}55`,
-              }}
+          <View style={{ flex: 1, minWidth: 0, marginLeft: spacing.md }}>
+            <Text
+              numberOfLines={1}
+              ellipsizeMode="tail"
+              style={{ fontSize: 22, fontWeight: '800', color: colors.text, letterSpacing: -0.3 }}
             >
-              <Text style={{ fontSize: 12, fontWeight: '700', color: accent }}>
-                {profile.badge}
+              {identity.title}
+            </Text>
+            {identity.handle ? (
+              <Text
+                numberOfLines={1}
+                ellipsizeMode="tail"
+                style={{ fontSize: 13, fontWeight: '600', color: colors.accent, marginTop: 2 }}
+              >
+                {identity.handle}
               </Text>
-            </View>
-          ) : null}
+            ) : (
+              <Pressable
+                onPress={() => navigation.navigate('EditProfile')}
+                accessibilityRole="button"
+                accessibilityLabel="Create a username"
+                style={({ pressed }) => ({
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 4,
+                  marginTop: 3,
+                  opacity: pressed ? 0.7 : 1,
+                })}
+              >
+                <Text style={{ fontSize: 13, fontWeight: '600', color: colors.accent }}>
+                  Create a username
+                </Text>
+                <Ionicons name="arrow-forward" size={12} color={colors.accent} />
+              </Pressable>
+            )}
+            {bio.trim() ? (
+              <Text
+                numberOfLines={2}
+                ellipsizeMode="tail"
+                style={{ fontSize: 13, lineHeight: 18, color: colors.textMuted, marginTop: 4 }}
+              >
+                {bio}
+              </Text>
+            ) : null}
+          </View>
         </View>
 
-        {/* Stats Row (Songs, Playlists, Minutes) */}
+        <Pressable
+          onPress={() => navigation.navigate('EditProfile')}
+          accessibilityRole="button"
+          accessibilityLabel="Edit profile"
+          style={({ pressed }) => ({
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: spacing.xs,
+            alignSelf: 'flex-start',
+            paddingHorizontal: spacing.md,
+            height: 34,
+            borderRadius: radii.full,
+            backgroundColor: colors.card,
+            borderWidth: 1,
+            borderColor: colors.borderSoft,
+            marginBottom: spacing.lg,
+            opacity: pressed ? 0.7 : 1,
+          })}
+        >
+          <Ionicons name="create-outline" size={14} color={colors.text} />
+          <Text style={{ fontSize: 12, fontWeight: '700', color: colors.text }}>Edit profile</Text>
+        </Pressable>
+
+        {/* Listening stats */}
         <View
           style={{
             flexDirection: 'row',
-            justifyContent: 'space-around',
             alignItems: 'center',
-            marginBottom: spacing.xl,
-            paddingHorizontal: spacing.sm,
-          }}
-        >
-          <View style={{ alignItems: 'center' }}>
-            <Text style={{ fontSize: 22, fontWeight: '800', color: colors.text }}>
-              {totalSongsCount}
-            </Text>
-            <Text style={{ fontSize: 13, color: colors.textMuted, marginTop: 2 }}>Songs</Text>
-          </View>
-
-          <View style={{ width: 1, height: 28, backgroundColor: colors.borderSoft }} />
-
-          <View style={{ alignItems: 'center' }}>
-            <Text style={{ fontSize: 22, fontWeight: '800', color: colors.text }}>
-              {playlists.length}
-            </Text>
-            <Text style={{ fontSize: 13, color: colors.textMuted, marginTop: 2 }}>Playlists</Text>
-          </View>
-
-          <View style={{ width: 1, height: 28, backgroundColor: colors.borderSoft }} />
-
-          <View style={{ alignItems: 'center' }}>
-            <Text style={{ fontSize: 22, fontWeight: '800', color: colors.text }}>
-              {formattedMinutes}
-            </Text>
-            <Text style={{ fontSize: 13, color: colors.textMuted, marginTop: 2 }}>Minutes</Text>
-          </View>
-        </View>
-
-        {/* "Your Music Journey" Card */}
-        <Pressable
-          onPress={() => navigation.navigate('RecentlyPlayed')}
-          style={({ pressed }) => ({
-            backgroundColor: '#121D17',
+            backgroundColor: colors.card,
             borderRadius: radii.lg,
             borderWidth: 1,
-            borderColor: 'rgba(30, 215, 96, 0.22)',
+            borderColor: colors.borderSoft,
+            paddingVertical: spacing.md,
+            marginBottom: spacing.md,
+          }}
+        >
+          {stats.map((stat, index) => (
+            <View key={stat.key} style={{ flexDirection: 'row', flex: 1 }}>
+              {index > 0 ? (
+                <View style={{ width: 1, backgroundColor: colors.borderSoft, marginVertical: 4 }} />
+              ) : null}
+              <View
+                accessible
+                accessibilityLabel={stat.accessibilityLabel}
+                style={{ flex: 1, alignItems: 'center', paddingHorizontal: spacing.xxs }}
+              >
+                <Ionicons
+                  name={STAT_ICONS[stat.icon]}
+                  size={15}
+                  color={colors.textMuted}
+                  style={{ marginBottom: 4 }}
+                />
+                <Text
+                  numberOfLines={1}
+                  style={{ fontSize: 19, fontWeight: '800', color: colors.text }}
+                >
+                  {stat.value}
+                </Text>
+                <Text
+                  numberOfLines={1}
+                  style={{ fontSize: 11, fontWeight: '500', color: colors.textMuted, marginTop: 2 }}
+                >
+                  {stat.label}
+                </Text>
+              </View>
+            </View>
+          ))}
+        </View>
+
+        {insights.playCount > 0 && insights.totalMinutes === 0 ? (
+          <Text
+            style={{
+              fontSize: 11,
+              color: colors.textMuted,
+              marginTop: -spacing.xs,
+              marginBottom: spacing.md,
+            }}
+          >
+            Listening time isn’t tracked for plays recorded before duration tracking.
+          </Text>
+        ) : null}
+
+        {/* Real listening streak (only when recorded) */}
+        {streak.currentStreakDays > 0 ? (
+          <Pressable
+            onPress={() => setAchievementsVisible(true)}
+            accessibilityRole="button"
+            accessibilityLabel={`${streak.currentStreakDays} day listening streak, view achievements`}
+            style={({ pressed }) => ({
+              flexDirection: 'row',
+              alignItems: 'center',
+              backgroundColor: colors.card,
+              borderRadius: radii.lg,
+              borderWidth: 1,
+              borderColor: colors.borderSoft,
+              padding: spacing.md,
+              marginBottom: spacing.xl,
+              opacity: pressed ? 0.8 : 1,
+            })}
+          >
+            <View
+              style={{
+                width: 40,
+                height: 40,
+                borderRadius: radii.md,
+                backgroundColor: colors.accentSoft,
+                alignItems: 'center',
+                justifyContent: 'center',
+                marginRight: spacing.sm,
+              }}
+            >
+              <Ionicons name="flame" size={20} color={colors.accent} />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>
+                {streak.currentStreakDays}-Day Streak
+              </Text>
+              <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 1 }}>
+                Consecutive days with music.
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+          </Pressable>
+        ) : (
+          <View style={{ height: spacing.md }} />
+        )}
+
+        {/* Music Journey */}
+        <SectionHeader
+          title="Your Journey"
+          actionLabel={journey.hasData ? 'History' : undefined}
+          onAction={journey.hasData ? () => navigation.navigate('RecentlyPlayed') : undefined}
+        />
+        <Pressable
+          onPress={() =>
+            journey.hasData
+              ? navigation.navigate('RecentlyPlayed')
+              : navigation.navigate('Main', { screen: 'Home' })
+          }
+          accessibilityRole="button"
+          accessibilityLabel={
+            journey.hasData ? 'Open listening history' : 'Browse music to start your journey'
+          }
+          style={({ pressed }) => ({
+            backgroundColor: colors.card,
+            borderRadius: radii.lg,
+            borderWidth: 1,
+            borderColor: colors.borderSoft,
             padding: spacing.md,
-            flexDirection: 'row',
-            alignItems: 'center',
             marginBottom: spacing.xl,
             opacity: pressed ? 0.8 : 1,
           })}
         >
-          <View
-            style={{
-              width: 44,
-              height: 44,
-              borderRadius: radii.md,
-              backgroundColor: 'rgba(30, 215, 96, 0.16)',
-              alignItems: 'center',
-              justifyContent: 'center',
-              marginRight: spacing.md,
-            }}
-          >
-            <Ionicons name="stats-chart" size={22} color={colors.accent} />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={{ fontSize: 16, fontWeight: '700', color: colors.text }}>
-              Your Music Journey
-            </Text>
-            <Text style={{ fontSize: 13, color: colors.textMuted, marginTop: 2 }}>
-              {totalMinutes > 0
-                ? `You've listened for ${formattedMinutes} minutes this month!`
-                : 'Play music to start building your listening journey.'}
-            </Text>
-          </View>
-          <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+          {journey.hasData ? (
+            <>
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'flex-end',
+                  justifyContent: 'space-between',
+                  marginBottom: spacing.sm,
+                }}
+              >
+                <View style={{ flex: 1, minWidth: 0, paddingRight: spacing.md }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                    <Ionicons
+                      name={
+                        listeningTrend.trendPercent !== null && listeningTrend.trendPercent < 0
+                          ? 'trending-down'
+                          : 'trending-up'
+                      }
+                      size={16}
+                      color={colors.accent}
+                    />
+                    <Text style={{ fontSize: 20, fontWeight: '800', color: colors.text }}>
+                      {listeningTrend.trendPercent !== null
+                        ? `${listeningTrend.trendPercent > 0 ? '+' : ''}${
+                            listeningTrend.trendPercent
+                          }%`
+                        : formatListeningTime(insights.totalMinutes)}
+                    </Text>
+                  </View>
+                  <Text
+                    numberOfLines={2}
+                    style={{ fontSize: 12, color: colors.textMuted, marginTop: 2 }}
+                  >
+                    {describeListeningTrend(listeningTrend)}
+                  </Text>
+                </View>
+                <ListeningSparkline buckets={listeningTrend.buckets} />
+              </View>
+
+              <View
+                style={{ height: 1, backgroundColor: colors.borderSoft, marginVertical: spacing.sm }}
+              />
+
+              <View style={{ flexDirection: 'row' }}>
+                <JourneyMetric
+                  icon="mic-outline"
+                  label="Top artist"
+                  value={journey.topArtist ?? '–'}
+                />
+                <JourneyMetric
+                  icon="disc-outline"
+                  label="Top genre"
+                  value={journey.topGenre ?? '–'}
+                />
+                <JourneyMetric
+                  icon="checkmark-done-outline"
+                  label="Completion"
+                  value={journey.completionLabel ?? '–'}
+                />
+              </View>
+            </>
+          ) : (
+            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+              <View
+                style={{
+                  width: 40,
+                  height: 40,
+                  borderRadius: radii.md,
+                  backgroundColor: colors.input,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  marginRight: spacing.sm,
+                }}
+              >
+                <Ionicons name="stats-chart" size={20} color={colors.textMuted} />
+              </View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>
+                  Your journey starts with the first play
+                </Text>
+                <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 2 }}>
+                  Listening time, genres and artists appear here as you listen.
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+            </View>
+          )}
         </Pressable>
 
-        {/* "Recently Achievements" Header & Cards */}
-        <View style={{ marginBottom: spacing.xl }}>
-          <View
-            style={{
-              flexDirection: 'row',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              marginBottom: spacing.md,
-            }}
-          >
-            <Text style={{ fontSize: 18, fontWeight: '700', color: colors.text }}>
-              Recently Achievements
-            </Text>
-            <Pressable hitSlop={8}>
-              <Text style={{ fontSize: 14, fontWeight: '600', color: colors.accent }}>See all</Text>
-            </Pressable>
-          </View>
-
-          <View style={{ flexDirection: 'row', gap: spacing.sm }}>
-            {/* Card 1: Streak */}
+        {/* Achievements */}
+        <SectionHeader
+          title="Achievements"
+          actionLabel="See all"
+          onAction={() => setAchievementsVisible(true)}
+        />
+        <View style={{ flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.xl }}>
+          {earnedAchievements.length > 0 ? (
+            earnedAchievements.slice(0, 3).map((achievement) => (
+              <AchievementCard key={achievement.id} achievement={achievement} />
+            ))
+          ) : (
             <View
               style={{
                 flex: 1,
+                flexDirection: 'row',
+                alignItems: 'center',
                 backgroundColor: colors.card,
                 borderRadius: radii.md,
                 borderWidth: 1,
                 borderColor: colors.borderSoft,
-                paddingVertical: spacing.md,
-                paddingHorizontal: spacing.xs,
-                alignItems: 'center',
+                padding: spacing.md,
               }}
             >
-              <Ionicons
-                name="flame-outline"
-                size={24}
-                color={colors.accent}
-                style={{ marginBottom: 6 }}
-              />
-              <Text style={{ fontSize: 17, fontWeight: '800', color: colors.text }}>
-                {profile.streakDays}
-              </Text>
-              <Text style={{ fontSize: 11, color: colors.textMuted, marginTop: 2 }}>
-                Day Streak
-              </Text>
-            </View>
-
-            {/* Card 2: Top Listener */}
-            <View
-              style={{
-                flex: 1,
-                backgroundColor: colors.card,
-                borderRadius: radii.md,
-                borderWidth: 1,
-                borderColor: colors.borderSoft,
-                paddingVertical: spacing.md,
-                paddingHorizontal: spacing.xs,
-                alignItems: 'center',
-              }}
-            >
-              <Ionicons
-                name="star-outline"
-                size={24}
-                color={colors.accent}
-                style={{ marginBottom: 6 }}
-              />
-              <Text style={{ fontSize: 15, fontWeight: '800', color: colors.text }}>Top 1%</Text>
-              <Text style={{ fontSize: 11, color: colors.textMuted, marginTop: 2 }}>Listener</Text>
-            </View>
-
-            {/* Card 3: Mood Master */}
-            <View
-              style={{
-                flex: 1,
-                backgroundColor: colors.card,
-                borderRadius: radii.md,
-                borderWidth: 1,
-                borderColor: colors.borderSoft,
-                paddingVertical: spacing.md,
-                paddingHorizontal: spacing.xs,
-                alignItems: 'center',
-              }}
-            >
-              <Ionicons
-                name="headset-outline"
-                size={24}
-                color={colors.accent}
-                style={{ marginBottom: 6 }}
-              />
-              <Text
-                style={{ fontSize: 15, fontWeight: '800', color: colors.text }}
-                numberOfLines={1}
+              <View
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 18,
+                  backgroundColor: colors.input,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  marginRight: spacing.sm,
+                }}
               >
-                Mood
-              </Text>
-              <Text style={{ fontSize: 11, color: colors.textMuted, marginTop: 2 }}>Master</Text>
+                <Ionicons name="trophy-outline" size={18} color={colors.textMuted} />
+              </View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={{ fontSize: 13, fontWeight: '700', color: colors.text }}>
+                  No achievements yet
+                </Text>
+                <Text style={{ fontSize: 11, color: colors.textMuted, marginTop: 1 }}>
+                  Keep listening to unlock them.
+                </Text>
+              </View>
             </View>
-          </View>
+          )}
         </View>
 
-        {/* Menu Navigation Rows */}
-        <View style={{ gap: spacing.xs, marginBottom: spacing.xl }}>
+        {/* Collection shortcuts */}
+        <View
+          style={{
+            backgroundColor: colors.card,
+            borderRadius: radii.lg,
+            borderWidth: 1,
+            borderColor: colors.borderSoft,
+            overflow: 'hidden',
+            marginBottom: spacing.xl,
+          }}
+        >
           <MenuRow
-            icon="create-outline"
-            title="Edit Profile"
-            onPress={() => navigation.navigate('EditProfile')}
-          />
-          <MenuRow
-            icon="shuffle-outline"
+            icon="list-outline"
             title="My Playlists"
-            detail={playlists.length === 1 ? '1 playlist' : `${playlists.length} playlists`}
+            detail={`${playlists.length}`}
             onPress={() =>
               navigation.navigate('Main', {
                 screen: 'Library',
@@ -425,10 +629,18 @@ export function ProfileScreen() {
               })
             }
           />
+          <MenuDivider />
+          <MenuRow
+            icon="download-outline"
+            title="Downloads"
+            detail={`${completedDownloads.length}`}
+            onPress={() => navigation.navigate('Downloads')}
+          />
+          <MenuDivider />
           <MenuRow
             icon="heart-outline"
             title="Liked Songs"
-            detail={`${favorites.length} songs`}
+            detail={`${favorites.length}`}
             onPress={() =>
               navigation.navigate('Main', {
                 screen: 'Library',
@@ -436,23 +648,20 @@ export function ProfileScreen() {
               })
             }
           />
+          <MenuDivider />
           <MenuRow
-            icon="download-outline"
-            title="Downloads"
-            detail={`${completedDownloads.length} offline`}
-            onPress={() => navigation.navigate('Downloads')}
-          />
-          <MenuRow
-            icon="musical-notes-outline"
-            title="Import from Spotify"
-            detail="Bring public playlists into Sinc"
-            onPress={() => navigation.navigate('SpotifyImport')}
+            icon="time-outline"
+            title="Listening History"
+            detail={recentlyPlayed.length > 0 ? `${recentlyPlayed.length}` : undefined}
+            onPress={() => navigation.navigate('RecentlyPlayed')}
           />
         </View>
 
-        {/* Persistent Phone Storage Indicator Banner */}
+        {/* Device backup */}
         <Pressable
           onPress={handleManualBackup}
+          accessibilityRole="button"
+          accessibilityLabel="Back up library and profile to device storage"
           style={({ pressed }) => ({
             backgroundColor: colors.surface,
             borderRadius: radii.md,
@@ -466,7 +675,7 @@ export function ProfileScreen() {
           })}
         >
           <Ionicons name="shield-checkmark" size={22} color={colors.accent} />
-          <View style={{ flex: 1 }}>
+          <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>
               Device Storage Protected
             </Text>
@@ -474,7 +683,7 @@ export function ProfileScreen() {
               {isSavingBackup
                 ? 'Backing up now…'
                 : lastBackupTime
-                  ? `Saved to Music/Sinc · Survives reinstalls`
+                  ? 'Saved to Music/Sinc · Survives reinstalls'
                   : 'Auto-saves profile & downloads to phone storage'}
             </Text>
           </View>
@@ -482,8 +691,14 @@ export function ProfileScreen() {
         </Pressable>
       </ScrollView>
 
-      {/* Quick Menu / Profile Sheet */}
       <ProfileQuickSheet visible={sheetVisible} onClose={() => setSheetVisible(false)} />
+
+      <AchievementsSheet
+        visible={achievementsVisible}
+        onClose={() => setAchievementsVisible(false)}
+        achievements={achievementProgress}
+      />
+
       <ConfirmDialog
         visible={backupPermissionVisible}
         title="Allow Sinc storage access?"
@@ -494,6 +709,344 @@ export function ProfileScreen() {
         onCancel={() => setBackupPermissionVisible(false)}
       />
     </View>
+  );
+}
+
+/** Subtle concentric rings echoing the brand mark; purely decorative. */
+function ProfileBackdrop() {
+  return (
+    <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0 }}>
+      {[180, 280, 380].map((size) => (
+        <View
+          key={size}
+          style={{
+            position: 'absolute',
+            top: -size / 2.6,
+            right: -size / 2.6,
+            width: size,
+            height: size,
+            borderRadius: size / 2,
+            borderWidth: 1,
+            borderColor: 'rgba(30, 215, 96, 0.10)',
+            backgroundColor: 'rgba(30, 215, 96, 0.02)',
+          }}
+        />
+      ))}
+    </View>
+  );
+}
+
+function ListeningSparkline({ buckets }: { buckets: ListeningTrendBucket[] }) {
+  const max = Math.max(...buckets.map((bucket) => bucket.minutes), 1);
+  return (
+    <View
+      accessible
+      accessibilityLabel="Weekly listening activity"
+      style={{
+        flexDirection: 'row',
+        alignItems: 'flex-end',
+        gap: 3,
+        height: 40,
+        width: 92,
+      }}
+    >
+      {buckets.map((bucket, index) => (
+        <View
+          key={bucket.weekStartMs}
+          style={{
+            flex: 1,
+            height: Math.max(4, Math.round((bucket.minutes / max) * 36)),
+            borderRadius: 2,
+            backgroundColor:
+              index === buckets.length - 1 ? colors.accent : 'rgba(30, 215, 96, 0.32)',
+          }}
+        />
+      ))}
+    </View>
+  );
+}
+
+function SectionHeader({
+  title,
+  actionLabel,
+  onAction,
+}: {
+  title: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}) {
+  return (
+    <View
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        marginBottom: spacing.sm,
+      }}
+    >
+      <Text style={{ fontSize: 17, fontWeight: '700', color: colors.text }}>{title}</Text>
+      {actionLabel && onAction ? (
+        <Pressable
+          onPress={onAction}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={`${actionLabel} ${title.toLowerCase()}`}
+          style={({ pressed }) => ({
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 2,
+            opacity: pressed ? 0.6 : 1,
+          })}
+        >
+          <Text style={{ fontSize: 13, fontWeight: '600', color: colors.accent }}>
+            {actionLabel}
+          </Text>
+          <Ionicons name="chevron-forward" size={13} color={colors.accent} />
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+function JourneyMetric({
+  icon,
+  label,
+  value,
+}: {
+  icon: ComponentProps<typeof Ionicons>['name'];
+  label: string;
+  value: string;
+}) {
+  return (
+    <View style={{ flex: 1, minWidth: 0, paddingRight: spacing.xs }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+        <Ionicons name={icon} size={12} color={colors.textMuted} />
+        <Text style={{ fontSize: 10, fontWeight: '600', color: colors.textMuted }}>{label}</Text>
+      </View>
+      <Text
+        numberOfLines={1}
+        ellipsizeMode="tail"
+        style={{ fontSize: 13, fontWeight: '700', color: colors.text, marginTop: 2 }}
+      >
+        {value}
+      </Text>
+    </View>
+  );
+}
+
+function AchievementCard({ achievement }: { achievement: AchievementProgress }) {
+  return (
+    <View
+      accessible
+      accessibilityLabel={`Achievement: ${achievement.title}`}
+      style={{
+        flex: 1,
+        minWidth: 0,
+        alignItems: 'center',
+        backgroundColor: colors.card,
+        borderRadius: radii.md,
+        borderWidth: 1,
+        borderColor: colors.borderSoft,
+        paddingVertical: spacing.md,
+        paddingHorizontal: spacing.xs,
+      }}
+    >
+      <View
+        style={{
+          width: 34,
+          height: 34,
+          borderRadius: 17,
+          backgroundColor: colors.accentSoft,
+          alignItems: 'center',
+          justifyContent: 'center',
+          marginBottom: 6,
+        }}
+      >
+        <Ionicons name={ACHIEVEMENT_ICONS[achievement.icon]} size={17} color={colors.accent} />
+      </View>
+      <Text
+        numberOfLines={1}
+        style={{ fontSize: 12, fontWeight: '700', color: colors.text, textAlign: 'center' }}
+      >
+        {achievement.title}
+      </Text>
+      <Text
+        numberOfLines={1}
+        style={{ fontSize: 10, color: colors.textMuted, marginTop: 1, textAlign: 'center' }}
+      >
+        {achievement.description}
+      </Text>
+    </View>
+  );
+}
+
+function AchievementsSheet({
+  visible,
+  onClose,
+  achievements,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  achievements: AchievementProgress[];
+}) {
+  const insets = useSafeAreaInsets();
+  const earned = achievements.filter((achievement) => achievement.earned).length;
+
+  return (
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <View style={{ flex: 1, backgroundColor: colors.overlay, justifyContent: 'flex-end' }}>
+        <Pressable style={{ flex: 1 }} onPress={onClose} accessibilityLabel="Close achievements" />
+        <View
+          style={{
+            backgroundColor: colors.backgroundRaised,
+            borderTopLeftRadius: radii.xxl,
+            borderTopRightRadius: radii.xxl,
+            paddingTop: spacing.md,
+            paddingHorizontal: spacing.lg,
+            paddingBottom: insets.bottom + spacing.xl,
+            maxHeight: '82%',
+          }}
+        >
+          <View
+            style={{
+              width: 36,
+              height: 4,
+              borderRadius: 2,
+              backgroundColor: colors.border,
+              alignSelf: 'center',
+              marginBottom: spacing.md,
+            }}
+          />
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              marginBottom: spacing.xs,
+            }}
+          >
+            <Text style={{ fontSize: 20, fontWeight: '800', color: colors.text }}>
+              Achievements
+            </Text>
+            <Pressable
+              onPress={onClose}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel="Close"
+              style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+            >
+              <Ionicons name="close" size={22} color={colors.textSecondary} />
+            </Pressable>
+          </View>
+          <Text style={{ fontSize: 12, color: colors.textMuted, marginBottom: spacing.md }}>
+            {earned} of {achievements.length} earned · based on your on-device listening
+          </Text>
+
+          <ScrollView showsVerticalScrollIndicator={false}>
+            <View style={{ gap: spacing.sm }}>
+              {achievements.map((achievement) => (
+                <View
+                  key={achievement.id}
+                  accessible
+                  accessibilityLabel={`${achievement.title}: ${
+                    achievement.earned
+                      ? 'earned'
+                      : `${Math.min(achievement.progress, achievement.target)} of ${achievement.target}`
+                  }`}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    backgroundColor: colors.card,
+                    borderRadius: radii.md,
+                    borderWidth: 1,
+                    borderColor: achievement.earned ? `${colors.accent}44` : colors.borderSoft,
+                    padding: spacing.sm,
+                  }}
+                >
+                  <View
+                    style={{
+                      width: 38,
+                      height: 38,
+                      borderRadius: 19,
+                      backgroundColor: achievement.earned ? colors.accentSoft : colors.input,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      marginRight: spacing.sm,
+                    }}
+                  >
+                    <Ionicons
+                      name={ACHIEVEMENT_ICONS[achievement.icon]}
+                      size={18}
+                      color={achievement.earned ? colors.accent : colors.textMuted}
+                    />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: spacing.xs,
+                      }}
+                    >
+                      <Text
+                        numberOfLines={1}
+                        style={{ flex: 1, fontSize: 14, fontWeight: '700', color: colors.text }}
+                      >
+                        {achievement.title}
+                      </Text>
+                      <Text style={{ fontSize: 10, fontWeight: '700', color: colors.textMuted }}>
+                        {achievement.earned
+                          ? 'EARNED'
+                          : `${Math.min(achievement.progress, achievement.target)}/${achievement.target}`}
+                      </Text>
+                    </View>
+                    <Text
+                      numberOfLines={1}
+                      style={{ fontSize: 11, color: colors.textMuted, marginTop: 1 }}
+                    >
+                      {achievement.description}
+                    </Text>
+                    <View
+                      style={{
+                        height: 3,
+                        borderRadius: 2,
+                        backgroundColor: colors.input,
+                        marginTop: 5,
+                        overflow: 'hidden',
+                      }}
+                    >
+                      <View
+                        style={{
+                          width: `${Math.round(achievement.ratio * 100)}%`,
+                          height: '100%',
+                          borderRadius: 2,
+                          backgroundColor: achievement.earned
+                            ? colors.accent
+                            : colors.textSecondary,
+                        }}
+                      />
+                    </View>
+                  </View>
+                </View>
+              ))}
+            </View>
+          </ScrollView>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+function MenuDivider() {
+  return (
+    <View
+      style={{
+        height: 1,
+        backgroundColor: colors.borderSoft,
+        marginLeft: spacing.md + 36 + spacing.md,
+      }}
+    />
   );
 }
 
@@ -514,11 +1067,9 @@ function MenuRow({
       accessibilityRole="button"
       accessibilityLabel={`${title}${detail ? `, ${detail}` : ''}`}
       style={({ pressed }) => ({
-        minHeight: 56,
+        minHeight: 52,
         flexDirection: 'row',
         alignItems: 'center',
-        backgroundColor: colors.card,
-        borderRadius: radii.md,
         paddingHorizontal: spacing.md,
         opacity: pressed ? 0.7 : 1,
       })}
@@ -536,12 +1087,20 @@ function MenuRow({
       >
         <Ionicons name={icon} size={18} color={colors.textSecondary} />
       </View>
-      <View style={{ flex: 1 }}>
-        <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>{title}</Text>
-        {detail ? (
-          <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 1 }}>{detail}</Text>
-        ) : null}
-      </View>
+      <Text
+        numberOfLines={1}
+        style={{ flex: 1, fontSize: 15, fontWeight: '600', color: colors.text }}
+      >
+        {title}
+      </Text>
+      {detail ? (
+        <Text
+          numberOfLines={1}
+          style={{ fontSize: 13, color: colors.textMuted, marginRight: spacing.xs }}
+        >
+          {detail}
+        </Text>
+      ) : null}
       <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
     </Pressable>
   );
