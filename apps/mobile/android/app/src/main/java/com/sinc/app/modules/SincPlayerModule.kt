@@ -59,6 +59,7 @@ class SincPlayerModule(reactContext: ReactApplicationContext) :
     override fun run() {
       if (this@SincPlayerModule !== PlaybackService.activeModule) return
       val p = PlaybackService.playerOrNull()
+      val playing = p?.isPlaying == true
       if (sharedTrackId != null && p != null) {
         emit(
           "SincPlayerProgress",
@@ -70,7 +71,9 @@ class SincPlayerModule(reactContext: ReactApplicationContext) :
           },
         )
       }
-      mainHandler.postDelayed(this, 500)
+      // While paused the position only changes on an explicit seek, so poll at
+      // 1 Hz instead of 2 Hz - half the wakeups with no visible difference.
+      mainHandler.postDelayed(this, if (playing) 500 else 1000)
     }
   }
 

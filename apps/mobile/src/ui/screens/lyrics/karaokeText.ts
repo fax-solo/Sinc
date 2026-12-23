@@ -31,27 +31,57 @@ export function isShapingSensitive(text: string): boolean {
   return SHAPING_SENSITIVE.test(text);
 }
 
+const GRAPHEME_CACHE_LIMIT = 256;
+/** Results are shared: callers must treat the returned array as read-only. */
+const graphemeCache = new Map<string, string[]>();
+
 /** Grapheme clusters when the engine supports them, code points otherwise. */
 export function splitGraphemes(text: string): string[] {
-  const Segmenter = (
-    Intl as unknown as {
-      Segmenter?: new (
-        locale?: string,
-        options?: { granularity: string }
-      ) => { segment(input: string): Iterable<{ segment: string }> };
-    }
-  ).Segmenter;
-  if (Segmenter) {
-    try {
-      return Array.from(
-        new Segmenter(undefined, { granularity: 'grapheme' }).segment(text),
-        (part) => part.segment
-      );
-    } catch {
-      // Fall through to code points.
-    }
+  const cached = graphemeCache.get(text);
+  if (cached) return cached;
+  const units = segmentGraphemes(text);
+  // The karaoke clock runs this on every frame for the active line (and the
+  // current word): segmenting is the expensive part, the split is stable for
+  // the lifetime of the line. Bounded so a long lyrics document cannot grow
+  // the cache forever; oldest entries are evicted first.
+  if (graphemeCache.size >= GRAPHEME_CACHE_LIMIT) {
+    const oldest = graphemeCache.keys().next().value;
+    if (oldest !== undefined) graphemeCache.delete(oldest);
   }
-  return Array.from(text);
+  graphemeCache.set(text, units);
+  return units;
+}
+
+function segmentGraphemes(text: string): string[] {
+  const segmenter = graphemeSegmenter();
+  if (!segmenter) return Array.from(text);
+  try {
+    return Array.from(segmenter.segment(text), (part) => part.segment);
+  } catch {
+    return Array.from(text);
+  }
+}
+
+interface GraphemeSegmenter {
+  segment(input: string): Iterable<{ segment: string }>;
+}
+
+let cachedSegmenter: GraphemeSegmenter | null | undefined;
+
+/** One Intl.Segmenter per process: constructing it per line was the hot cost. */
+function graphemeSegmenter(): GraphemeSegmenter | null {
+  if (cachedSegmenter !== undefined) return cachedSegmenter;
+  try {
+    const Segmenter = (
+      Intl as unknown as {
+        Segmenter?: new (locale?: string, options?: { granularity: string }) => GraphemeSegmenter;
+      }
+    ).Segmenter;
+    cachedSegmenter = Segmenter ? new Segmenter(undefined, { granularity: 'grapheme' }) : null;
+  } catch {
+    cachedSegmenter = null;
+  }
+  return cachedSegmenter;
 }
 
 export interface HighlightSegments {

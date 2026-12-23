@@ -15,6 +15,7 @@ import type {
   LyricsBackgroundMode,
 } from '../../../services/lyrics/lyricsPreferences';
 import { BACKGROUND_BLUR_RADIUS } from '../../../services/lyrics/lyricsPreferences';
+import { useDevicePerformance } from '../../../services/display/devicePerformance';
 
 export interface LyricsBackdropProps {
   artworkUrl?: string;
@@ -34,9 +35,16 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
 }: LyricsBackdropProps) {
   const drift = useRef(new Animated.Value(0)).current;
   const { width, height } = useWindowDimensions();
+  const { powerSaveMode, lowRamDevice } = useDevicePerformance();
+  // Battery saver / low-RAM: keep the identity but shed the expensive layers -
+  // the animated blob loop degrades to the static gradient and the artwork blur
+  // is capped at the soft radius.
+  const reduceEffects = powerSaveMode || lowRamDevice;
+  const effectiveMode: LyricsBackgroundMode =
+    reduceEffects && mode === 'animated' ? 'gradient' : mode;
 
   useEffect(() => {
-    if (mode !== 'animated' || reduceMotion || !active) {
+    if (effectiveMode !== 'animated' || reduceMotion || !active) {
       drift.setValue(0);
       return;
     }
@@ -48,11 +56,14 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
     );
     loop.start();
     return () => loop.stop();
-  }, [mode, reduceMotion, active, drift]);
+  }, [effectiveMode, reduceMotion, active, drift]);
 
-  const blurRadius = BACKGROUND_BLUR_RADIUS[blur];
-  const showArtwork = Boolean(artworkUrl) && mode !== 'solid';
-  const artworkOpacity = mode === 'artwork' ? 0.7 : mode === 'animated' ? 0.45 : 0.22;
+  const blurRadius = reduceEffects
+    ? Math.min(BACKGROUND_BLUR_RADIUS[blur], BACKGROUND_BLUR_RADIUS.soft)
+    : BACKGROUND_BLUR_RADIUS[blur];
+  const showArtwork = Boolean(artworkUrl) && effectiveMode !== 'solid';
+  const artworkOpacity =
+    effectiveMode === 'artwork' ? 0.7 : effectiveMode === 'animated' ? 0.45 : 0.22;
 
   return (
     <View pointerEvents="none" style={StyleSheet.absoluteFillObject}>
@@ -62,13 +73,14 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
         <Image
           source={{ uri: artworkUrl }}
           blurRadius={blurRadius}
+          resizeMethod="resize"
           resizeMode="cover"
           fadeDuration={0}
           style={[styles.artwork, { opacity: artworkOpacity }]}
         />
       ) : null}
 
-      {mode === 'gradient' ? (
+      {effectiveMode === 'gradient' ? (
         <LinearGradient
           colors={['rgba(7,19,12,0.9)', 'rgba(10,36,22,0.9)', 'rgba(4,7,6,0.98)']}
           locations={[0, 0.45, 1]}
@@ -76,7 +88,7 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
         />
       ) : null}
 
-      {mode === 'animated' ? (
+      {effectiveMode === 'animated' ? (
         <>
           <Animated.View
             style={[
@@ -135,7 +147,7 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
         </>
       ) : null}
 
-      {mode !== 'solid' ? (
+      {effectiveMode !== 'solid' ? (
         <View
           style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.accent, opacity: 0.05 }]}
         />
@@ -143,11 +155,11 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
 
       <LinearGradient
         colors={
-          mode === 'solid'
+          effectiveMode === 'solid'
             ? ['rgba(4,7,6,0.55)', 'rgba(4,7,6,0.9)']
             : ['rgba(4,7,6,0.18)', 'rgba(4,7,6,0.55)', 'rgba(4,7,6,0.94)']
         }
-        locations={mode === 'solid' ? [0, 1] : [0, 0.48, 1]}
+        locations={effectiveMode === 'solid' ? [0, 1] : [0, 0.48, 1]}
         style={StyleSheet.absoluteFillObject}
       />
     </View>

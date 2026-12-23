@@ -90,10 +90,7 @@ export function SeekBar({
             return;
           }
           dragActiveRef.current = true;
-          const ratio = seekRatioFromTouch(
-            event.nativeEvent.locationX,
-            widthRef.current
-          );
+          const ratio = seekRatioFromTouch(event.nativeEvent.locationX, widthRef.current);
           dragStartRatioRef.current = ratio;
           updatePreview(ratio * durationRef.current);
         },
@@ -355,7 +352,8 @@ export function MiniPlayer() {
           .map((artist) => artist.name)
           .join(', ')}`}
         style={({ pressed }) => ({
-          height: 58,
+          minHeight: 58,
+          paddingVertical: 7,
           flexDirection: 'row',
           alignItems: 'center',
           gap: spacing.sm,
@@ -402,7 +400,12 @@ export function MiniPlayer() {
 }
 
 export function PlayerStatusLine({ status }: { status: string }) {
-  if (status === 'error') return <Text variant="caption" style={{ color: colors.error }}>Playback error</Text>;
+  if (status === 'error')
+    return (
+      <Text variant="caption" style={{ color: colors.error }}>
+        Playback error
+      </Text>
+    );
   if (status === 'loading') return <Text variant="caption">Loading audio…</Text>;
   if (status === 'paused') return <Text variant="caption">Paused</Text>;
   return null;
@@ -424,9 +427,7 @@ export function MiniProgress({ trackId }: { trackId: string }) {
         marginTop: spacing.xs,
       }}
     >
-      <View
-        style={{ width: `${ratio * 100}%`, height: 3, backgroundColor: colors.accent }}
-      />
+      <View style={{ width: `${ratio * 100}%`, height: 3, backgroundColor: colors.accent }} />
     </View>
   );
 }

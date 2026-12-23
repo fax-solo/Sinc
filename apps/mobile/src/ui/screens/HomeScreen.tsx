@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { Pressable, RefreshControl, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -9,13 +9,12 @@ import { Text } from '../components/Text';
 import { HomeSkeleton, EmptyState, ErrorState, ListSkeleton } from '../components/State';
 import { FeaturedCard, MediaCard, ArtistCard, SectionRail } from '../components/Cards';
 import { SongRow } from '../components/SongRow';
-import { IconButton, TextButton } from '../components/Buttons';
-import { colors, radii, spacing } from '../theme';
+import { IconButton } from '../components/Buttons';
+import { colors, spacing } from '../theme';
 import { useHomeFeed } from '../../features/home/useHomeFeed';
-import { useAuthStore } from '../../features/auth/authStore';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import { useDownloadsStore } from '../../services/library/downloadsStore';
-import { useUpdateStore } from '../../features/updates/updateStore';
+import { UpdateBanner } from '../../features/updates/UpdateBanner';
 import {
   useNotificationStore,
   selectUnreadCount,
@@ -49,11 +48,18 @@ function visibleRecommendationTracks(
   });
 }
 
+/**
+ * Home is a preview surface, not the full collection: every rail renders at
+ * most this many cards. The full list stays reachable through the section's
+ * "See all" / category screen.
+ */
+const HOME_RAIL_LIMIT = 12;
+
 export function HomeScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const authUsername = useAuthStore((state) => state.user.username);
-  const profile = useProfileStore();
-  const username = profile.username || authUsername;
+  const username = useProfileStore((state) => state.username);
+  const displayName = useProfileStore((state) => state.displayName);
+  const greetingName = displayName.trim() || username.trim();
   const unread = useNotificationStore(selectUnreadCount);
   const { home, personalized, sections } = useHomeFeed();
   const recentlyPlayed = useLibraryStore((state) => state.recentlyPlayed);
@@ -65,14 +71,6 @@ export function HomeScreen() {
   const downloads = useDownloadsStore((state) => state.downloads);
   const currentTrack = usePlayerStore(selectCurrentTrack);
   const status = usePlayerStore((state) => state.status);
-  const latestRelease = useUpdateStore((state) => state.latest);
-  const updateStatus = useUpdateStore((state) => state.softStatus);
-  const bannerDismissedFor = useUpdateStore((state) => state.bannerDismissedFor);
-  const dismissUpdateBanner = useUpdateStore((state) => state.dismissBanner);
-  const installStatus = useUpdateStore((state) => state.installStatus);
-  const downloadPercent = useUpdateStore((state) => state.downloadPercent);
-  const installError = useUpdateStore((state) => state.installError);
-  const startUpdate = useUpdateStore((state) => state.startUpdate);
   const onboardingCompleted = usePersonalizationStore((state) => state.onboardingCompleted);
   const [pickerDismissed, setPickerDismissed] = useState(false);
 
@@ -96,10 +94,6 @@ export function HomeScreen() {
       ),
     [downloads]
   );
-  const updateAvailable =
-    updateStatus === 'available' &&
-    latestRelease != null &&
-    bannerDismissedFor !== latestRelease.versionName;
 
   const blockedTrackIds = useMemo(() => {
     const blocked = new Set(hiddenTrackIds);
@@ -119,19 +113,31 @@ export function HomeScreen() {
     [favoriteTracks, blockedTrackIds, hiddenArtists]
   );
 
-  const featuredMix = mixes.find((mix) => mix.tracks.length > 0);
-  const featuredTracks =
-    featuredMix?.tracks ??
-    (visibleRecent.length > 0 ? visibleRecent.slice(0, 12) : visibleFavorites.slice(0, 12));
-  const featuredUri =
-    featuredMix?.artworkUrl ?? featuredTracks[0]?.artworkUrl ?? visibleFavorites[0]?.artworkUrl;
-  const featuredFallback: 'recent' | 'liked' | 'empty' = featuredMix
-    ? 'empty'
-    : visibleRecent.length > 0
-      ? 'recent'
-      : visibleFavorites.length > 0
-        ? 'liked'
-        : 'empty';
+  // Derived once per data change instead of rebuilding arrays (and the whole
+  // featured card's props) on every unrelated Home re-render.
+  const featured = useMemo(() => {
+    const mix = mixes.find((item) => item.tracks.length > 0);
+    const tracks =
+      mix?.tracks ??
+      (visibleRecent.length > 0 ? visibleRecent.slice(0, 12) : visibleFavorites.slice(0, 12));
+    const fallback: 'recent' | 'liked' | 'empty' = mix
+      ? 'empty'
+      : visibleRecent.length > 0
+        ? 'recent'
+        : visibleFavorites.length > 0
+          ? 'liked'
+          : 'empty';
+    return {
+      mix,
+      tracks,
+      uri: mix?.artworkUrl ?? tracks[0]?.artworkUrl ?? visibleFavorites[0]?.artworkUrl,
+      fallback,
+    };
+  }, [mixes, visibleRecent, visibleFavorites]);
+  const featuredMix = featured.mix;
+  const featuredTracks = featured.tracks;
+  const featuredUri = featured.uri;
+  const featuredFallback = featured.fallback;
   const featuredTitle =
     featuredMix?.name ??
     (featuredFallback === 'recent'
@@ -158,17 +164,19 @@ export function HomeScreen() {
     recentlyPlayed.length === 0;
   const errored = sections.length === 0 && recentlyPlayed.length === 0 && home.isError;
 
-  const refresh = () => {
-    void home.refetch();
-    void personalized.refetch();
-  };
+  const refetchHome = home.refetch;
+  const refetchPersonalized = personalized.refetch;
+  const refresh = useCallback(() => {
+    void refetchHome();
+    void refetchPersonalized();
+  }, [refetchHome, refetchPersonalized]);
 
-  const playTracks = (tracks: CanonicalTrack[], index = 0) => {
+  const playTracks = useCallback((tracks: CanonicalTrack[], index = 0) => {
     if (tracks.length === 0) return;
     void playerService.playQueue(tracks, index);
-  };
+  }, []);
 
-  const playFeatured = () => {
+  const playFeatured = useCallback(() => {
     if (featuredMix) {
       playTracks(featuredMix.tracks);
       return;
@@ -178,9 +186,9 @@ export function HomeScreen() {
       return;
     }
     navigation.navigate('Main', { screen: 'Search' });
-  };
+  }, [featuredMix, featuredTracks, navigation, playTracks]);
 
-  const openFeatured = () => {
+  const openFeatured = useCallback(() => {
     if (featuredMix) {
       navigation.navigate('Mix', { mix: featuredMix });
     } else if (recentlyPlayed.length > 0) {
@@ -188,17 +196,20 @@ export function HomeScreen() {
     } else if (favoriteTracks.length > 0) {
       navigation.navigate('Main', { screen: 'Library', params: { category: 'Liked' } });
     }
-  };
+  }, [featuredMix, recentlyPlayed.length, favoriteTracks.length, navigation]);
 
-  const openPlaylist = (playlist: CanonicalPlaylist) => {
-    const local = playlists.find((item) => item.id === playlist.id);
-    if (local) navigation.navigate('LocalPlaylist', { id: local.id });
-    else navigation.navigate('Playlist', { id: playlist.id, name: playlist.name });
-  };
+  const openPlaylist = useCallback(
+    (playlist: CanonicalPlaylist) => {
+      const local = playlists.find((item) => item.id === playlist.id);
+      if (local) navigation.navigate('LocalPlaylist', { id: local.id });
+      else navigation.navigate('Playlist', { id: playlist.id, name: playlist.name });
+    },
+    [playlists, navigation]
+  );
 
-  const openTrackMenu = (track: CanonicalTrack) => {
+  const openTrackMenu = useCallback((track: CanonicalTrack) => {
     openSongMenu(track, { sourceLabel: 'Home' });
-  };
+  }, []);
 
   if (loading) {
     return (
@@ -253,7 +264,7 @@ export function HomeScreen() {
               {greeting()}
             </Text>
             <Text variant="display" numberOfLines={1} style={{ marginTop: 3 }}>
-              {username === 'you' ? 'Hello, you' : `Hello, ${username}`}
+              {greetingName ? `Hello, ${greetingName}` : 'Hello there'}
             </Text>
             <Text variant="small" style={{ marginTop: 2 }}>
               Here’s what’s playing for you.
@@ -315,103 +326,7 @@ export function HomeScreen() {
 
         <View style={{ height: spacing.xl }} />
 
-        {updateAvailable && latestRelease ? (
-          <View
-            style={{
-              backgroundColor: colors.card,
-              borderRadius: radii.lg,
-              borderWidth: 1,
-              borderColor: 'rgba(30,215,96,0.24)',
-              padding: spacing.md,
-              marginBottom: spacing.lg,
-              gap: spacing.sm,
-            }}
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
-              <View
-                style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: 18,
-                  backgroundColor: colors.accentSoft,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              >
-                <Ionicons name="rocket-outline" size={19} color={colors.accent} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text variant="bodyStrong">Sinc {latestRelease.versionName} is available</Text>
-                <Text variant="caption" numberOfLines={1}>
-                  A new release is ready to install in place.
-                </Text>
-              </View>
-            </View>
-            {installStatus === 'downloading' && downloadPercent >= 0 ? (
-              <View
-                style={{
-                  height: 4,
-                  borderRadius: 2,
-                  backgroundColor: colors.input,
-                  overflow: 'hidden',
-                }}
-              >
-                <View
-                  style={{
-                    width: `${downloadPercent}%`,
-                    height: '100%',
-                    backgroundColor: colors.accent,
-                  }}
-                />
-              </View>
-            ) : null}
-            {installStatus === 'needs-permission' ? (
-              <Text variant="caption" color="textSecondary">
-                Allow installs from Sinc in Settings, then tap Install update.
-              </Text>
-            ) : installStatus === 'error' && installError ? (
-              <Text variant="caption" color="error">
-                {installError}
-              </Text>
-            ) : installStatus === 'downloaded' && installError ? (
-              <Text variant="caption" color="textSecondary">
-                {installError}
-              </Text>
-            ) : null}
-            <View
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'flex-end',
-                gap: spacing.lg,
-              }}
-            >
-              <TextButton
-                label="Later"
-                color={colors.textSecondary}
-                onPress={dismissUpdateBanner}
-              />
-              <TextButton
-                label={
-                  installStatus === 'downloading'
-                    ? downloadPercent >= 0
-                      ? `Updating ${downloadPercent}%`
-                      : 'Updating…'
-                    : installStatus === 'verifying'
-                      ? 'Verifying…'
-                      : installStatus === 'installing'
-                        ? 'Opening installer…'
-                        : installStatus === 'downloaded' || installStatus === 'needs-permission'
-                          ? 'Install update'
-                          : installStatus === 'error'
-                            ? 'Try again'
-                            : 'Update now'
-                }
-                onPress={() => void startUpdate()}
-              />
-            </View>
-          </View>
-        ) : null}
+        <UpdateBanner />
 
         {featuredEmpty ? (
           <EmptyState
@@ -562,7 +477,7 @@ export function HomeScreen() {
               ) : null}
               {section.kind === 'tracks' ? (
                 <SectionRail>
-                  {section.tracks.map((track, index) => (
+                  {section.tracks.slice(0, HOME_RAIL_LIMIT).map((track, index) => (
                     <MediaCard
                       key={track.id}
                       title={track.title}
@@ -575,7 +490,7 @@ export function HomeScreen() {
               ) : null}
               {section.kind === 'albums' ? (
                 <SectionRail>
-                  {section.albums.map((album) => (
+                  {section.albums.slice(0, HOME_RAIL_LIMIT).map((album) => (
                     <MediaCard
                       key={album.id}
                       title={album.title}
@@ -590,7 +505,7 @@ export function HomeScreen() {
               ) : null}
               {section.kind === 'artists' ? (
                 <SectionRail>
-                  {section.artists.map((artist) => (
+                  {section.artists.slice(0, HOME_RAIL_LIMIT).map((artist) => (
                     <ArtistCard
                       key={artist.id}
                       name={artist.name}
@@ -604,7 +519,7 @@ export function HomeScreen() {
               ) : null}
               {section.kind === 'playlists' ? (
                 <SectionRail>
-                  {section.playlists.map((playlist) => (
+                  {section.playlists.slice(0, HOME_RAIL_LIMIT).map((playlist) => (
                     <MediaCard
                       key={playlist.id}
                       title={playlist.name}

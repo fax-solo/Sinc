@@ -10,11 +10,24 @@ import {
   useProfileStore,
   type ThemeMode,
 } from '../../features/profile/profileStore';
+import { useDevicePerformance } from '../../services/display/devicePerformance';
+import { availableRefreshRates } from '../../services/display/displayModes';
+import { useDisplayPreferences } from '../../features/display/displayPreferences';
 
 export function AppearanceScreen() {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const profile = useProfileStore();
+  const display = useDevicePerformance();
+  const refreshRate = useDisplayPreferences((state) => state.refreshRate);
+  const setRefreshRate = useDisplayPreferences((state) => state.setRefreshRate);
+  const currentMode = display.modes.find((mode) => mode.id === display.currentModeId) ?? null;
+  // Only rates the panel reports at the current resolution can be requested;
+  // a single-rate display has nothing to choose.
+  const refreshRates = currentMode
+    ? availableRefreshRates(display.modes, currentMode.width, currentMode.height)
+    : [];
+  const showDisplaySection = display.available && refreshRates.length > 1;
 
   const THEMES: Array<{
     mode: ThemeMode;
@@ -54,9 +67,7 @@ export function AppearanceScreen() {
         >
           <Ionicons name="chevron-back" size={20} color={colors.text} />
         </Pressable>
-        <Text style={{ fontSize: 18, fontWeight: '700', color: colors.text }}>
-          Appearance
-        </Text>
+        <Text style={{ fontSize: 18, fontWeight: '700', color: colors.text }}>Appearance</Text>
         <View style={{ width: 40 }} />
       </View>
 
@@ -69,7 +80,14 @@ export function AppearanceScreen() {
       >
         {/* Section 1: Theme */}
         <View style={{ marginBottom: spacing.xl }}>
-          <Text style={{ fontSize: 15, fontWeight: '700', color: colors.text, marginBottom: spacing.md }}>
+          <Text
+            style={{
+              fontSize: 15,
+              fontWeight: '700',
+              color: colors.text,
+              marginBottom: spacing.md,
+            }}
+          >
             Theme
           </Text>
           <View style={{ flexDirection: 'row', gap: spacing.sm }}>
@@ -114,10 +132,19 @@ export function AppearanceScreen() {
 
         {/* Section 2: Accent Color */}
         <View style={{ marginBottom: spacing.xl }}>
-          <Text style={{ fontSize: 15, fontWeight: '700', color: colors.text, marginBottom: spacing.md }}>
+          <Text
+            style={{
+              fontSize: 15,
+              fontWeight: '700',
+              color: colors.text,
+              marginBottom: spacing.md,
+            }}
+          >
             Accent Color
           </Text>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+          <View
+            style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}
+          >
             {ACCENT_COLORS.map((item) => {
               const isSelected = profile.accentColor === item.color;
               return (
@@ -137,18 +164,91 @@ export function AppearanceScreen() {
                     opacity: pressed ? 0.8 : 1,
                   })}
                 >
-                  {isSelected ? (
-                    <Ionicons name="checkmark" size={22} color="#000000" />
-                  ) : null}
+                  {isSelected ? <Ionicons name="checkmark" size={22} color="#000000" /> : null}
                 </Pressable>
               );
             })}
           </View>
         </View>
 
-        {/* Section 3: UI Settings */}
+        {/* Section 3: Refresh rate (only when the panel actually offers a choice) */}
+        {showDisplaySection ? (
+          <View style={{ marginBottom: spacing.xl }}>
+            <Text
+              style={{
+                fontSize: 15,
+                fontWeight: '700',
+                color: colors.text,
+                marginBottom: spacing.md,
+              }}
+            >
+              Refresh rate
+            </Text>
+            <View
+              style={{
+                backgroundColor: colors.card,
+                borderRadius: radii.md,
+                borderWidth: 1,
+                borderColor: colors.borderSoft,
+                padding: spacing.md,
+                gap: spacing.sm,
+              }}
+            >
+              <View
+                accessibilityRole="radiogroup"
+                style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}
+              >
+                {(['system', ...refreshRates] as const).map((option) => {
+                  const selected = refreshRate === option;
+                  const label = option === 'system' ? 'System default' : `${option} Hz`;
+                  return (
+                    <Pressable
+                      key={String(option)}
+                      onPress={() => setRefreshRate(option)}
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked: selected }}
+                      accessibilityLabel={`Refresh rate ${label}`}
+                      style={({ pressed }) => ({
+                        paddingHorizontal: spacing.md,
+                        paddingVertical: 8,
+                        borderRadius: radii.full,
+                        borderWidth: 1,
+                        borderColor: selected ? colors.accent : colors.borderSoft,
+                        backgroundColor: selected ? colors.accentSoft : 'transparent',
+                        opacity: pressed ? 0.7 : 1,
+                      })}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 13,
+                          fontWeight: '700',
+                          color: selected ? colors.accent : colors.textSecondary,
+                        }}
+                      >
+                        {label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              <Text style={{ fontSize: 12, color: colors.textMuted, lineHeight: 17 }}>
+                Sinc only requests modes this display reports at the current resolution. Higher
+                rates use more battery; battery saver always wins.
+              </Text>
+            </View>
+          </View>
+        ) : null}
+
+        {/* Section 4: UI Settings */}
         <View style={{ marginBottom: spacing.xl }}>
-          <Text style={{ fontSize: 15, fontWeight: '700', color: colors.text, marginBottom: spacing.md }}>
+          <Text
+            style={{
+              fontSize: 15,
+              fontWeight: '700',
+              color: colors.text,
+              marginBottom: spacing.md,
+            }}
+          >
             UI Settings
           </Text>
           <View
@@ -217,9 +317,7 @@ export function AppearanceScreen() {
                 opacity: pressed ? 0.7 : 1,
               })}
             >
-              <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
-                Text Size
-              </Text>
+              <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>Text Size</Text>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                 <Text style={{ fontSize: 14, color: colors.textMuted }}>Normal</Text>
                 <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />

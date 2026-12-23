@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ComponentProps } from 'react';
+import { memo, useEffect, useMemo, useState, type ComponentProps } from 'react';
 import { Pressable, View, useWindowDimensions } from 'react-native';
 import { LinearGradient } from 'react-native-linear-gradient';
 import Ionicons from '@react-native-vector-icons/ionicons';
@@ -21,6 +21,7 @@ import { openSongMenu } from '../songMenu/songMenuStore';
 import { formatDuration } from '../../utils/format';
 import { shareEntity } from '../../utils/share';
 import { musicApi } from '../../api/music';
+import { prefetchArtworks } from '../../api/artwork';
 import { nativeBridge } from '../../services/native';
 import type { AudioOutputDevice } from '../../services/native/types';
 import type { RootStackParamList } from '../../app/navigation/types';
@@ -34,11 +35,10 @@ export function PlayerScreen() {
   const track = usePlayerStore(selectCurrentTrack);
   const status = usePlayerStore((state) => state.status);
   const queue = usePlayerStore((state) => state.queue);
+  const currentIndex = usePlayerStore((state) => state.currentIndex);
   const errorMessage = usePlayerStore((state) => state.errorMessage);
   const shuffle = usePlayerStore((state) => state.shuffle);
   const repeat = usePlayerStore((state) => state.repeat);
-  const positionMs = usePlayerProgressStore((state) => state.positionMs);
-  const durationMs = usePlayerProgressStore((state) => state.durationMs);
   const favoriteIds = useLibraryStore((state) => state.favoriteIds);
   const toggleFavorite = useLibraryStore((state) => state.toggleFavorite);
   const downloads = useDownloadsStore((state) => state.downloads);
@@ -78,9 +78,22 @@ export function PlayerScreen() {
     };
   }, [deepLinkId, navigation]);
 
+  // Warm the next track's artwork while the current one is on screen, so
+  // skipping shows the cover immediately instead of a placeholder flash.
+  useEffect(() => {
+    const upcoming = queue[currentIndex + 1];
+    if (upcoming && upcoming.id !== queue[currentIndex]?.id) {
+      prefetchArtworks([upcoming.artworkUrl], 1);
+    }
+  }, [queue, currentIndex]);
+
+  const availableHeight = height - insets.top - insets.bottom;
+  // On a short window (landscape phone, split screen) the artwork would push
+  // the transport controls off screen: drop it and tighten spacing instead.
+  const compactLayout = availableHeight < 560;
   const artSize = useMemo(
-    () => Math.max(180, Math.min(width - 64, height * 0.34, 380)),
-    [width, height]
+    () => Math.max(96, Math.min(width - 64, availableHeight - 360, height * 0.34, 380)),
+    [width, height, availableHeight]
   );
 
   if (!track) {
@@ -120,7 +133,6 @@ export function PlayerScreen() {
   const playing = status === 'playing';
   const loading = status === 'loading';
   const artist = track.artists[0];
-  const displayDuration = durationMs > 0 ? durationMs : track.durationMs;
   const source = track.providerIds.deezer ? 'Deezer' : track.providerIds.itunes ? 'iTunes' : 'Sinc';
   const error = status === 'error' ? (errorMessage ?? 'This track could not be played.') : null;
 
@@ -218,25 +230,29 @@ export function PlayerScreen() {
           />
         </View>
 
-        <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
-          <Artwork
-            uri={track.artworkUrl}
-            size={artSize}
-            radius={radii.lg}
-            accessibilityLabel={`${track.title} artwork`}
-            style={{
-              borderWidth: 1,
-              borderColor: 'rgba(255,255,255,0.07)',
-              shadowColor: '#000',
-              shadowOpacity: 0.5,
-              shadowRadius: 24,
-              shadowOffset: { width: 0, height: 16 },
-              elevation: 14,
-            }}
-          />
-        </View>
+        {compactLayout ? (
+          <View style={{ flex: 1 }} />
+        ) : (
+          <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
+            <Artwork
+              uri={track.artworkUrl}
+              size={artSize}
+              radius={radii.lg}
+              accessibilityLabel={`${track.title} artwork`}
+              style={{
+                borderWidth: 1,
+                borderColor: 'rgba(255,255,255,0.07)',
+                shadowColor: '#000',
+                shadowOpacity: 0.5,
+                shadowRadius: 24,
+                shadowOffset: { width: 0, height: 16 },
+                elevation: 14,
+              }}
+            />
+          </View>
+        )}
 
-        <View style={{ gap: spacing.md }}>
+        <View style={{ gap: compactLayout ? spacing.sm : spacing.md }}>
           <View
             style={{
               flexDirection: 'row',
@@ -375,14 +391,7 @@ export function PlayerScreen() {
 
           <View>
             <SeekBar onSeek={(value) => void playerService.seekTo(value)} />
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 }}>
-              <Text variant="caption">{formatDuration(positionMs)}</Text>
-              <Text variant="caption">
-                {displayDuration > 0
-                  ? `-${formatDuration(Math.max(0, displayDuration - positionMs))}`
-                  : '--:--'}
-              </Text>
-            </View>
+            <PlayerTimeLabels fallbackDurationMs={track.durationMs} />
           </View>
 
           <PlaybackControls
@@ -495,6 +504,28 @@ export function PlayerScreen() {
     </View>
   );
 }
+
+/**
+ * Elapsed / remaining labels. Isolated so the 500 ms native progress tick
+ * re-renders two Text nodes instead of the entire player screen.
+ */
+const PlayerTimeLabels = memo(function PlayerTimeLabels({
+  fallbackDurationMs,
+}: {
+  fallbackDurationMs: number;
+}) {
+  const positionMs = usePlayerProgressStore((state) => state.positionMs);
+  const durationMs = usePlayerProgressStore((state) => state.durationMs);
+  const total = durationMs > 0 ? durationMs : fallbackDurationMs;
+  return (
+    <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 }}>
+      <Text variant="caption">{formatDuration(positionMs)}</Text>
+      <Text variant="caption">
+        {total > 0 ? `-${formatDuration(Math.max(0, total - positionMs))}` : '--:--'}
+      </Text>
+    </View>
+  );
+});
 
 function outputIcon(name: string): ComponentProps<typeof Ionicons>['name'] {
   if (name.includes('Bluetooth')) return 'bluetooth-outline';

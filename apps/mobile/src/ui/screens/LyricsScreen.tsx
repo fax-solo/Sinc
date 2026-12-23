@@ -39,6 +39,7 @@ import { safeExternalUrl } from '../../utils/externalUrl';
 import { formatDuration } from '../../utils/format';
 import { useReduceMotion } from '../../hooks/useReduceMotion';
 import { nativeBridge } from '../../services/native';
+import { useDevicePerformance } from '../../services/display/devicePerformance';
 import { toast } from '../components/Overlays';
 import type { RootStackParamList } from '../../app/navigation/types';
 import { KaraokeLine } from './lyrics/KaraokeLine';
@@ -233,10 +234,34 @@ export function LyricsScreen() {
   const manual = track != null && manualTrackId === track.id;
   const [importing, setImporting] = useState(false);
   const [settingsVisible, setSettingsVisible] = useState(false);
+  const [controlsHeight, setControlsHeight] = useState(0);
   const reduceMotion = useReduceMotion();
+  const { powerSaveMode, lowRamDevice } = useDevicePerformance();
+  const reduceEffects = powerSaveMode || lowRamDevice;
 
   const synced = lyrics?.synced === true && lyrics.lines.length > 0;
   const syncLevel = synchronizationLevel(lyrics);
+
+  // Stable identity so the memoized active line is not invalidated by
+  // unrelated screen re-renders (settings sheet, seek bar, update banner...).
+  const karaokeOptions = useMemo(
+    () => ({
+      wordAnimation: prefs.wordAnimation,
+      highlightStyle: prefs.highlightStyle,
+      activeWordIntensity: prefs.activeWordIntensity,
+      showTranslation: prefs.showTranslation,
+      showRomanization: prefs.showRomanization,
+      experimental,
+    }),
+    [
+      prefs.wordAnimation,
+      prefs.highlightStyle,
+      prefs.activeWordIntensity,
+      prefs.showTranslation,
+      prefs.showRomanization,
+      experimental,
+    ]
+  );
 
   // Subscribe to the *derived* active index, not the raw position: the screen
   // re-renders once per line instead of every 500 ms progress tick. While the
@@ -423,19 +448,25 @@ export function LyricsScreen() {
   const artistLine = track.artists.map((artist) => artist.name).join(', ');
 
   // Wide layout: artwork + transport on the left, lyrics on the right. The
-  // artwork shrinks so the controls always fit without covering the lyrics.
+  // artwork shrinks so the controls always fit without covering the lyrics,
+  // and never drops below a still-meaningful thumbnail.
   const sideWidth = Math.min(width * 0.42, 460);
   const sideHeight = height - insets.top - insets.bottom;
-  const artworkSize = Math.max(72, Math.min(sideWidth - spacing.xl, sideHeight - 185, 380));
+  const artworkSize = Math.max(48, Math.min(sideWidth - spacing.xl, sideHeight - 235, 380));
 
-  const karaokeOptions = {
-    wordAnimation: prefs.wordAnimation,
-    highlightStyle: prefs.highlightStyle,
-    activeWordIntensity: prefs.activeWordIntensity,
-    showTranslation: prefs.showTranslation,
-    showRomanization: prefs.showRomanization,
-    experimental,
-  };
+  // The controls are absolutely positioned over the list: reserve exactly the
+  // height they measured instead of a magic constant that clips on small
+  // screens or leaves a dead gap on large ones.
+  const listBottomPadding = isLandscape
+    ? spacing.xxl
+    : controlsHeight > 0
+      ? controlsHeight + spacing.xl
+      : 250;
+  const bottomFadeHeight = isLandscape
+    ? 80
+    : controlsHeight > 0
+      ? Math.min(controlsHeight + spacing.lg, height * 0.5)
+      : 270;
 
   const openAttribution = (url?: string) => {
     // Attribution URLs are provider-controlled data: only http(s) may reach
@@ -577,7 +608,7 @@ export function LyricsScreen() {
       contentContainerStyle={{
         paddingHorizontal: spacing.xl,
         paddingTop: spacing.lg,
-        paddingBottom: isLandscape ? spacing.xxl : 250,
+        paddingBottom: listBottomPadding,
         minHeight: isLandscape ? undefined : height * 0.7,
       }}
       showsVerticalScrollIndicator={false}
@@ -631,7 +662,10 @@ export function LyricsScreen() {
       {synced ? (
         <View>
           {lyrics?.lines.map((line, index) => {
-            const distance = activeIndex >= 0 ? index - activeIndex : 0;
+            // Rows further than this fade to the same baseline anyway; capping
+            // the value keeps their memo props stable so a line change only
+            // re-renders the neighbourhood, not the whole document.
+            const distance = activeIndex >= 0 ? Math.max(-4, Math.min(4, index - activeIndex)) : 0;
             const align = alignmentFor(line.text);
             if (index === activeIndex) {
               return (
@@ -658,6 +692,7 @@ export function LyricsScreen() {
                     options={karaokeOptions}
                     enabled={focused}
                     reduceMotion={reduceMotion}
+                    reduceEffects={reduceEffects}
                     onSeek={handleSeekLine}
                     onShare={shareLine}
                   />
@@ -819,10 +854,7 @@ export function LyricsScreen() {
           <View pointerEvents="none" style={styles.topFade}>
             <LinearGradient colors={['rgba(4,7,6,0.92)', 'rgba(4,7,6,0)']} style={{ flex: 1 }} />
           </View>
-          <View
-            pointerEvents="none"
-            style={[styles.bottomFade, { height: isLandscape ? 80 : 270 }]}
-          >
+          <View pointerEvents="none" style={[styles.bottomFade, { height: bottomFadeHeight }]}>
             <LinearGradient colors={['rgba(4,7,6,0)', 'rgba(4,7,6,0.95)']} style={{ flex: 1 }} />
           </View>
           {lyricsList}
@@ -864,6 +896,12 @@ export function LyricsScreen() {
         <LinearGradient
           pointerEvents="box-none"
           colors={['rgba(4,7,6,0)', 'rgba(4,7,6,0.9)', 'rgba(4,7,6,0.99)']}
+          onLayout={(event) => {
+            const measured = event.nativeEvent.layout.height;
+            setControlsHeight((previous) =>
+              Math.abs(previous - measured) < 1 ? previous : measured
+            );
+          }}
           style={[
             styles.controls,
             {

@@ -99,4 +99,5 @@ export const STORAGE_KEYS = {
   SPOTIFY_MATCH_CACHE: 'sinc.spotifyMatchCache',
   TELEMETRY: 'sinc.telemetry',
   RESTORE_PROMPT_DISMISSED: 'sinc.restorePromptDismissed',
+  DISPLAY_PREFS: 'sinc.displayPrefs',
 } as const;

@@ -1,10 +1,11 @@
 import { useEffect } from 'react';
-import { AppState, StyleSheet, Text as RNText, View } from 'react-native';
+import { AppState, InteractionManager, StyleSheet, Text as RNText, View } from 'react-native';
 import { AppProviders } from './providers';
 import { RootNavigator } from './navigation/RootNavigator';
 import { useLockStore } from '../features/lock/lockStore';
 import { useUpdateStore } from '../features/updates/updateStore';
 import { initNotificationCenter } from '../features/notifications/notificationCenter';
+import { useApplyDisplayPreference } from '../features/display/useApplyDisplayPreference';
 import { playerService } from '../services/player/PlayerService';
 import { initLiveLyricLine } from '../services/lyrics/liveLyricLine';
 import { initAutoBackup } from '../services/backup/backupService';
@@ -23,6 +24,9 @@ import {
 export default function App() {
   const blocked = useTelemetryStore((state) => state.blocked);
   const blockReason = useTelemetryStore((state) => state.blockReason);
+  // Opt-in refresh-rate preference; no-op (system default) when the native
+  // display module is unavailable or the user never changed it.
+  useApplyDisplayPreference();
 
   // Check for a newer release on cold start, then again whenever the app
   // returns to the foreground (bounded by the store's check cooldown).
@@ -37,10 +41,14 @@ export default function App() {
     // Always-on lock-screen line: resolves lyrics in the background and
     // pushes only the current line to the media notification.
     initLiveLyricLine();
-    void useUpdateStore.getState().check();
-    // Offline-first install ledger: records locally, syncs only when the user
-    // opted in and an endpoint is configured.
-    void initializeTelemetry();
+    // Network/disk maintenance is not needed for the first frame: run it
+    // after the initial render and interactions settle.
+    const deferred = InteractionManager.runAfterInteractions(() => {
+      void useUpdateStore.getState().check();
+      // Offline-first install ledger: records locally, syncs only when the user
+      // opted in and an endpoint is configured.
+      void initializeTelemetry();
+    });
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
         useUpdateStore.getState().handleForeground();
@@ -49,7 +57,10 @@ export default function App() {
         void flushTelemetry();
       }
     });
-    return () => subscription.remove();
+    return () => {
+      deferred.cancel();
+      subscription.remove();
+    };
   }, []);
 
   // Re-arm the app lock the moment the app leaves the foreground (M7.3).

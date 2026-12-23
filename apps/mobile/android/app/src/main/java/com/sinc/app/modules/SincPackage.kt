@@ -18,6 +18,7 @@ class SincPackage : ReactPackage {
       SincAudioOutputModule(reactContext),
       SincBackupModule(reactContext),
       SincUpdateModule(reactContext),
+      SincDisplayModule(reactContext),
     )
 
   override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> =

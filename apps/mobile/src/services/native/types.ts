@@ -401,6 +401,43 @@ export interface NativeUpdateModule {
   addProgressListener(listener: (event: NativeUpdateProgressEvent) => void): () => void;
 }
 
+/** One physical display mode: a resolution at a refresh rate. */
+export interface NativeDisplayMode {
+  id: number;
+  width: number;
+  height: number;
+  refreshRate: number;
+}
+
+/** Snapshot of the display and the device's current resource constraints. */
+export interface NativeDisplayInfo {
+  currentModeId: number;
+  /** Current refresh rate in Hz; 0 when the display could not be read. */
+  refreshRate: number;
+  modes: NativeDisplayMode[];
+  /** Android battery saver is on: shed decorative work. */
+  powerSaveMode: boolean;
+  /** The OS classified this as a low-RAM device. */
+  lowRamDevice: boolean;
+  /**
+   * PowerManager thermal status (0 none … 6 shutdown), 0 when unavailable.
+   * 2+ means the device is throttling and Sinc must not pin a high mode.
+   */
+  thermalStatus: number;
+}
+
+export interface NativeDisplayModule {
+  /** True when the native module is linked and usable. */
+  available(): boolean;
+  getInfo(): Promise<NativeDisplayInfo>;
+  /**
+   * Requests a display mode by id. Resolves false when the mode is unknown,
+   * changes the resolution, or no activity is attached. A negative id
+   * restores the system default.
+   */
+  setPreferredModeId(modeId: number): Promise<boolean>;
+}
+
 export interface NativeBridge {
   player: NativePlayerModule;
   downloader: NativeDownloaderModule;
@@ -410,6 +447,7 @@ export interface NativeBridge {
   audioOutput: NativeAudioOutputModule;
   backup: NativeBackupModule;
   update: NativeUpdateModule;
+  display: NativeDisplayModule;
 }
 
 /** One physical output (speaker, headphones, Bluetooth…) visible to Android. */

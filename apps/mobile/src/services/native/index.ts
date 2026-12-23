@@ -20,6 +20,8 @@ import type {
   ScannedAudioFile,
   NativeUpdateModule,
   CustomAvatarReadResult,
+  NativeDisplayModule,
+  NativeDisplayInfo,
 } from './types';
 
 function unavailable(method: string): () => Promise<never> {
@@ -350,6 +352,35 @@ function createUpdate(): NativeUpdateModule {
   };
 }
 
+function createUnavailableDisplay(): NativeDisplayModule {
+  return {
+    available: () => false,
+    getInfo: unavailable('display.getInfo'),
+    setPreferredModeId: unavailable('display.setPreferredModeId'),
+  };
+}
+
+function createDisplay(): NativeDisplayModule {
+  const module = NativeModules.SincDisplay;
+  if (!module) return createUnavailableDisplay();
+  return {
+    available: () => true,
+    getInfo: async () => {
+      const raw = (await module.getInfo()) as NativeDisplayInfo;
+      // WritableArray arrives as an array-like in some bridge modes; copy it.
+      return {
+        currentModeId: Number(raw?.currentModeId ?? 0),
+        refreshRate: Number(raw?.refreshRate ?? 0),
+        modes: Array.from(raw?.modes ?? []),
+        powerSaveMode: Boolean(raw?.powerSaveMode),
+        lowRamDevice: Boolean(raw?.lowRamDevice),
+        thermalStatus: Number(raw?.thermalStatus ?? 0),
+      };
+    },
+    setPreferredModeId: (modeId) => module.setPreferredModeId(modeId),
+  };
+}
+
 /**
  * Access point for the native modules. Falls back to throwing stubs when the
  * native side is not linked, so JS code and tests can always import it safely.
@@ -363,4 +394,5 @@ export const nativeBridge: NativeBridge = {
   audioOutput: createAudioOutput(),
   backup: createBackup(),
   update: createUpdate(),
+  display: createDisplay(),
 };

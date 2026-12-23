@@ -39,7 +39,7 @@ export function BottomDock({
       <View
         accessibilityRole="tablist"
         style={{
-          height: tabBarHeight + insets.bottom,
+          minHeight: tabBarHeight + insets.bottom,
           paddingBottom: insets.bottom,
           flexDirection: 'row',
           alignItems: 'stretch',

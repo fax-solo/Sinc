@@ -1,12 +1,5 @@
 import { memo, type ComponentProps, type ReactNode } from 'react';
-import {
-  Image,
-  Pressable,
-  ScrollView,
-  View,
-  type StyleProp,
-  type ViewStyle,
-} from 'react-native';
+import { Image, Pressable, ScrollView, View, type StyleProp, type ViewStyle } from 'react-native';
 import { LinearGradient } from 'react-native-linear-gradient';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import { artworkUrl } from '../../api/artwork';
@@ -26,10 +19,7 @@ export function SectionRail({
     <ScrollView
       horizontal
       showsHorizontalScrollIndicator={false}
-      contentContainerStyle={[
-        { gap: spacing.sm, paddingRight: spacing.lg },
-        contentContainerStyle,
-      ]}
+      contentContainerStyle={[{ gap: spacing.sm, paddingRight: spacing.lg }, contentContainerStyle]}
     >
       {children}
     </ScrollView>
@@ -118,12 +108,7 @@ export const ArtistCard = memo(function ArtistCard({
 }) {
   return (
     <CardShell onPress={onPress} accessibilityLabel={name} width={112}>
-      <Artwork
-        uri={artworkUri}
-        size={112}
-        radius={56}
-        accessibilityLabel={`${name} photo`}
-      />
+      <Artwork uri={artworkUri} size={112} radius={56} accessibilityLabel={`${name} photo`} />
       <Text variant="bodyStrong" numberOfLines={1} style={{ marginTop: 8 }}>
         {name}
       </Text>
@@ -158,7 +143,7 @@ export function FeaturedCard({
       accessibilityRole="button"
       accessibilityLabel={`${title}. ${description ?? ''}`}
       style={({ pressed }) => ({
-        height: 190,
+        minHeight: 190,
         borderRadius: radii.xl,
         overflow: 'hidden',
         backgroundColor: colors.card,
@@ -170,6 +155,8 @@ export function FeaturedCard({
           source={{ uri: image }}
           style={{ position: 'absolute', width: '100%', height: '100%' }}
           resizeMode="cover"
+          resizeMethod="resize"
+          fadeDuration={0}
         />
       ) : (
         <LinearGradient
@@ -194,7 +181,12 @@ export function FeaturedCard({
               {title}
             </Text>
             {description ? (
-              <Text variant="small" color="textSecondary" numberOfLines={2} style={{ marginTop: 4 }}>
+              <Text
+                variant="small"
+                color="textSecondary"
+                numberOfLines={2}
+                style={{ marginTop: 4 }}
+              >
                 {description}
               </Text>
             ) : null}

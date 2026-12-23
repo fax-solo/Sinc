@@ -54,6 +54,8 @@ interface WordUnitProps {
   intensity: KaraokeStyleOptions['activeWordIntensity'];
   baseColor: string;
   experimental: boolean;
+  /** Drops the (expensive) glow shadow on constrained devices. */
+  reduceEffects: boolean;
 }
 
 /**
@@ -69,6 +71,7 @@ const WordUnit = memo(function WordUnit({
   intensity,
   baseColor,
   experimental,
+  reduceEffects,
 }: WordUnitProps) {
   const glow = GLOW[intensity];
 
@@ -89,11 +92,13 @@ const WordUnit = memo(function WordUnit({
   // accent for its fill style.
   const accent = experimental ? '#FFFFFF' : highlightStyle === 'fill' ? colors.accent : '#FFFFFF';
   const shadowRgb = experimental ? '255,255,255' : '30,215,96';
-  const shadow = {
-    textShadowColor: `rgba(${shadowRgb}, ${experimental ? Math.min(1, glow.alpha + 0.15) : glow.alpha})`,
-    textShadowOffset: { width: 0, height: 0 },
-    textShadowRadius: experimental ? glow.radius + 4 : glow.radius,
-  };
+  const shadow = reduceEffects
+    ? undefined
+    : {
+        textShadowColor: `rgba(${shadowRgb}, ${experimental ? Math.min(1, glow.alpha + 0.15) : glow.alpha})`,
+        textShadowOffset: { width: 0, height: 0 },
+        textShadowRadius: experimental ? glow.radius + 4 : glow.radius,
+      };
 
   if (!animate) {
     return <RNText style={[{ color: accent }, shadow]}>{text}</RNText>;
@@ -149,6 +154,7 @@ function TimedWords({
   intensity,
   baseColor,
   experimental,
+  reduceEffects,
 }: {
   words: LyricWord[];
   state: { index: number; fraction: number };
@@ -157,6 +163,7 @@ function TimedWords({
   intensity: KaraokeStyleOptions['activeWordIntensity'];
   baseColor: string;
   experimental: boolean;
+  reduceEffects: boolean;
 }) {
   return (
     <>
@@ -171,6 +178,7 @@ function TimedWords({
           intensity={intensity}
           baseColor={baseColor}
           experimental={experimental}
+          reduceEffects={reduceEffects}
         />
       ))}
     </>
@@ -189,11 +197,18 @@ export interface KaraokeLineProps {
   enabled: boolean;
   /** Suppresses decorative motion (word fill, enter transition). */
   reduceMotion?: boolean;
+  /** Drops glow shadows on low-RAM / battery-saver devices. */
+  reduceEffects?: boolean;
   onSeek: (timeMs: number) => void;
   onShare: (text: string) => void;
 }
 
-export function KaraokeLine({
+/**
+ * Memoized so unrelated screen updates (opening a settings sheet, a seek bar
+ * tick elsewhere) never re-render the active line's subtree. Its own smoothed
+ * clock still re-renders it every displayed frame while it is the active line.
+ */
+export const KaraokeLine = memo(function KaraokeLine({
   line,
   nextLine,
   offset,
@@ -203,6 +218,7 @@ export function KaraokeLine({
   options,
   enabled,
   reduceMotion = false,
+  reduceEffects = false,
   onSeek,
   onShare,
 }: KaraokeLineProps) {
@@ -294,9 +310,13 @@ export function KaraokeLine({
             // platform shapes per character anyway.
             ...(experimental && !isShapingSensitive(displayText) ? { letterSpacing: -0.4 } : {}),
             color: '#FFFFFF',
-            textShadowColor: 'rgba(255,255,255,0.18)',
-            textShadowOffset: { width: 0, height: 0 },
-            textShadowRadius: experimental ? 18 : 14,
+            ...(reduceEffects
+              ? {}
+              : {
+                  textShadowColor: 'rgba(255,255,255,0.18)',
+                  textShadowOffset: { width: 0, height: 0 },
+                  textShadowRadius: experimental ? 18 : 14,
+                }),
           }}
         >
           {wordSynced ? (
@@ -308,6 +328,7 @@ export function KaraokeLine({
               intensity={options.activeWordIntensity}
               baseColor={upcomingColor}
               experimental={experimental}
+              reduceEffects={reduceEffects}
             />
           ) : wholeRunLine ? (
             <RNText
@@ -317,11 +338,15 @@ export function KaraokeLine({
                   : experimental
                     ? `rgba(255,255,255,${interpolateAlpha(progress).toFixed(3)})`
                     : `rgba(30, 215, 96, ${interpolateAlpha(progress, 0.35, 1).toFixed(3)})`,
-                textShadowColor: experimental
-                  ? `rgba(255,255,255,${glow.alpha})`
-                  : `rgba(30, 215, 96, ${glow.alpha})`,
-                textShadowOffset: { width: 0, height: 0 },
-                textShadowRadius: glow.radius,
+                ...(reduceEffects
+                  ? {}
+                  : {
+                      textShadowColor: experimental
+                        ? `rgba(255,255,255,${glow.alpha})`
+                        : `rgba(30, 215, 96, ${glow.alpha})`,
+                      textShadowOffset: { width: 0, height: 0 },
+                      textShadowRadius: glow.radius,
+                    }),
               }}
             >
               {displayText}
@@ -339,11 +364,15 @@ export function KaraokeLine({
                       : experimental
                         ? `rgba(255,255,255,${(0.45 + 0.55 * lineFill.sub).toFixed(3)})`
                         : `rgba(30, 215, 96, ${(0.35 + 0.65 * lineFill.sub).toFixed(3)})`,
-                    textShadowColor: experimental
-                      ? `rgba(255,255,255,${glow.alpha})`
-                      : `rgba(30, 215, 96, ${glow.alpha})`,
-                    textShadowOffset: { width: 0, height: 0 },
-                    textShadowRadius: glow.radius,
+                    ...(reduceEffects
+                      ? {}
+                      : {
+                          textShadowColor: experimental
+                            ? `rgba(255,255,255,${glow.alpha})`
+                            : `rgba(30, 215, 96, ${glow.alpha})`,
+                          textShadowOffset: { width: 0, height: 0 },
+                          textShadowRadius: glow.radius,
+                        }),
                   }}
                 >
                   {lineFill.current}
@@ -388,6 +417,7 @@ export function KaraokeLine({
                   intensity="soft"
                   baseColor="rgba(255,255,255,0.38)"
                   experimental
+                  reduceEffects={reduceEffects}
                 />
               </RNText>
             </View>
@@ -411,6 +441,7 @@ export function KaraokeLine({
                 intensity="soft"
                 baseColor="rgba(255,255,255,0.34)"
                 experimental={false}
+                reduceEffects={reduceEffects}
               />
             </RNText>
           )
@@ -480,4 +511,4 @@ export function KaraokeLine({
       </Pressable>
     </Animated.View>
   );
-}
+});
