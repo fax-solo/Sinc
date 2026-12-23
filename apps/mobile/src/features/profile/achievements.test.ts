@@ -9,7 +9,6 @@ import {
   type ListeningAchievementInput,
 } from './achievements';
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 /** Fixed midday UTC timestamps keep day bucketing deterministic. */
 const day = (offset: number) => Date.UTC(2026, 0, 5 + offset, 12);
 const NOW = day(4);
