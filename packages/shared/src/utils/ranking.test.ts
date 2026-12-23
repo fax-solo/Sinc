@@ -5,6 +5,7 @@ import {
   diagnoseTrackSearch,
   extractBaseStem,
   mergeAndDedupeTracks,
+  personalizeRankedTracks,
   rankNamedEntities,
   rankPersonalizedTracks,
   rankTracksForQuery,
@@ -315,11 +316,22 @@ describe('ranking: multilingual', () => {
     ).toBe('1');
   });
 
+  it('matches a transliterated title across scripts', () => {
+    const arabic = track('1', 'تملي معاك', 'عمرو دياب');
+    const scored = scoreTrack('tamally maak', arabic);
+    expect(scored.matchReasons).toContain('title_transliteration');
+    expect(scored.score).toBeGreaterThan(0);
+  });
+
   it('matches transliteration only when the consonant skeleton agrees', () => {
-    // "Amr Diab" and "عمرو دياب" share the consonant skeleton m-r-d-b.
+    // "Amr Diab" and "عمرو دياب" are a verified alias: the alias layer is a
+    // stronger explanation than the generic skeleton.
     const arabicOnly = track('1', 'تملي معاك', 'عمرو دياب');
-    expect(scoreTrack('amr diab', arabicOnly).matchReasons).toContain('artist_transliteration');
+    expect(scoreTrack('amr diab', arabicOnly).matchReasons).toContain('exact_artist_alias');
     expect(scoreTrack('amr diab', arabicOnly).score).toBeGreaterThan(0);
+    // Names without a curated alias still rely on the conservative skeleton.
+    const generic = track('3', 'Song', 'شريف');
+    expect(scoreTrack('sherif', generic).matchReasons).toContain('artist_transliteration');
     // A different Arabic artist is not equivalent.
     const unrelated = track('2', 'كلام', 'محمد منير');
     expect(scoreTrack('amr diab', unrelated).matchReasons).not.toContain('artist_transliteration');
@@ -425,6 +437,31 @@ describe('deduplication: identity priority', () => {
 });
 
 describe('personalization safety', () => {
+  const row = (id: string, score: number) => ({
+    track: track(id, 'After Dark', 'Mr.Kitty'),
+    score,
+  });
+
+  it('never moves a result across a clearly stronger relevance band', () => {
+    const rows = [row('strong', 200), row('weaker', 120)];
+    const personalized = personalizeRankedTracks(rows, { favoriteTrackIds: new Set(['weaker']) });
+    expect(personalized[0]?.track.id).toBe('strong');
+  });
+
+  it('reorders comparable rows using bounded affinity', () => {
+    const rows = [row('first', 130), row('second', 120)];
+    const personalized = personalizeRankedTracks(rows, { favoriteTrackIds: new Set(['second']) });
+    expect(personalized[0]?.track.id).toBe('second');
+    expect(personalized[0]?.personalizationBoost).toBeGreaterThan(0);
+  });
+
+  it('is deterministic regardless of provider response order', () => {
+    const signals = { favoriteTrackIds: new Set(['b']) };
+    const forward = personalizeRankedTracks([row('a', 120), row('b', 120)], signals);
+    const backward = personalizeRankedTracks([row('b', 120), row('a', 120)], signals);
+    expect(forward.map((entry) => entry.track.id)).toEqual(backward.map((entry) => entry.track.id));
+  });
+
   it('measurably moves a relevant favorite up and never lifts an unrelated one', () => {
     const first = track('1', 'After Dark', 'Mr.Kitty');
     const second = track('2', 'After Dark', 'Mr.Kitty');

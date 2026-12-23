@@ -34,6 +34,10 @@ import { useTrackSelection } from '../selection/useTrackSelection';
 import { searchLocalLibrary } from './searchLocal';
 import { rankSearchTracks } from './searchRanking';
 import {
+  buildSearchSuggestions,
+  type SuggestionEntity,
+} from '../../features/search/searchSuggestions';
+import {
   hasSearchFilters,
   matchesAlbumFilters,
   matchesArtistFilters,
@@ -226,36 +230,9 @@ export function SearchScreen() {
     cancelSelection();
   }, [storedQuery, type, cancelSelection]);
 
-  // Normalizing every library title on each keystroke is wasted work: build
-  // the index once per library change and filter it cheaply per keystroke.
-  const suggestionIndex = useMemo(() => {
-    const entries: Array<{ label: string; norm: string; kind: 'recent' | 'artist' | 'track' }> = [];
-    const seen = new Set<string>();
-    const push = (label: string, kind: 'recent' | 'artist' | 'track') => {
-      const key = label.toLowerCase();
-      if (!label.trim() || seen.has(key)) return;
-      seen.add(key);
-      entries.push({ label, norm: normalizeText(label), kind });
-    };
-    for (const recent of recentSearches) push(recent, 'recent');
-    for (const artist of followedArtists) push(artist.name, 'artist');
-    for (const track of [...favorites, ...downloadedTracks]) push(track.title, 'track');
-    return entries;
-  }, [recentSearches, followedArtists, favorites, downloadedTracks]);
-
-  const suggestions = useMemo(() => {
-    const raw = input.trim();
-    if (raw.length < 2) return [];
-    const norm = normalizeText(raw);
-    const list: Array<{ label: string; kind: 'recent' | 'artist' | 'track' }> = [];
-    for (const entry of suggestionIndex) {
-      if (!entry.norm.includes(norm)) continue;
-      list.push({ label: entry.label, kind: entry.kind });
-      if (list.length >= 5) break;
-    }
-    return list;
-  }, [input, suggestionIndex]);
-
+  // Normalizing every library title on each keystroke is wasted work: the
+  // suggestion index is rebuilt only when a source changes, and suggestions
+  // never trigger a network request.
   const local = useMemo(
     () =>
       searchLocalLibrary({
@@ -282,6 +259,39 @@ export function SearchScreen() {
   const trimmed = storedQuery.trim();
   const ready = providerQuery.trim().length >= MIN_QUERY_CHARS;
   const data = search.data;
+
+  const suggestionEntities = useMemo(() => {
+    const entities: SuggestionEntity[] = [];
+    const seen = new Set<string>();
+    const push = (label: string | undefined, kind: SuggestionEntity['kind']) => {
+      const value = label?.trim();
+      if (!value) return;
+      const key = `${kind}:${value.toLowerCase()}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      entities.push({ label: value, kind });
+    };
+    for (const artist of followedArtists) push(artist.name, 'artist');
+    for (const track of [...favorites, ...downloadedTracks]) push(track.title, 'track');
+    for (const album of followedAlbums) push(album.title, 'album');
+    for (const playlist of playlists) push(playlist.name, 'playlist');
+    // Cached catalog entities from the page already on screen: no request.
+    for (const artist of data?.artists?.data ?? []) push(artist.name, 'artist');
+    for (const row of data?.tracks?.data ?? []) push(row.track.title, 'track');
+    for (const album of data?.albums?.data ?? []) push(album.title, 'album');
+    for (const playlist of data?.playlists?.data ?? []) push(playlist.name, 'playlist');
+    return entities.slice(0, 500);
+  }, [followedArtists, favorites, downloadedTracks, followedAlbums, playlists, data]);
+
+  const suggestions = useMemo(
+    () =>
+      buildSearchSuggestions({
+        query: input,
+        recent: recentSearches,
+        entities: suggestionEntities,
+      }),
+    [input, recentSearches, suggestionEntities]
+  );
   const localTrackIds = useMemo(
     () => new Set(local.tracks.map((track) => track.id)),
     [local.tracks]
@@ -332,18 +342,30 @@ export function SearchScreen() {
   }, [input, storedQuery]);
 
   const trackRanking = useMemo(() => {
-    const pool = [...localTracks, ...remoteTracks];
-    const seen = new Set<string>();
-    const deduped: CanonicalTrack[] = [];
-    for (const track of pool) {
-      if (seen.has(track.id)) continue;
-      seen.add(track.id);
-      deduped.push(track);
-    }
-    // One pipeline: combine local + remote, personalize once, then split the
-    // Top Result from the same ranked list the sections use.
+    const catalogRows = new Map(
+      (data?.tracks?.data ?? []).map((row) => [row.track.id, row] as const)
+    );
+    const entries = [
+      ...localTracks.map((track) => ({ track })),
+      ...remoteTracks.map((track) => {
+        const row = catalogRows.get(track.id);
+        // Remote rows keep the catalog's correction/provider evidence; local
+        // rows are scored here with the same shared text scorer.
+        return row
+          ? {
+              track,
+              score: row.score,
+              confidence: row.confidence,
+              matchReasons: row.matchReasons,
+            }
+          : { track };
+      }),
+    ];
+    // One pipeline: merge local + catalog-ranked remote, personalize once with
+    // a bounded band, then split the Top Result from the same ranked list the
+    // sections use.
     return rankSearchTracks(
-      deduped,
+      entries,
       localQuery,
       {
         favoriteTrackIds,
@@ -362,6 +384,7 @@ export function SearchScreen() {
   }, [
     localTracks,
     remoteTracks,
+    data,
     localQuery,
     favoriteTrackIds,
     playedTrackIds,
@@ -453,9 +476,20 @@ export function SearchScreen() {
   );
 
   // Spotify-style entity header: when the query clearly names an artist, lead
-  // with that artist instead of burying them in a rail.
+  // with that artist instead of burying them in a rail. The catalog's
+  // cross-entity Top Result owns the decision whenever it has one, so the
+  // header can never disagree with the ranked sections.
+  const engineTop = data?.topResult;
   const spotlightArtist = useMemo(() => {
     if (type !== 'all' && type !== 'artists') return null;
+    if (engineTop) {
+      if (engineTop.type !== 'artist') return null;
+      const found = [...localArtists, ...remoteArtists].find(
+        (artist) => artist.id === engineTop.id
+      );
+      if (found) return found;
+    }
+    if (engineTop) return null;
     const query = normalizeText(providerQuery);
     if (query.length < MIN_QUERY_CHARS) return null;
     const scored = [...localArtists, ...remoteArtists]
@@ -479,13 +513,24 @@ export function SearchScreen() {
     if (!lead) return null;
     const leadName = normalizeText(lead.name);
     return query.startsWith(leadName) || leadName.startsWith(query) ? lead : null;
-  }, [type, providerQuery, localArtists, remoteArtists, allTracks]);
+  }, [type, providerQuery, localArtists, remoteArtists, allTracks, engineTop]);
 
   const spotlightFollowed = spotlightArtist
     ? followedArtists.some(
         (artist) => artist.name.trim().toLowerCase() === spotlightArtist.name.trim().toLowerCase()
       )
     : false;
+
+  // Album/playlist Top Result cards reuse the same engine decision as the
+  // artist header and track card, so only one entity is ever "top".
+  const topAlbumResult =
+    engineTop?.type === 'album'
+      ? [...localAlbums, ...remoteAlbums].find((album) => album.id === engineTop.id)
+      : undefined;
+  const topPlaylistResult =
+    engineTop?.type === 'playlist'
+      ? remotePlaylists.find((playlist) => playlist.id === engineTop.id)
+      : undefined;
 
   // "Featuring <artist>": albums and playlists already in the result set that
   // belong to the spotted artist. Real provider items only, never invented.
@@ -750,7 +795,13 @@ export function SearchScreen() {
                         ? 'time-outline'
                         : item.kind === 'artist'
                           ? 'person-outline'
-                          : 'musical-note-outline'
+                          : item.kind === 'album'
+                            ? 'disc-outline'
+                            : item.kind === 'playlist'
+                              ? 'list-outline'
+                              : item.kind === 'correction'
+                                ? 'sparkles-outline'
+                                : 'musical-note-outline'
                     }
                     size={13}
                     color={colors.textSecondary}
@@ -1185,7 +1236,55 @@ export function SearchScreen() {
                 />
               ) : null}
 
-              {topResult && !spotlightArtist ? (
+              {topAlbumResult ? (
+                <View style={{ marginTop: spacing.md, marginBottom: spacing.lg }}>
+                  <SectionHeader title="Top result" />
+                  <MediaCard
+                    title={topAlbumResult.title}
+                    subtitle={topAlbumResult.artist?.name}
+                    artworkUri={topAlbumResult.artworkUrl}
+                    onPress={() => openAlbum(topAlbumResult)}
+                  />
+                </View>
+              ) : null}
+
+              {topPlaylistResult ? (
+                <View style={{ marginTop: spacing.md, marginBottom: spacing.lg }}>
+                  <SectionHeader title="Top result" />
+                  <Pressable
+                    onPress={() =>
+                      navigation.navigate('Playlist', {
+                        id: topPlaylistResult.id,
+                        name: topPlaylistResult.name,
+                      })
+                    }
+                    accessibilityRole="button"
+                    style={({ pressed }) => ({
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: spacing.sm,
+                      paddingVertical: 7,
+                      opacity: pressed ? 0.65 : 1,
+                    })}
+                  >
+                    <Artwork uri={topPlaylistResult.artworkUrl} size={48} radius={8} />
+                    <View style={{ flex: 1 }}>
+                      <Text variant="bodyStrong" numberOfLines={1}>
+                        {topPlaylistResult.name}
+                      </Text>
+                      <Text variant="small">
+                        {topPlaylistResult.trackCount > 0
+                          ? `${topPlaylistResult.trackCount} songs`
+                          : 'Playlist'}{' '}
+                        · {sourceForPlaylist(topPlaylistResult)}
+                      </Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={17} color={colors.textMuted} />
+                  </Pressable>
+                </View>
+              ) : null}
+
+              {topResult && !spotlightArtist && (!engineTop || engineTop.type === 'track') ? (
                 <View style={{ marginTop: spacing.md, marginBottom: spacing.lg }}>
                   <SectionHeader title="Top result" />
                   <SongRow

@@ -198,9 +198,21 @@ export function transliterationSimilarity(a: string, b: string): number {
   const ka = transliterationKey(a).replace(/\s+/g, '');
   const kb = transliterationKey(b).replace(/\s+/g, '');
   if (!ka || !kb || ka.length < 3 || kb.length < 3) return 0;
-  if (ka === kb) return 1;
-  if (kb.includes(ka)) return 0.9;
-  if (ka.includes(kb)) return 0.85;
-  const maxLen = Math.max(ka.length, kb.length);
-  return Math.max(0, 1 - editDistance(ka, kb) / maxLen);
+  // Egyptian Arabic pronounces ج as a hard "g", so Latin spellings mix "g"
+  // and "j" for the same consonant ("Gamal" / "Jamal"). Compare both readings
+  // and keep the better one; this never affects same-script pairs.
+  const kbVariants = [kb, kb.replace(/g/g, 'j')];
+  let best = 0;
+  for (const variant of kbVariants) {
+    const score =
+      ka === variant
+        ? 1
+        : variant.includes(ka)
+          ? 0.9
+          : ka.includes(variant)
+            ? 0.85
+            : Math.max(0, 1 - editDistance(ka, variant) / Math.max(ka.length, variant.length));
+    if (score > best) best = score;
+  }
+  return best;
 }

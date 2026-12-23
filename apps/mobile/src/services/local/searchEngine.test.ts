@@ -535,6 +535,20 @@ describe('searchEngine', () => {
     expect(songs.tracks?.data.length).toBeGreaterThan(0);
   });
 
+  it('live All search adds an artist entity only when track evidence points there', async () => {
+    const mocks = categoryMocks();
+    mocks.artists.deezer.mockResolvedValue([artist('a1', 'deezer', 'Mr.Kitty')]);
+
+    const results = await searchCatalog('Mr.Kitty', 'all', undefined, { mode: 'live' });
+
+    expect(mocks.tracks.itunes).toHaveBeenCalledTimes(1);
+    expect(mocks.artists.deezer).toHaveBeenCalledTimes(1);
+    // Bounded: only the preferred provider, never every artist provider.
+    expect(mocks.artists.itunes).not.toHaveBeenCalled();
+    expect(mocks.artists.audius).not.toHaveBeenCalled();
+    expect(results.artists?.data[0]?.name).toBe('Mr.Kitty');
+  });
+
   it('live search fetches the selected Artists category', async () => {
     const mocks = categoryMocks();
 

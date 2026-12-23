@@ -2,11 +2,13 @@
  * Unified catalog search orchestrator.
  *
  * Responsibilities:
+ * - plan one bounded set of query variants from the raw user string;
  * - query independent providers with per-provider outcomes (never turn a
  *   failure into an empty array);
  * - share in-flight requests and cache successful pages per provider;
  * - cancel only the caller that aborted, never the shared request;
- * - merge, deduplicate and rank results from every successful source.
+ * - merge, deduplicate and rank results from every successful source, keeping
+ *   provider position and query-variant evidence attached to the candidates.
  *
  * Catalog providers only: MusicBrainz enrichment, ListenBrainz discovery and
  * YouTube video search live in their own flows.
@@ -17,19 +19,24 @@ import type {
   CanonicalPlaylist,
   CanonicalTrack,
   ProviderOutcome,
+  TopResultCandidate,
 } from '@sinc/shared';
 import {
   allProvidersFailed,
   artistPopularitySignals,
+  assessCandidateQuality,
   buildPopularityNormalizer,
   deduplicateAlbums,
   deriveQueryCorrection,
   hasPartialFailure,
+  inferLiveEntityIntent,
   isNonLatin,
   isSuccessStatus,
   normalizeText,
+  planSearch,
   rankNamedEntities,
   scorePlaylist,
+  selectTopResult,
   trackPopularitySignals,
   type QueryCorrection,
 } from '@sinc/shared';
@@ -41,12 +48,12 @@ import type { SearchResults, SearchType } from './searchTypes';
 import { callList, resetSearchProviderInFlight, summarizeOutcomes } from './searchProviders';
 import {
   correctionCandidates,
-  fallbackSearchQuery,
   hasMoreFor,
   metaFor,
   poolFromOutcomes,
   rankTracks,
   respondedEmpty,
+  trackProviderPositionOf,
   uniqueById,
 } from './searchHeuristics';
 
@@ -89,13 +96,19 @@ function hasTextMatch(row: { matchReasons?: string[] }): boolean {
   );
 }
 
+function matchesCorrection(correction: QueryCorrection | null, texts: string[]): boolean {
+  if (!correction) return false;
+  const target = normalizeText(correction.corrected);
+  return texts.some((text) => normalizeText(text) === target);
+}
+
 export interface SearchEngineOptions {
   page?: number;
   limit?: number;
   /**
    * `live` is the typing mode: only the currently selected category is
-   * fetched (`all` stays tracks-only). `full` fetches every entity type the
-   * submitted query asks for.
+   * fetched, plus the entity type the retrieved evidence clearly points at.
+   * `full` fetches every entity type the submitted query asks for.
    */
   mode?: 'live' | 'full';
   /**
@@ -129,19 +142,35 @@ export async function searchCatalog(
   const limit = Math.max(1, options?.limit ?? DEFAULT_LIMIT);
   const fetchLimit = Math.max(limit, MIN_FETCH_LIMIT);
   const offset = (page - 1) * fetchLimit;
-  const normalized = normalizeText(trimmed);
+  const mode = options?.mode ?? 'full';
+  const full = mode !== 'live';
   const nonLatin = isNonLatin(trimmed);
   const providerOptions = { timeoutMs: PROVIDER_TIMEOUT_MS, offset };
+
+  // Library vocabulary is read only when the planner (or the correction pass)
+  // actually iterates it.
+  let vocabularyCache: Iterable<string> | null = null;
+  const localVocabulary = (): Iterable<string> => {
+    if (vocabularyCache === null) vocabularyCache = options?.vocabulary?.() ?? [];
+    return vocabularyCache;
+  };
+  const lazyVocabulary: Iterable<string> = {
+    *[Symbol.iterator]() {
+      yield* localVocabulary();
+    },
+  };
+  const plan = planSearch({ query: trimmed, category: type, mode, vocabulary: lazyVocabulary });
+  const normalized = plan.normalized;
   const suffix = `${normalized}:${page}:${fetchLimit}`;
+  const plannedQuery = (kind: string): string | null =>
+    plan.queries.find((entry) => entry.kind === kind)?.query ?? null;
 
   const needTracks = type === 'all' || type === 'tracks';
-  // While typing, only the selected category is fetched. `all` stays
-  // tracks-only (the lightweight typing view); a specific tab (artists,
-  // albums, playlists) must still get live remote results instead of an
-  // empty shelf. A submitted query ("full") fetches every requested category.
-  const full = options?.mode !== 'live';
-  const needArtists = type === 'artists' || (full && type === 'all');
-  const needAlbums = type === 'albums' || (full && type === 'all');
+  // While typing, only the selected category is fetched. The All tab starts
+  // with tracks and adds an artist/album request only when the retrieved
+  // evidence clearly points there. A specific tab always gets its category.
+  let needArtists = type === 'artists' || (full && type === 'all');
+  let needAlbums = type === 'albums' || (full && type === 'all');
   const needPlaylists = type === 'playlists' || (full && type === 'all');
 
   const trackTasks: Array<Promise<ProviderOutcome<CanonicalTrack[]>>> = [];
@@ -345,34 +374,14 @@ export async function searchCatalog(
   // its own fallback so a playlist outage cannot suppress track recovery.
   const categoryFailed = (outcomes: ReadonlyArray<ProviderOutcome<unknown>>): boolean =>
     outcomes.some((outcome) => !isSuccessStatus(outcome.status));
-  const trackProviderFailed = categoryFailed(trackOutcomes);
-  const artistProviderFailed = categoryFailed(artistOutcomes);
-  const albumProviderFailed = categoryFailed(albumOutcomes);
-  const playlistProviderFailed = categoryFailed(playlistOutcomes);
 
   const trackPool = poolFromOutcomes(trackOutcomes, nonLatin);
   const artistPool = poolFromOutcomes(artistOutcomes, nonLatin);
   const albumPool = poolFromOutcomes(albumOutcomes, nonLatin);
   const playlistPool = poolFromOutcomes(playlistOutcomes, nonLatin);
 
-  // ---------------------------------------------------------------------
-  // Typo-aware second pass (page 1 only).
-  //
-  // Corrections are derived from the result pool itself plus any local
-  // vocabulary before ranking, so a typo query that returned many unrelated
-  // literal matches still gets corrected. A corrected provider query is sent
-  // only when the correction is strongly supported but no provider returned
-  // its spelling: at most one extra request per provider/category, never on
-  // later pages, never when the literal results already contain the target.
-  // ---------------------------------------------------------------------
-  let vocabularyCache: Iterable<string> | null = null;
-  const localVocabulary = (): Iterable<string> => {
-    if (vocabularyCache === null) vocabularyCache = options?.vocabulary?.() ?? [];
-    return vocabularyCache;
-  };
-
   const trackPopularity = buildPopularityNormalizer(trackPool, trackPopularitySignals);
-  const trackCorrection = needTracks
+  const derivedTrackCorrection = needTracks
     ? deriveQueryCorrection(
         trimmed,
         correctionCandidates(
@@ -383,8 +392,82 @@ export async function searchCatalog(
         localVocabulary()
       )
     : null;
+  // The pool-derived correction is the strongest evidence. When it has none
+  // but local vocabulary supports one, the planner's variant is used so a
+  // misleading literal hit cannot hide the intended song forever.
+  const plannedCorrection = plannedQuery('corrected');
+  const trackCorrection: QueryCorrection | null =
+    derivedTrackCorrection ??
+    (needTracks && plannedCorrection
+      ? {
+          corrected: plannedCorrection,
+          confidence: 0.55,
+          from: trimmed,
+          to: plannedCorrection,
+        }
+      : null);
 
-  const artistPopularity = buildPopularityNormalizer(artistPool, artistPopularitySignals);
+  // ---------------------------------------------------------------------
+  // Stage 2: evaluate the literal round before spending anything else.
+  // ---------------------------------------------------------------------
+  const literalTrackRanking = needTracks
+    ? rankTracks(trackPool, trimmed, undefined, options?.popularityWeight)
+    : [];
+  const trackExact = literalTrackRanking.filter(
+    (row) => row.features.exactTitle || row.features.exactArtist
+  ).length;
+  const trackQuality = assessCandidateQuality({
+    scores: literalTrackRanking.slice(0, 10).map((row) => row.baseScore),
+    exactMatches: trackExact,
+    correction: trackCorrection?.corrected ?? null,
+    hasProviderFailure: categoryFailed(trackOutcomes),
+  });
+
+  // Live All tab: when retrieved tracks point at an artist/album rather than
+  // a song title, ask one provider for that entity instead of every provider
+  // for every keystroke.
+  if (!full && type === 'all' && needTracks) {
+    const leader = literalTrackRanking[0];
+    const evidence = {
+      artistScore: leader?.features.exactArtist
+        ? 2
+        : leader?.matchReasons.some((reason) => reason.startsWith('artist_'))
+          ? 1
+          : 0,
+      titleScore: leader?.features.exactTitle ? 2 : leader?.features.partialTitle ? 1 : 0,
+      albumScore: leader?.features.albumMatch ? 1 : 0,
+    };
+    const liveIntent = inferLiveEntityIntent(plan, evidence);
+    if (liveIntent === 'artist' && !needArtists) {
+      needArtists = true;
+      const extra = await callList(
+        'deezer',
+        `artists:${suffix}`,
+        () => deezer.searchArtists(trimmed, fetchLimit, providerOptions),
+        signal
+      );
+      artistOutcomes.push(extra);
+      artistPool.push(...poolFromOutcomes([extra], nonLatin));
+      emitPartial();
+    } else if (liveIntent === 'album' && !needAlbums) {
+      needAlbums = true;
+      const extra = await callList(
+        'deezer',
+        `albums:${suffix}`,
+        () => deezer.searchAlbums(trimmed, fetchLimit, providerOptions),
+        signal
+      );
+      albumOutcomes.push(extra);
+      albumPool.push(...poolFromOutcomes([extra], nonLatin));
+      emitPartial();
+    }
+    if (signal?.aborted) return {};
+  }
+
+  const artistPopularity = buildPopularityNormalizer(
+    deduplicateArtists(artistPool),
+    artistPopularitySignals
+  );
   const artistCorrection = needArtists
     ? deriveQueryCorrection(
         trimmed,
@@ -392,7 +475,6 @@ export async function searchCatalog(
         localVocabulary()
       )
     : null;
-
   const albumCorrection = needAlbums
     ? deriveQueryCorrection(
         trimmed,
@@ -400,7 +482,6 @@ export async function searchCatalog(
         localVocabulary()
       )
     : null;
-
   const playlistCorrection = needPlaylists
     ? deriveQueryCorrection(
         trimmed,
@@ -409,66 +490,118 @@ export async function searchCatalog(
       )
     : null;
 
-  const matchesCorrection = (correction: QueryCorrection | null, texts: string[]): boolean =>
-    correction != null &&
-    texts.some((text) => normalizeText(text) === normalizeText(correction.corrected));
+  const dedupedArtistPool = deduplicateArtists(artistPool);
+  const dedupedAlbumPool = deduplicateAlbums(albumPool);
+  const dedupedPlaylistPool = uniqueById(playlistPool);
 
-  const trackFallback =
-    page === 1
-      ? trackCorrection &&
-        !matchesCorrection(
-          trackCorrection,
-          trackPool.flatMap((t) => [t.title, ...t.artists.map((a) => a.name)])
-        )
-        ? trackCorrection.corrected
-        : !trackProviderFailed && respondedEmpty(trackOutcomes)
-          ? fallbackSearchQuery(trimmed)
-          : null
-      : null;
-  const artistFallback =
-    page === 1
-      ? artistCorrection &&
-        !matchesCorrection(
-          artistCorrection,
-          artistPool.map((a) => a.name)
-        )
-        ? artistCorrection.corrected
-        : !artistProviderFailed && respondedEmpty(artistOutcomes)
-          ? fallbackSearchQuery(trimmed)
-          : null
-      : null;
-  const albumFallback =
-    page === 1
-      ? albumCorrection &&
-        !matchesCorrection(
-          albumCorrection,
-          albumPool.map((a) => a.title)
-        )
-        ? albumCorrection.corrected
-        : !albumProviderFailed && respondedEmpty(albumOutcomes)
-          ? fallbackSearchQuery(trimmed)
-          : null
-      : null;
-  const playlistFallback =
-    page === 1
-      ? playlistCorrection &&
-        !matchesCorrection(
-          playlistCorrection,
-          playlistPool.map((p) => p.name)
-        )
-        ? playlistCorrection.corrected
-        : !playlistProviderFailed && respondedEmpty(playlistOutcomes)
-          ? fallbackSearchQuery(trimmed)
-          : null
-      : null;
+  const literalArtistRanking = needArtists
+    ? rankNamedEntities(dedupedArtistPool, trimmed, {
+        namesOf: (artist) => [artist.name, ...artist.genres],
+        popularityOf: buildPopularityNormalizer(dedupedArtistPool, artistPopularitySignals),
+      })
+    : [];
+  const artistQuality = assessCandidateQuality({
+    scores: literalArtistRanking.slice(0, 10).map((row) => row.baseScore),
+    exactMatches: literalArtistRanking.filter((row) => row.baseScore >= 90).length,
+    correction: artistCorrection?.corrected ?? null,
+    hasProviderFailure: categoryFailed(artistOutcomes),
+  });
+
+  const literalAlbumRanking = needAlbums
+    ? rankNamedEntities(dedupedAlbumPool, trimmed, {
+        namesOf: (album) => [album.title, album.artist?.name],
+      })
+    : [];
+  const albumQuality = assessCandidateQuality({
+    scores: literalAlbumRanking.slice(0, 10).map((row) => row.baseScore),
+    exactMatches: literalAlbumRanking.filter((row) => row.baseScore >= 90).length,
+    correction: albumCorrection?.corrected ?? null,
+    hasProviderFailure: categoryFailed(albumOutcomes),
+  });
+
+  const literalPlaylistRanking = needPlaylists
+    ? rankNamedEntities(dedupedPlaylistPool, trimmed, {
+        namesOf: (playlist) => [playlist.name, playlist.owner?.name],
+        baseScoreOf: (playlist, value) => scorePlaylist(value, playlist),
+      })
+    : [];
+  const playlistQuality = assessCandidateQuality({
+    scores: literalPlaylistRanking.slice(0, 10).map((row) => row.baseScore),
+    exactMatches: literalPlaylistRanking.filter((row) => row.baseScore >= 90).length,
+    correction: playlistCorrection?.corrected ?? null,
+    hasProviderFailure: categoryFailed(playlistOutcomes),
+  });
+
+  // ---------------------------------------------------------------------
+  // Stage 3: at most one targeted fallback per category (page 1 only).
+  //
+  // Order of preference:
+  // 1. a correction supported by the pool or local vocabulary;
+  // 2. a verified alias variant when the literal round was weak;
+  // 3. for an empty round only: incomplete-prefix, structured half, version
+  //    stem, then the generic longest-token fallback.
+  // ---------------------------------------------------------------------
+  const fallbackFor = (
+    quality: ReturnType<typeof assessCandidateQuality>,
+    correction: QueryCorrection | null,
+    texts: string[],
+    outcomes: ReadonlyArray<ProviderOutcome<unknown[]>>,
+    providerFailed: boolean
+  ): string | null => {
+    if (page !== 1) return null;
+    if (correction && !matchesCorrection(correction, texts)) return correction.corrected;
+    const empty = !providerFailed && respondedEmpty(outcomes);
+    if (!empty && quality.quality !== 'weak') return null;
+    const alias = plannedQuery('alias');
+    if (alias) return alias;
+    if (!empty) return null;
+    return (
+      plannedQuery('prefix') ??
+      plannedQuery('structured') ??
+      plannedQuery('version') ??
+      plannedQuery('fallback')
+    );
+  };
 
   const usableFallback = (value: string | null): string | null =>
     value && normalizeText(value) !== normalized ? value.trim() : null;
 
-  const fallbackTrackQuery = usableFallback(trackFallback);
-  const fallbackArtistQuery = usableFallback(artistFallback);
-  const fallbackAlbumQuery = usableFallback(albumFallback);
-  const fallbackPlaylistQuery = usableFallback(playlistFallback);
+  const fallbackTrackQuery = usableFallback(
+    fallbackFor(
+      trackQuality,
+      trackCorrection,
+      trackPool.flatMap((t) => [t.title, ...t.artists.map((a) => a.name)]),
+      trackOutcomes,
+      categoryFailed(trackOutcomes)
+    )
+  );
+  const fallbackArtistQuery = usableFallback(
+    fallbackFor(
+      artistQuality,
+      artistCorrection,
+      artistPool.map((a) => a.name),
+      artistOutcomes,
+      categoryFailed(artistOutcomes)
+    )
+  );
+  const fallbackAlbumQuery = usableFallback(
+    fallbackFor(
+      albumQuality,
+      albumCorrection,
+      albumPool.map((a) => a.title),
+      albumOutcomes,
+      categoryFailed(albumOutcomes)
+    )
+  );
+  const fallbackPlaylistQuery = usableFallback(
+    fallbackFor(
+      playlistQuality,
+      playlistCorrection,
+      playlistPool.map((p) => p.name),
+      playlistOutcomes,
+      categoryFailed(playlistOutcomes)
+    )
+  );
 
   if (fallbackTrackQuery || fallbackArtistQuery || fallbackAlbumQuery || fallbackPlaylistQuery) {
     const tasksFor = (fallbackQuery: string) =>
@@ -582,25 +715,30 @@ export async function searchCatalog(
     ...playlistOutcomes,
   ];
 
+  // ---------------------------------------------------------------------
+  // Stage 4: merge, resolve identities and rank once.
+  // ---------------------------------------------------------------------
+  const providerPositionOf = trackProviderPositionOf(trackOutcomes);
   const trackRanking = pickRelevant(
     rankTracks(
       trackPool,
       trimmed,
       trackCorrection?.corrected,
       options?.popularityWeight,
-      trackCorrection?.confidence
+      trackCorrection?.confidence,
+      providerPositionOf
     ),
     RELEVANCE_FLOOR.tracks,
     hasTextMatch
   );
   const rankedTracks = needTracks ? trackRanking.rows.slice(0, limit) : [];
 
-  const dedupedArtistsForRank = deduplicateArtists(artistPool);
+  const finalArtistPool = deduplicateArtists(artistPool);
   const artistRanking = pickRelevant(
-    rankNamedEntities(dedupedArtistsForRank, trimmed, {
+    rankNamedEntities(finalArtistPool, trimmed, {
       namesOf: (artist) => [artist.name, ...artist.genres],
       correctedQuery: artistCorrection?.corrected,
-      popularityOf: buildPopularityNormalizer(dedupedArtistsForRank, artistPopularitySignals),
+      popularityOf: buildPopularityNormalizer(finalArtistPool, artistPopularitySignals),
     }),
     RELEVANCE_FLOOR.artists
   );
@@ -608,8 +746,9 @@ export async function searchCatalog(
     ? artistRanking.rows.map((entry) => entry.item).slice(0, limit)
     : [];
 
+  const finalAlbumPool = deduplicateAlbums(albumPool);
   const albumRanking = pickRelevant(
-    rankNamedEntities(deduplicateAlbums(albumPool), trimmed, {
+    rankNamedEntities(finalAlbumPool, trimmed, {
       namesOf: (album) => [album.title, album.artist?.name],
       correctedQuery: albumCorrection?.corrected,
     }),
@@ -619,8 +758,9 @@ export async function searchCatalog(
     ? albumRanking.rows.map((entry) => entry.item).slice(0, limit)
     : [];
 
+  const finalPlaylistPool = uniqueById(playlistPool);
   const playlistRanking = pickRelevant(
-    rankNamedEntities(uniqueById(playlistPool), trimmed, {
+    rankNamedEntities(finalPlaylistPool, trimmed, {
       namesOf: (playlist) => [playlist.name, playlist.owner?.name],
       baseScoreOf: (playlist, value) => scorePlaylist(value, playlist),
       correctedQuery: playlistCorrection?.corrected,
@@ -635,6 +775,7 @@ export async function searchCatalog(
     providers: summarizeOutcomes(allOutcomes),
     partial: hasPartialFailure(allOutcomes),
     allProvidersFailed: allProvidersFailed(allOutcomes),
+    intent: plan.intent,
   };
   if (trackRanking.weak || artistRanking.weak || albumRanking.weak || playlistRanking.weak) {
     results.lowConfidence = true;
@@ -648,6 +789,49 @@ export async function searchCatalog(
       corrected: appliedCorrection.corrected,
     };
   }
+
+  const topCandidates: TopResultCandidate[] = [];
+  const trackLeader = trackRanking.rows[0];
+  if (needTracks && trackLeader) {
+    topCandidates.push({
+      type: 'track' as const,
+      id: trackLeader.track.id,
+      title: trackLeader.track.title,
+      subtitle: trackLeader.track.artists[0]?.name,
+      score: trackLeader.baseScore,
+    });
+  }
+  const artistLeader = artistRanking.rows[0];
+  if (needArtists && artistLeader) {
+    topCandidates.push({
+      type: 'artist' as const,
+      id: artistLeader.item.id,
+      title: artistLeader.item.name,
+      score: artistLeader.baseScore,
+    });
+  }
+  const albumLeader = albumRanking.rows[0];
+  if (needAlbums && albumLeader) {
+    topCandidates.push({
+      type: 'album' as const,
+      id: albumLeader.item.id,
+      title: albumLeader.item.title,
+      subtitle: albumLeader.item.artist?.name,
+      score: albumLeader.baseScore,
+    });
+  }
+  const playlistLeader = playlistRanking.rows[0];
+  if (needPlaylists && playlistLeader) {
+    topCandidates.push({
+      type: 'playlist' as const,
+      id: playlistLeader.item.id,
+      title: playlistLeader.item.name,
+      subtitle: playlistLeader.item.owner?.name,
+      score: playlistLeader.baseScore,
+    });
+  }
+  const topResult = selectTopResult(topCandidates, plan.intent);
+  if (topResult) results.topResult = topResult;
 
   if (needTracks) {
     results.tracks = {

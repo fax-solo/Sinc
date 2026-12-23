@@ -14,6 +14,7 @@ import type {
   CanonicalTrack,
 } from '../types/index.js';
 import { compactText, normalizeText, tokenize, transliterationSimilarity } from './text.js';
+import { artistAliases } from './searchAliases.js';
 
 export type SearchConfidence = 'high' | 'medium' | 'low';
 
@@ -308,11 +309,24 @@ function tokenMatchScore(token: string, candidates: string[]): number {
 }
 
 /**
- * Shared name relevance for artists, albums and playlists. Mirrors the track
- * title tiers (exact > prefix > contains > token > fuzzy) so every search
- * category benefits from the same typo tolerance.
+ * Every spelling of a name that belongs to a curated alias group (bounded by
+ * [max]). Names without aliases return themselves, so ordinary matching is
+ * untouched.
  */
-export function scoreEntityName(query: string, name: string): number {
+function entityNameVariants(name: string, max: number): string[] {
+  const variants: string[] = [];
+  const seen = new Set<string>();
+  for (const candidate of artistAliases(name)) {
+    const key = normalizeText(candidate);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    variants.push(candidate);
+    if (variants.length >= max) break;
+  }
+  return variants.length > 0 ? variants : [name];
+}
+
+function scoreNamePair(query: string, name: string): number {
   const q = normalizeText(query);
   const n = normalizeText(name);
   if (!q || !n) return 0;
@@ -338,6 +352,26 @@ export function scoreEntityName(query: string, name: string): number {
   // The skeleton comparison is conservative and only fires across scripts.
   const translit = transliterationSimilarity(q, n);
   return translit >= 0.75 ? Math.round(30 + 25 * translit) : 0;
+}
+
+/**
+ * Shared name relevance for artists, albums and playlists. Mirrors the track
+ * title tiers (exact > prefix > contains > token > fuzzy) so every search
+ * category benefits from the same typo tolerance. Curated artist aliases are
+ * compared as alternate spellings of the same name.
+ */
+export function scoreEntityName(query: string, name: string): number {
+  const queryVariants = entityNameVariants(query, 4);
+  const nameVariants = entityNameVariants(name, 6);
+  let best = 0;
+  for (const q of queryVariants) {
+    for (const n of nameVariants) {
+      const score = scoreNamePair(q, n);
+      if (score > best) best = score;
+      if (best === 100) return best;
+    }
+  }
+  return best;
 }
 
 export interface NamedEntityRankingOptions<T> {
@@ -719,7 +753,9 @@ export function rankTracksForQuery(
     );
     const features: RankingFeatures = {
       exactTitle: literal.matchReasons.includes('exact_title'),
-      exactArtist: literal.matchReasons.includes('exact_artist'),
+      exactArtist:
+        literal.matchReasons.includes('exact_artist') ||
+        literal.matchReasons.includes('exact_artist_alias'),
       correctedTitle,
       correctedTitleArtistConfirmed,
       partialTitle:
@@ -794,7 +830,7 @@ function identityOf(track: CanonicalTrack): string {
   if (mbid) return `mbid:${mbid}`;
   const provider = Object.keys(track.providerIds)[0];
   if (provider) return `${provider}:${track.providerIds[provider]}`;
-  return `text:${normalizeText(track.title)}|${normalizeText(track.artists[0]?.name ?? '')}`;
+  return `text:${trackTextIdentity(track)}`;
 }
 
 export function diagnoseTrackSearch(
@@ -1068,13 +1104,23 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
   const titleNorm = normalizeText(track.title);
   const baseTitleNorm = extractBaseStem(track.title);
   const artistNorms = track.artists.map((artist) => normalizeText(artist.name));
+  const artistMatchNorms: string[] = [];
+  const seenArtistNorm = new Set<string>();
+  for (const name of artistNorms) {
+    for (const variant of artistAliases(name)) {
+      const norm = normalizeText(variant);
+      if (!norm || seenArtistNorm.has(norm)) continue;
+      seenArtistNorm.add(norm);
+      artistMatchNorms.push(norm);
+    }
+  }
   const primaryArtist = artistNorms[0] ?? '';
   const albumTitle = normalizeText(track.album?.title ?? '');
   const albumArtist = normalizeText(track.album?.artist?.name ?? '');
   const trackVersion =
     detectVersion(track.title) ?? (track.album?.title ? detectVersion(track.album.title) : null);
   const titleTokens = tokenize(track.title);
-  const artistTokens = artistNorms.flatMap((name) => name.split(' ').filter(Boolean));
+  const artistTokens = artistMatchNorms.flatMap((name) => name.split(' ').filter(Boolean));
 
   let score = 0;
   const matchReasons: string[] = [];
@@ -1139,25 +1185,37 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
       titleMatched = true;
     }
   }
+  // Cross-script title matching ("tamally maak" vs "تملي معاك"). Only fires
+  // when the two sides use different scripts, and below every literal tier.
+  if (!titleMatched && qNorm) {
+    const titleTranslit = Math.max(
+      transliterationSimilarity(qNorm, titleNorm),
+      transliterationSimilarity(qNorm, baseTitleNorm)
+    );
+    if (titleTranslit >= 0.75) {
+      score += Math.round(45 * titleTranslit);
+      matchReasons.push('title_transliteration');
+      titleMatched = true;
+    }
+  }
 
   // 2. Artist identity.
   if (qNorm && primaryArtist === qNorm) {
     score += 95;
     matchReasons.push('exact_artist');
     artistMatched = true;
-  } else if (qNorm && artistNorms.includes(qNorm)) {
-    score += 80;
-    matchReasons.push('exact_featured_artist');
+  } else if (qNorm && artistMatchNorms.includes(qNorm)) {
+    score += 88;
+    matchReasons.push('exact_artist_alias');
     artistMatched = true;
   } else if (
     qNorm &&
-    primaryArtist &&
-    (primaryArtist.startsWith(qNorm) || qNorm.startsWith(primaryArtist))
+    artistMatchNorms.some((name) => name.startsWith(qNorm) || qNorm.startsWith(name))
   ) {
     score += 55;
     matchReasons.push('artist_prefix_match');
     artistMatched = true;
-  } else if (qNorm && artistNorms.some((name) => name.includes(qNorm))) {
+  } else if (qNorm && artistMatchNorms.some((name) => name.includes(qNorm))) {
     score += 45;
     matchReasons.push('artist_contains');
     artistMatched = true;
@@ -1174,8 +1232,11 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
       artistMatched = true;
     }
   }
-  if (!artistMatched && qNorm && artistNorms.length > 0) {
-    const artistFuzzy = Math.max(0, ...artistNorms.map((name) => stringSimilarity(qNorm, name)));
+  if (!artistMatched && qNorm && artistMatchNorms.length > 0) {
+    const artistFuzzy = Math.max(
+      0,
+      ...artistMatchNorms.map((name) => stringSimilarity(qNorm, name))
+    );
     if (artistFuzzy >= 0.75) {
       score += Math.round(48 * artistFuzzy);
       matchReasons.push('artist_fuzzy_similarity');
@@ -1184,10 +1245,10 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
   }
   // Last artist resort: cross-script transliteration (Arabic name, Latin query
   // or the reverse). Same-script pairs return 0, so this never loosens them.
-  if (!artistMatched && qNorm && artistNorms.length > 0) {
+  if (!artistMatched && qNorm && artistMatchNorms.length > 0) {
     const translit = Math.max(
       0,
-      ...artistNorms.map((name) => transliterationSimilarity(qNorm, name))
+      ...artistMatchNorms.map((name) => transliterationSimilarity(qNorm, name))
     );
     if (translit >= 0.75) {
       score += Math.round(40 * translit);
@@ -1275,12 +1336,30 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
     }
   }
 
+  // 7b. Cover/tribute/karaoke acts are rarely what a bare title query means.
+  // This is a small nudge, never a filter: when the user asks for a cover the
+  // version logic above already dominates.
+  if (!parsed.requestedVersion) {
+    const noveltyAct = artistNorms.some((name) =>
+      /karaoke|tribute|cover band|made famous|in the style of/.test(name)
+    );
+    if (noveltyAct) {
+      score -= 25;
+      matchReasons.push('cover_act_penalty');
+    }
+  }
+
   // 8. Penalize unrelated extra query tokens. tokenMatchScore already gates
   // weak matches, so a typo-tolerant hit is not punished twice. A query that
   // is fully explained by a cross-script artist name is not "unrelated extra
   // tokens": without this, matching "Amr Diab" to "عمرو دياب" scored 0.
   const explainedByTransliteratedArtist =
-    qNorm.length > 0 && artistNorms.some((name) => transliterationSimilarity(qNorm, name) >= 0.75);
+    qNorm.length > 0 &&
+    artistMatchNorms.some((name) => transliterationSimilarity(qNorm, name) >= 0.75);
+  // A cross-script title match already explains every token: the Latin query
+  // cannot token-match Arabic letters, but the consonant skeletons agree.
+  const explainedByTransliteration =
+    explainedByTransliteratedArtist || matchReasons.includes('title_transliteration');
   let unmatchedTokens = 0;
   for (const token of parsed.tokens.filter(isMeaningfulToken)) {
     const best = Math.max(
@@ -1289,7 +1368,7 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
     );
     if (best === 0) unmatchedTokens += 1;
   }
-  if (unmatchedTokens > 0 && !explainedByTransliteratedArtist) {
+  if (unmatchedTokens > 0 && !explainedByTransliteration) {
     score -= unmatchedTokens * 60;
     matchReasons.push(`unmatched_tokens(-${unmatchedTokens * 60})`);
   }
@@ -1374,6 +1453,18 @@ function versionKey(title: string): string {
   return tags.length > 0 ? tags.join('+') : 'original';
 }
 
+/**
+ * Conservative text identity used when no strong identifier exists:
+ * base title + lead artist + full version key. Exported so retrieval evidence
+ * (provider position, query variant) can be attached to the same identity the
+ * deduplicator uses.
+ */
+export function trackTextIdentity(track: CanonicalTrack): string {
+  return `${extractBaseStem(track.title)}|${normalizeText(
+    track.artists[0]?.name ?? ''
+  )}|${versionKey(track.title)}`;
+}
+
 function isValidIsrc(isrc: string | undefined): isrc is string {
   if (!isrc) return false;
   return /^[A-Z]{2}[A-Z0-9]{3}\d{7}$/.test(isrc.trim().toUpperCase());
@@ -1431,9 +1522,7 @@ export function mergeAndDedupeTracks(tracks: CanonicalTrack[], query?: string): 
       if (hit !== undefined) candidates.push(hit);
     }
 
-    const textKey = `${extractBaseStem(track.title)}|${normalizeText(
-      track.artists[0]?.name ?? ''
-    )}|${versionKey(track.title)}`;
+    const textKey = trackTextIdentity(track);
     const textHit = byTextKey.get(textKey);
     // Text-only identity is never used to merge tracks that carry conflicting
     // strong identifiers (e.g. different ISRCs).
@@ -1521,6 +1610,76 @@ export function deduplicateAlbums(albums: CanonicalAlbum[]): CanonicalAlbum[] {
 }
 
 /**
+ * Bounded personalization evidence for one track: favorites, plays, follows,
+ * downloads lift; dislikes, skips and hides lower. It is only applied to rows
+ * that already have baseline text relevance (>= 40), so an unrelated favorite
+ * can never outrank an exact match.
+ */
+export function personalizationBoost(
+  track: CanonicalTrack,
+  signals?: PersonalizationSearchSignals,
+  relevanceScore = 40
+): number {
+  if (!signals || signals.enabled === false || relevanceScore < 40) return 0;
+  let boost = 0;
+  if (signals.favoriteTrackIds?.has(track.id)) boost += 15;
+  if (signals.playedTrackIds?.has(track.id)) boost += 10;
+  if (signals.downloadedTrackIds?.has(track.id)) boost += 8;
+
+  const leadArtist = track.artists[0]?.name.toLowerCase();
+  if (leadArtist) {
+    if (signals.favoriteArtistNames?.has(leadArtist)) boost += 10;
+    else if (signals.followedArtistNames?.has(leadArtist)) boost += 8;
+    if (signals.hiddenArtistNames?.has(leadArtist)) boost -= 25;
+  }
+  // Negative feedback lowers a result but never removes it: search must still
+  // be able to find a song the listener asked to stop recommending.
+  if (signals.thumbsDownTrackIds?.has(track.id)) boost -= 20;
+  if (signals.skippedTrackIds?.has(track.id)) boost -= 8;
+  if (signals.hiddenTrackIds?.has(track.id)) boost -= 25;
+  return Math.max(-30, Math.min(25, boost));
+}
+
+/**
+ * Personalizes already-ranked rows without re-scoring their text.
+ *
+ * Rows are sorted by the catalog score, then only rows inside the same
+ * [band] (default 25 points) may trade places. A clearly stronger textual
+ * match is therefore never displaced, and the catalog's correction/provider
+ * evidence stays the primary ordering. Ties keep the input order (the catalog
+ * already broke them deterministically), so repeated searches are stable.
+ */
+export function personalizeRankedTracks<T extends { track: CanonicalTrack; score: number }>(
+  rows: T[],
+  signals?: PersonalizationSearchSignals,
+  options?: { band?: number }
+): Array<T & { personalizationBoost: number }> {
+  const band = Math.max(0, options?.band ?? 25);
+  const sorted = [...rows].sort((a, b) => b.score - a.score);
+  const result: Array<T & { personalizationBoost: number }> = [];
+  let start = 0;
+  while (start < sorted.length) {
+    const anchor = sorted[start]!;
+    let end = start + 1;
+    while (end < sorted.length && anchor.score - sorted[end]!.score <= band) end += 1;
+    const group = sorted.slice(start, end).map((row, indexInGroup) => {
+      const boost = personalizationBoost(row.track, signals, row.score);
+      return { row, boost, finalScore: row.score + boost, index: start + indexInGroup };
+    });
+    group.sort((a, b) => b.finalScore - a.finalScore || a.index - b.index);
+    for (const entry of group) {
+      result.push({
+        ...entry.row,
+        score: entry.finalScore,
+        personalizationBoost: entry.boost,
+      });
+    }
+    start = end;
+  }
+  return result;
+}
+
+/**
  * Ranks tracks by combining base search relevance with subtle personalization signals.
  * Guarantees that exact text matches always dominate, while giving a controlled boost
  * to user favorites, previous plays, and followed artists within competitive matches.
@@ -1531,34 +1690,10 @@ export function rankPersonalizedTracks(
   signals?: PersonalizationSearchSignals
 ): ScoredTrack[] {
   const parsed = parseQuery(query);
-  const enabled = signals?.enabled ?? true;
 
   const scoredList = tracks.map((track) => {
     const scored = scoreTrack(parsed, track);
-    let boost = 0;
-
-    if (enabled && signals) {
-      // Only apply personalization boost if the track has baseline text relevance (score >= 40).
-      // This guarantees an unrelated favorited track NEVER outranks an exact match.
-      if (scored.score >= 40) {
-        if (signals.favoriteTrackIds?.has(track.id)) boost += 15;
-        if (signals.playedTrackIds?.has(track.id)) boost += 10;
-        if (signals.downloadedTrackIds?.has(track.id)) boost += 8;
-
-        const leadArtist = track.artists[0]?.name.toLowerCase();
-        if (leadArtist) {
-          if (signals.favoriteArtistNames?.has(leadArtist)) boost += 10;
-          else if (signals.followedArtistNames?.has(leadArtist)) boost += 8;
-          if (signals.hiddenArtistNames?.has(leadArtist)) boost -= 25;
-        }
-        // Negative feedback lowers a result but never removes it: search must
-        // still be able to find a song the listener asked to stop recommending.
-        if (signals.thumbsDownTrackIds?.has(track.id)) boost -= 20;
-        if (signals.skippedTrackIds?.has(track.id)) boost -= 8;
-        if (signals.hiddenTrackIds?.has(track.id)) boost -= 25;
-        boost = Math.max(-30, Math.min(25, boost));
-      }
-    }
+    const boost = personalizationBoost(track, signals, scored.score);
 
     return {
       track: scored.track,
@@ -1569,5 +1704,5 @@ export function rankPersonalizedTracks(
     };
   });
 
-  return scoredList.sort((a, b) => b.score - a.score);
+  return scoredList.sort((a, b) => b.score - a.score || a.track.id.localeCompare(b.track.id));
 }

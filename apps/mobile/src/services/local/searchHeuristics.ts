@@ -5,10 +5,10 @@
  * the network orchestration around them.
  */
 import {
-  isSearchStopword,
+  fallbackQueryFor,
   isSuccessStatus,
-  parseQuery,
   rankTracksForQuery,
+  trackTextIdentity,
   type CanonicalTrack,
   type CorrectionCandidate,
   type MusicProviderId,
@@ -26,16 +26,7 @@ import type { SearchPageMeta } from './searchTypes';
  * would spam providers with unrelated queries.
  */
 export function fallbackSearchQuery(query: string): string | null {
-  const parsed = parseQuery(query);
-  if (parsed.hasArtistSeparator) {
-    for (const hint of [parsed.titleHint, parsed.artistHint]) {
-      if (hint && hint.length >= 2) return hint;
-    }
-    return null;
-  }
-  const tokens = parsed.tokens.filter((token) => token.length >= 3 && !isSearchStopword(token));
-  if (tokens.length < 2) return null;
-  return [...tokens].sort((a, b) => b.length - a.length)[0] ?? null;
+  return fallbackQueryFor(query);
 }
 
 /** At least one provider answered, and every answer was empty. */
@@ -93,6 +84,29 @@ function primaryProvider(track: CanonicalTrack): string {
 }
 
 /**
+ * Best provider position for a track, keyed by provider id and by the same
+ * conservative text identity the deduplicator uses. A merged recording keeps
+ * the strongest position any provider gave it; positions from different
+ * providers are only used as a small tie-breaker, never as popularity.
+ */
+export function trackProviderPositionOf(
+  outcomes: ReadonlyArray<ProviderOutcome<CanonicalTrack[]>>
+): (track: CanonicalTrack) => number | undefined {
+  const byId = new Map<string, number>();
+  const byText = new Map<string, number>();
+  for (const outcome of outcomes) {
+    if (!isSuccessStatus(outcome.status)) continue;
+    outcome.data.forEach((track, index) => {
+      if (!byId.has(track.id)) byId.set(track.id, index);
+      const key = trackTextIdentity(track);
+      const existing = byText.get(key);
+      if (existing === undefined || index < existing) byText.set(key, index);
+    });
+  }
+  return (track) => byId.get(track.id) ?? byText.get(trackTextIdentity(track));
+}
+
+/**
  * Provider diversity is a tie-breaker only: entries with different scores
  * keep their ranking; equal-score groups are round-robined by provider.
  */
@@ -134,7 +148,8 @@ export function rankTracks(
   query: string,
   correctedQuery?: string,
   popularityWeight?: number,
-  correctionConfidence?: number
+  correctionConfidence?: number,
+  providerPositionOf?: (track: CanonicalTrack) => number | undefined
 ): RankedTrack[] {
   // The shared pipeline owns dedupe, typo re-scoring and the bounded
   // popularity lift; provider order only breaks remaining ties.
@@ -143,6 +158,7 @@ export function rankTracks(
       correctedQuery,
       popularityWeight,
       correctionConfidence,
+      providerPositionOf,
     })
   );
 }

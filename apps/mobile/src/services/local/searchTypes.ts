@@ -5,6 +5,7 @@ import type {
   CanonicalTrack,
   ProviderOutcomeStatus,
   SearchConfidence,
+  SearchIntent,
 } from '@sinc/shared';
 
 /** Per-provider status shown to the UI (never collapsed into "no results"). */
@@ -30,6 +31,12 @@ export interface SearchResults {
       score: number;
       confidence?: SearchConfidence;
       matchReasons?: string[];
+      /** Relevance before popularity/provider tie-breaks, for diagnostics. */
+      baseScore?: number;
+      /** Pool-relative popularity in [0,1]; 0.5 is neutral. */
+      popularity?: number;
+      /** The supported correction applied to this row, if any. */
+      correction?: string;
     }>;
     meta: SearchPageMeta;
   };
@@ -48,6 +55,19 @@ export interface SearchResults {
   providers?: Record<string, ProviderStatusSummary>;
   /** Set when typo correction changed the query used for ranking. */
   correction?: { original: string; corrected: string };
+  /** Query intent inferred by the planner (artist, track, mixed...). */
+  intent?: SearchIntent;
+  /**
+   * Cross-entity Top Result, normalized across categories. The UI must not
+   * invent a different winner from raw category scores.
+   */
+  topResult?: {
+    type: 'track' | 'artist' | 'album' | 'playlist';
+    id: string;
+    title: string;
+    subtitle?: string;
+    confidence: number;
+  };
   /** At least one provider succeeded and at least one failed. */
   partial?: boolean;
   /** Every provider failed: the UI must show an error, not an empty state. */
