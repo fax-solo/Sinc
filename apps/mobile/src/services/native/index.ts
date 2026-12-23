@@ -5,6 +5,7 @@ import type {
   NativeDownloadActionsModule,
   NativeDownloadStageEvent,
   NativeDownloaderModule,
+  NativePlaybackMetrics,
   NativePlaybackState,
   NativePlayerCommand,
   NativePlayerCommandEvent,
@@ -69,6 +70,16 @@ function createPlayer(): NativePlayerModule {
     available: () => true,
     load: (trackId, uri, mimeType, headers, metadata) =>
       module.load(trackId, uri, mimeType ?? null, headers ?? null, metadata ?? null),
+    prepareNext:
+      typeof module.prepareNext === 'function'
+        ? (trackId, uri, mimeType, metadata) =>
+            module.prepareNext(trackId, uri, mimeType ?? null, metadata ?? null)
+        : undefined,
+    clearNext: typeof module.clearNext === 'function' ? () => module.clearNext() : undefined,
+    preloadStream:
+      typeof module.preloadStream === 'function'
+        ? (uri, mimeType, maxBytes) => module.preloadStream(uri, mimeType ?? null, maxBytes ?? 0)
+        : undefined,
     play: () => module.play(),
     pause: () => module.pause(),
     seekTo: (positionMs) => module.seekTo(positionMs),
@@ -110,6 +121,13 @@ function createPlayer(): NativePlayerModule {
       );
       return () => sub.remove();
     },
+    addMetricsListener:
+      typeof module.addMetricsListener === 'function'
+        ? (listener: (event: NativePlaybackMetrics) => void) => {
+            const sub = emitter.addListener('SincPlayerMetrics', listener);
+            return () => sub.remove();
+          }
+        : undefined,
   };
 }
 

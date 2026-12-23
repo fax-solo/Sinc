@@ -1,0 +1,203 @@
+package com.sinc.app.modules
+
+import android.content.Context
+import android.net.Uri
+import android.os.SystemClock
+import android.util.Log
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import com.facebook.react.bridge.ReadableMap
+
+/**
+ * Single place that decides how a track becomes a Media3 source.
+ *
+ * The native playlist holds at most two items: the current track and the next
+ * one. Media3's playlist preloading ([ExoPlayer.setPreloadConfiguration])
+ * prepares/buffers the next period with the same player, allocator and
+ * [StreamCache] data source, so a manual skip or a natural transition reuses
+ * an already-prepared MediaPeriod instead of tearing the stream down. The
+ * playlist is pruned back to two items on every preparation to keep memory
+ * flat and survive long queues.
+ *
+ * All entry points must be called on the main thread.
+ */
+@OptIn(UnstableApi::class)
+object SincPlaybackEngine {
+  private const val TAG = "SincPlayer"
+
+  /** Below this forward buffer a background warm would compete with playback. */
+  private const val MIN_BUFFER_AHEAD_FOR_WARM_MS = 8_000L
+
+  private val errorPolicy: LoadErrorHandlingPolicy = AdaptiveLoadErrorHandlingPolicy()
+
+  data class LoadOutcome(val reused: Boolean, val preloaded: Boolean)
+
+  fun load(
+    context: Context,
+    trackId: String,
+    uri: String,
+    mimeType: String?,
+    metadata: ReadableMap?,
+  ): LoadOutcome {
+    val exo = PlaybackService.getPlayer(context)
+    val item = buildItem(trackId, uri, metadata)
+    val now = SystemClock.elapsedRealtime()
+    val currentIndex = exo.currentMediaItemIndex
+    val currentId = exo.currentMediaItem?.mediaId
+    val nextIndex = currentIndex + 1
+    val nextId =
+      if (currentIndex >= 0 && nextIndex < exo.mediaItemCount) {
+        exo.getMediaItemAt(nextIndex).mediaId
+      } else {
+        null
+      }
+
+    // The player already owns this track: auto-advanced, resumed after a JS
+    // reload, or replayed at the end of the queue. Keep the buffered source.
+    if (currentId == trackId && exo.playerError == null) {
+      if (exo.playbackState == Player.STATE_ENDED) {
+        // A real replay: start a fresh trace and rewind the finished item.
+        PlaybackMetrics.beginLoad(trackId, preloaded = false, nowMs = now)
+        exo.seekTo(0)
+      } else {
+        // Auto-advanced: the trace began at the transition, do not reset it.
+        PlaybackMetrics.beginLoadIfChanged(trackId, preloaded = true, nowMs = now)
+      }
+      exo.playWhenReady = true
+      Log.i(TAG, "load reused current track=$trackId")
+      return LoadOutcome(reused = true, preloaded = false)
+    }
+
+    // The next track was already prepared by Media3: promote it instead of
+    // rebuilding the source. replaceMediaItem keeps the prepared period when
+    // the URI is unchanged and refreshes metadata/URL otherwise.
+    if (nextId == trackId) {
+      PlaybackMetrics.beginLoad(trackId, preloaded = true, nowMs = now)
+      exo.replaceMediaItem(nextIndex, item)
+      exo.seekToNextMediaItem()
+      exo.playWhenReady = true
+      Log.i(TAG, "load reused preloaded next track=$trackId")
+      return LoadOutcome(reused = true, preloaded = true)
+    }
+
+    PlaybackMetrics.beginLoad(trackId, preloaded = false, nowMs = now)
+    exo.setMediaSource(buildSource(context, item, mimeType))
+    exo.prepare()
+    exo.playWhenReady = true
+    Log.i(TAG, "load prepared fresh track=$trackId hls=${isHls(uri, mimeType)}")
+    return LoadOutcome(reused = false, preloaded = false)
+  }
+
+  /**
+   * Appends [trackId] after the current item so Media3 can prepare and
+   * pre-buffer it. Idempotent for the same id+URI; replaces a stale next item.
+   */
+  fun prepareNext(
+    context: Context,
+    trackId: String,
+    uri: String,
+    mimeType: String?,
+    metadata: ReadableMap?,
+  ): Boolean {
+    val exo = PlaybackService.playerOrNull() ?: return false
+    val currentIndex = exo.currentMediaItemIndex
+    val currentId = exo.currentMediaItem?.mediaId
+    if (currentIndex < 0 || currentId == null) return false
+    // Never queue a duplicate of the playing item: the playlist identity is
+    // the track id and a duplicate would make "current" ambiguous.
+    if (currentId == trackId) return false
+
+    val item = buildItem(trackId, uri, metadata)
+    val nextIndex = currentIndex + 1
+    val existing = if (nextIndex < exo.mediaItemCount) exo.getMediaItemAt(nextIndex) else null
+    if (existing?.mediaId == trackId && existing.localConfiguration?.uri?.toString() == uri) {
+      // Already prepared; preloading continues on its own.
+      return true
+    }
+
+    // Keep exactly [current, next]: drop the stale next item and any history.
+    while (exo.mediaItemCount > nextIndex) exo.removeMediaItem(exo.mediaItemCount - 1)
+    while (exo.currentMediaItemIndex > 0) exo.removeMediaItem(0)
+
+    PlaybackMetrics.notePreloadStarted(trackId)
+    exo.addMediaSource(buildSource(context, item, mimeType))
+    Log.i(TAG, "prepareNext queued track=$trackId")
+    return true
+  }
+
+  fun clearNext() {
+    val exo = PlaybackService.playerOrNull() ?: return
+    val currentIndex = exo.currentMediaItemIndex
+    if (currentIndex < 0) return
+    while (exo.mediaItemCount > currentIndex + 1) {
+      exo.removeMediaItem(exo.mediaItemCount - 1)
+    }
+  }
+
+  /**
+   * Warms audio bytes for a resolved URL unless the current playback buffer is
+   * thin (then the network belongs to the current track) or the player is
+   * already stalled.
+   */
+  fun preload(context: Context, uri: String, mimeType: String?, maxBytes: Long): Boolean {
+    val exo = PlaybackService.playerOrNull()
+    if (exo != null) {
+      if (exo.playbackState == Player.STATE_BUFFERING) return false
+      val bufferAheadMs = exo.bufferedPosition - exo.currentPosition
+      if (bufferAheadMs < MIN_BUFFER_AHEAD_FOR_WARM_MS) return false
+    }
+    return StreamPreloader.preload(context, uri, mimeType, maxBytes)
+  }
+
+  fun buildItem(trackId: String, uri: String, metadata: ReadableMap?): MediaItem {
+    val mediaMetadata =
+      MediaMetadata.Builder()
+        .apply {
+          metadata?.getString("title")?.let { setTitle(it) }
+          metadata?.getString("artist")?.let { setArtist(it) }
+          metadata?.getString("artworkUrl")?.let { setArtworkUri(Uri.parse(it)) }
+          metadata?.getString("albumTitle")?.let { setAlbumTitle(it) }
+          if (metadata?.hasKey("durationMs") == true) {
+            setDurationMs(metadata.getDouble("durationMs").toLong())
+          }
+        }
+        .build()
+    return MediaItem.Builder()
+      .setMediaId(trackId)
+      .setUri(uri)
+      .setMediaMetadata(mediaMetadata)
+      .build()
+  }
+
+  fun buildSource(context: Context, item: MediaItem, mimeType: String?): MediaSource {
+    val uri = item.localConfiguration?.uri?.toString().orEmpty()
+    val dataSourceFactory: DataSource.Factory =
+      if (StreamCache.isRemote(uri)) {
+        StreamCache.playbackDataSourceFactory(context)
+      } else {
+        StreamCache.localDataSourceFactory(context)
+      }
+    return if (isHls(uri, mimeType)) {
+      HlsMediaSource.Factory(dataSourceFactory)
+        .setLoadErrorHandlingPolicy(errorPolicy)
+        .createMediaSource(item)
+    } else {
+      ProgressiveMediaSource.Factory(dataSourceFactory)
+        .setLoadErrorHandlingPolicy(errorPolicy)
+        .createMediaSource(item)
+    }
+  }
+
+  fun isHls(uri: String, mimeType: String?): Boolean =
+    uri.contains(".m3u8") ||
+      mimeType?.contains("mpegurl") == true ||
+      mimeType?.contains("m3u8") == true
+}

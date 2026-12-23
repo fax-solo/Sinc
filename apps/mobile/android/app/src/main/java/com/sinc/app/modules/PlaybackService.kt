@@ -14,8 +14,10 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
@@ -56,6 +58,13 @@ class PlaybackService : MediaSessionService() {
 
     @Volatile private var serviceInstance: PlaybackService? = null
     @Volatile private var exoPlayer: ExoPlayer? = null
+    @Volatile private var bufferPolicy: AdaptiveBufferPolicy? = null
+    @Volatile private var appContext: Context? = null
+
+    /** Last media item seen by the service, used to report AUTO transitions. */
+    @Volatile private var lastMediaId: String? = null
+
+    private val playerLock = Any()
 
     /** Mirrored favorite state for the current track, owned by the JS library store. */
     @Volatile var currentFavorite: Boolean = false
@@ -64,28 +73,39 @@ class PlaybackService : MediaSessionService() {
     @Volatile var preferredAudioDeviceId: Int? = null
 
     /** The process-wide player, created on first use. */
+    @OptIn(UnstableApi::class)
     fun getPlayer(context: Context): ExoPlayer {
       exoPlayer?.let { return it }
-      return ExoPlayer.Builder(context)
-        .setAudioAttributes(AudioAttributes.DEFAULT, true)
-        .setHandleAudioBecomingNoisy(true)
-        // Start sooner: the defaults wait for 2.5s of buffered audio before
-        // playback begins (5s after a rebuffer). Audio needs far less than
-        // that to be stable, so a song starts noticeably faster while the
-        // 30-60s forward buffer still rides out weak networks.
-        .setLoadControl(
-          DefaultLoadControl.Builder()
-            .setBufferDurationsMs(30_000, 60_000, 750, 2_000)
-            .build()
+      synchronized(playerLock) {
+        exoPlayer?.let { return it }
+        appContext = context.applicationContext
+        val policy = AdaptiveBufferPolicy(DeviceMemoryProfile.isLowRam(context))
+        policy.setMetered(DeviceMemoryProfile.isMeteredNetwork(context))
+        bufferPolicy = policy
+        val player = ExoPlayer.Builder(context)
+          .setAudioAttributes(AudioAttributes.DEFAULT, true)
+          .setHandleAudioBecomingNoisy(true)
+          .setLoadControl(AdaptiveLoadControl(policy))
+          // Audio-only background playback: keep a partial wake lock (and the
+          // Wi-Fi lock for streaming) while the player is actually playing, so
+          // Doze/deep sleep cannot starve the renderer when the screen is off.
+          // ExoPlayer releases it on pause/stop.
+          .setWakeMode(C.WAKE_MODE_NETWORK)
+          .build()
+        // Native next-track preparation: Media3 buffers the playlist item
+        // after the current one with this same player/allocator, so skipping
+        // or reaching the end reuses a prepared MediaPeriod instead of
+        // reopening the stream. The target is small on purpose (compressed
+        // audio, a few hundred KB) and lower on low-RAM devices.
+        player.setPreloadConfiguration(
+          ExoPlayer.PreloadConfiguration(DeviceMemoryProfile.preloadDurationUs(context))
         )
-        // Audio-only background playback: keep a partial wake lock (and the
-        // Wi-Fi lock for streaming) while the player is actually playing, so
-        // Doze/deep sleep cannot starve the renderer when the screen is off.
-        // ExoPlayer releases it on pause/stop.
-        .setWakeMode(C.WAKE_MODE_NETWORK)
-        .build()
-        .apply { addListener(playerListener) }
-        .also { exoPlayer = it }
+        lastMediaId = player.currentMediaItem?.mediaId
+        player.addListener(playerListener)
+        player.addAnalyticsListener(analyticsListener)
+        exoPlayer = player
+        return player
+      }
     }
 
     fun playerOrNull(): ExoPlayer? = exoPlayer
@@ -95,6 +115,9 @@ class PlaybackService : MediaSessionService() {
       p.stop()
       p.release()
       exoPlayer = null
+      bufferPolicy = null
+      lastMediaId = null
+      StreamPreloader.cancelAll()
     }
 
     fun start(context: Context) {
@@ -160,37 +183,103 @@ class PlaybackService : MediaSessionService() {
     }
 
     private val playerListener = object : Player.Listener {
-      override fun onPlaybackStateChanged(state: Int) {
-        val label =
-          when (state) {
-            Player.STATE_IDLE -> "idle"
-            Player.STATE_BUFFERING -> "buffering"
-            Player.STATE_READY -> "ready"
-            Player.STATE_ENDED -> "ended"
-            else -> "unknown"
-          }
-        Log.i("SincPlayer", "state=$label track=${SincPlayerModule.sharedTrackId}")
-        if (state == Player.STATE_ENDED) {
-          activeModule?.emitCompletion(SincPlayerModule.sharedTrackId)
+    override fun onPlaybackStateChanged(state: Int) {
+      val label =
+        when (state) {
+          Player.STATE_IDLE -> "idle"
+          Player.STATE_BUFFERING -> "buffering"
+          Player.STATE_READY -> "ready"
+          Player.STATE_ENDED -> "ended"
+          else -> "unknown"
         }
-        notifyState()
+      Log.i("SincPlayer", "state=$label track=${SincPlayerModule.sharedTrackId}")
+      when (state) {
+        Player.STATE_BUFFERING -> {
+          if (PlaybackMetrics.onBufferingStart()) {
+            appContext?.let { context ->
+              bufferPolicy?.apply {
+                setMetered(DeviceMemoryProfile.isMeteredNetwork(context))
+                onRebuffer()
+              }
+            }
+          }
+        }
+        Player.STATE_READY -> {
+          PlaybackMetrics.onBufferingEnd()
+          PlaybackMetrics.onPrepared()
+        }
+        Player.STATE_ENDED -> {
+          PlaybackMetrics.onBufferingEnd()
+          // End of the whole playlist: the last item never gets an AUTO
+          // transition, so report it here.
+          activeModule?.emitCompletion(
+            exoPlayer?.currentMediaItem?.mediaId ?: SincPlayerModule.sharedTrackId
+          )
+        }
+        else -> Unit
       }
-
-      override fun onIsPlayingChanged(isPlaying: Boolean) {
-        Log.i("SincPlayer", "isPlaying=$isPlaying track=${SincPlayerModule.sharedTrackId}")
-        notifyState()
-      }
-
-      override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-        notifyState()
-      }
-
-      override fun onPlayerError(error: PlaybackException) {
-        Log.i("SincPlayer", "error code=${error.errorCode} msg=${error.message}")
-        activeModule?.emitError(error.message)
-        notifyState()
-      }
+      notifyState()
     }
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+      Log.i("SincPlayer", "isPlaying=$isPlaying track=${SincPlayerModule.sharedTrackId}")
+      if (isPlaying) {
+        PlaybackMetrics.onFirstPlay()
+        PlaybackMetrics.onBufferingEnd()
+      }
+      notifyState()
+    }
+
+    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+      val newId = mediaItem?.mediaId
+      val oldId = lastMediaId
+      lastMediaId = newId
+      // A prepared next item became current: report the finished track so JS
+      // can advance the queue and bookkeeping exactly once, and start the
+      // latency trace for the new item from the transition instant (its audio
+      // may start before JS even hears about the completion).
+      if (
+        reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+        oldId != null &&
+        oldId != newId
+      ) {
+        activeModule?.emitCompletion(oldId)
+        newId?.let { PlaybackMetrics.beginLoad(it, preloaded = true) }
+      }
+      notifyState()
+    }
+
+    override fun onPlayerError(error: PlaybackException) {
+      Log.i("SincPlayer", "error code=${error.errorCode} msg=${error.message}")
+      activeModule?.emitError(error.message)
+      notifyState()
+    }
+  }
+
+  /**
+   * Audio-position callback is the closest signal to "the user can hear it":
+   * it fires when samples actually reach the output, not when the player merely
+   * reports isPlaying. The wall-clock playout timestamp removes callback delay.
+   */
+  @OptIn(UnstableApi::class)
+  private val analyticsListener = object : AnalyticsListener {
+    override fun onAudioPositionAdvancing(eventTime: EventTime, playoutStartSystemTimeMs: Long) {
+      PlaybackMetrics.onFirstAudible(playoutStartSystemTimeMs)
+    }
+
+    override fun onAudioUnderrun(
+      eventTime: EventTime,
+      bufferSize: Int,
+      bufferSizeMs: Long,
+      elapsedSinceLastFeedMs: Long,
+    ) {
+      Log.w(
+        "SincPlayer",
+        "audio underrun buffer=$bufferSize elapsedSinceFeed=${elapsedSinceLastFeedMs}ms",
+      )
+    }
+  }
+
   }
 
   override fun onCreate() {

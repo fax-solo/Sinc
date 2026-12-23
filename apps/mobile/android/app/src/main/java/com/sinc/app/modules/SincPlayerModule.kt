@@ -2,19 +2,11 @@ package com.sinc.app.modules
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.cache.CacheDataSource
-import androidx.media3.exoplayer.hls.HlsMediaSource
-import androidx.media3.exoplayer.source.MediaSource
-import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -49,10 +41,6 @@ class SincPlayerModule(reactContext: ReactApplicationContext) :
     // The service owns the single player, so we only re-point event routing at
     // this instance — the audio keeps playing uninterrupted.
     PlaybackService.activeModule = this
-  }
-
-  private fun isHls(uri: String, mimeType: String?): Boolean {
-    return uri.contains(".m3u8") || mimeType?.contains("mpegurl") == true || mimeType?.contains("m3u8") == true
   }
 
   private val progressRunnable = object : Runnable {
@@ -94,53 +82,97 @@ class SincPlayerModule(reactContext: ReactApplicationContext) :
         sharedTrackId = trackId
         PlaybackService.setFavoriteState(metadata?.getBoolean("favorite") ?: false)
         PlaybackService.start(reactApplicationContext)
-        val exo = PlaybackService.getPlayer(reactApplicationContext)
-        Log.i("SincPlayer", "load track=$trackId hls=${isHls(uri, mimeType)} mime=$mimeType uri=${uri.take(120)}")
-
-        val mediaMetadata =
-          MediaMetadata.Builder()
-            .apply {
-              metadata?.getString("title")?.let { setTitle(it) }
-              metadata?.getString("artist")?.let { setArtist(it) }
-              metadata?.getString("artworkUrl")?.let { setArtworkUri(Uri.parse(it)) }
-              metadata?.getString("albumTitle")?.let { setAlbumTitle(it) }
-              if (metadata?.hasKey("durationMs") == true) {
-                setDurationMs(metadata.getDouble("durationMs").toLong())
-              }
-            }
-            .build()
-        val item =
-          MediaItem.Builder()
-            .setMediaId(trackId)
-            .setUri(uri)
-            .setMediaMetadata(mediaMetadata)
-            .build()
-
-        // Remote streams go through the shared disk cache (instant replays,
-        // offline-friendly repeats); local files bypass it.
-        val upstream = DefaultDataSource.Factory(reactApplicationContext)
-        val dataSourceFactory = if (uri.startsWith("http://") || uri.startsWith("https://")) {
-          CacheDataSource.Factory()
-            .setCache(StreamCache.get(reactApplicationContext))
-            .setUpstreamDataSourceFactory(upstream)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-        } else {
-          upstream
-        }
-        val source: MediaSource =
-          if (isHls(uri, mimeType)) {
-            HlsMediaSource.Factory(dataSourceFactory).createMediaSource(item)
-          } else {
-            ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(item)
-          }
-        exo.setMediaSource(source)
-        exo.prepare()
-        exo.playWhenReady = true
+        Log.i(
+          "SincPlayer",
+          "load track=$trackId mime=$mimeType uri=${uri.take(120)}",
+        )
+        val outcome =
+          SincPlaybackEngine.load(
+            reactApplicationContext,
+            trackId,
+            uri,
+            mimeType,
+            metadata,
+          )
         mainHandler.post(progressRunnable)
-        Log.i("SincPlayer", "load ok via PlaybackService")
+        Log.i(
+          "SincPlayer",
+          "load ok reused=${outcome.reused} preloaded=${outcome.preloaded}",
+        )
         promise.resolve(null)
       } catch (e: Exception) {
         promise.reject("PLAYER_LOAD_ERROR", e.message)
+      }
+    }
+  }
+
+  /**
+   * Queues the next track after the current one so Media3 prepares and
+   * pre-buffers it (actual audio bytes, shared cache). Resolves false when the
+   * player is not ready or the item is already current.
+   */
+  @ReactMethod
+  fun prepareNext(
+    trackId: String,
+    uri: String,
+    mimeType: String?,
+    metadata: ReadableMap?,
+    promise: Promise,
+  ) {
+    mainHandler.post {
+      try {
+        promise.resolve(
+          SincPlaybackEngine.prepareNext(
+            reactApplicationContext,
+            trackId,
+            uri,
+            mimeType,
+            metadata,
+          )
+        )
+      } catch (e: Exception) {
+        promise.reject("PLAYER_PREPARE_NEXT_ERROR", e.message)
+      }
+    }
+  }
+
+  /** Drops the prepared next item after a queue change. */
+  @ReactMethod
+  fun clearNext(promise: Promise) {
+    mainHandler.post {
+      try {
+        SincPlaybackEngine.clearNext()
+        promise.resolve(null)
+      } catch (e: Exception) {
+        promise.reject("PLAYER_CLEAR_NEXT_ERROR", e.message)
+      }
+    }
+  }
+
+  /**
+   * Warms the first bytes of a resolved remote stream into the shared disk
+   * cache (byte preloading, not a URL hint). Resolves whether a warm started.
+   */
+  @ReactMethod
+  fun preloadStream(uri: String, mimeType: String?, maxBytes: Double, promise: Promise) {
+    mainHandler.post {
+      try {
+        val budget =
+          if (maxBytes > 0) {
+            maxBytes.toLong()
+          } else {
+            DeviceMemoryProfile.preloadByteBudget(reactApplicationContext)
+          }
+        promise.resolve(
+          SincPlaybackEngine.preload(
+            reactApplicationContext,
+            uri,
+            mimeType,
+            budget,
+          )
+        )
+      } catch (e: Exception) {
+        promise.reject("PLAYER_PRELOAD_ERROR", e.message)
       }
     }
   }
@@ -285,6 +317,26 @@ class SincPlayerModule(reactContext: ReactApplicationContext) :
   fun emitCompletion(trackId: String?) {
     mainHandler.post {
       emit("SincPlayerCompletion", Arguments.createMap().apply { putString("trackId", trackId) })
+    }
+  }
+
+  /** Time-to-first-audible-audio and rebuffer metrics for the current load. */
+  fun emitMetrics(metrics: Map<String, Any>) {
+    mainHandler.post {
+      val payload =
+        Arguments.createMap().apply {
+          for ((key, value) in metrics) {
+            when (value) {
+              is String -> putString(key, value)
+              is Boolean -> putBoolean(key, value)
+              is Int -> putInt(key, value)
+              is Long -> putDouble(key, value.toDouble())
+              is Double -> putDouble(key, value)
+              else -> putString(key, value.toString())
+            }
+          }
+        }
+      emit("SincPlayerMetrics", payload)
     }
   }
 

@@ -23,7 +23,11 @@ import { recordPlay } from '../library/sync';
 import { useDownloadsStore, mimeForLocalUri } from '../library/downloadsStore';
 import { useProfileStore } from '../../features/profile/profileStore';
 import { track } from '../analytics/analytics';
-import type { NativePlaybackState, NativeProgressEvent } from '../native/types';
+import type {
+  NativePlaybackMetrics,
+  NativePlaybackState,
+  NativeProgressEvent,
+} from '../native/types';
 import { selectCurrentTrack, usePlayerStore } from './playerStore';
 import { usePlayerProgressStore } from './playerProgressStore';
 import { usePersonalizationStore } from '../local/personalizationStore';
@@ -110,6 +114,12 @@ class PlayerService {
   private loadAbort: AbortController | null = null;
   /** Android 13+ notification permission is asked once per session. */
   private notificationPermissionRequested = false;
+  /** Track id already queued as the native next item (avoids duplicate prepares). */
+  private preparedNextTrackId: string | null = null;
+  /** Dedupes URL resolutions shared by prefetch and next-track preparation. */
+  private sourceResolutions = new Map<string, Promise<{ uri: string; mimeType?: string } | null>>();
+  /** Last latency/rebuffer metrics reported by native (diagnostics and tests). */
+  private lastPlaybackMetrics: NativePlaybackMetrics | null = null;
   /** Serializes commands to keep rapid taps from interleaving. */
   private commandChain: Promise<unknown> = Promise.resolve();
 
@@ -145,6 +155,9 @@ class PlayerService {
       if (event.command === 'next') void this.next();
       else if (event.command === 'previous') void this.previous();
       else if (event.command === 'favorite') void this.handleFavoriteCommand(event.trackId);
+    });
+    player.addMetricsListener?.((event) => {
+      this.lastPlaybackMetrics = event;
     });
     useLibraryStore.subscribe((state, previous) => {
       if (state.favoriteIds === previous.favoriteIds) return;
@@ -200,9 +213,11 @@ class PlayerService {
     const before = selectCurrentTrack(usePlayerStore.getState());
     const added = usePlayerStore.getState().playNext(track);
     if (!added) return Promise.resolve(false);
-    return before
-      ? Promise.resolve(true)
-      : this.enqueue(() => this.loadAndPlayCurrent()).then(() => true);
+    if (before) {
+      this.refreshNextPreparation();
+      return Promise.resolve(true);
+    }
+    return this.enqueue(() => this.loadAndPlayCurrent()).then(() => true);
   }
 
   /** Jump to an absolute index in the queue and start it. */
@@ -218,11 +233,15 @@ class PlayerService {
 
   /** Removing/reordering upcoming items never touches the current audio. */
   removeFromQueue(index: number): boolean {
-    return usePlayerStore.getState().removeFromQueue(index);
+    const removed = usePlayerStore.getState().removeFromQueue(index);
+    if (removed) this.refreshNextPreparation();
+    return removed;
   }
 
   reorderQueue(fromIndex: number, toIndex: number): boolean {
-    return usePlayerStore.getState().reorderQueue(fromIndex, toIndex);
+    const reordered = usePlayerStore.getState().reorderQueue(fromIndex, toIndex);
+    if (reordered) this.refreshNextPreparation();
+    return reordered;
   }
 
   /** Stops audio and empties the queue. Callers should confirm first. */
@@ -232,15 +251,18 @@ class PlayerService {
     return this.enqueue(async () => {
       await this.stopSoftly();
       usePlayerStore.getState().clearQueue();
+      this.preparedNextTrackId = null;
     });
   }
 
   setShuffle(enabled: boolean): void {
     usePlayerStore.getState().setShuffle(enabled ? 'on' : 'off');
+    this.refreshNextPreparation();
   }
 
   setRepeatMode(mode: 'off' | 'one' | 'all'): void {
     usePlayerStore.getState().setRepeat(mode);
+    this.refreshNextPreparation();
   }
 
   /** Retry a failed load of the current queue item. */
@@ -435,6 +457,7 @@ class PlayerService {
         // Tracker fail-safe
       }
       await nativeBridge.player.stop();
+      this.preparedNextTrackId = null;
       const store = usePlayerStore.getState();
       store.setStatus('idle');
       usePlayerProgressStore.getState().reset();
@@ -536,7 +559,16 @@ class PlayerService {
   private async syncFromNative(): Promise<void> {
     try {
       const snapshot = await nativeBridge.player.getState();
-      if (snapshot) this.onState(snapshot);
+      if (!snapshot) return;
+      // The service may have auto-advanced to a prepared next item while JS was
+      // reloading. Adopt the native item instead of showing the old one.
+      const store = usePlayerStore.getState();
+      const current = selectCurrentTrack(store);
+      if (snapshot.trackId && current?.id !== snapshot.trackId) {
+        const index = store.queue.findIndex((t) => t.id === snapshot.trackId);
+        if (index >= 0) store.jumpTo(index);
+      }
+      this.onState(snapshot);
     } catch {
       // No native session yet; the store simply stays idle.
     }
@@ -784,6 +816,9 @@ class PlayerService {
         favorite: useLibraryStore.getState().favoriteIds.has(track.id),
       });
       if (generation !== this.generation) return;
+      // Re-derive what is next after every load: the native playlist may have
+      // been rebuilt (or the prepared item consumed). prepareNext is idempotent.
+      this.preparedNextTrackId = null;
       if (!this.notificationPermissionRequested) {
         this.notificationPermissionRequested = true;
         void nativeBridge.player.requestNotificationPermission();
@@ -808,17 +843,20 @@ class PlayerService {
   }
 
   /**
-   * Resolves the next queued track(s) in the background so pressing next (or
-   * the queue simply advancing) starts from cache instead of waiting on a
-   * fresh yt-dlp search, which is what made skipping feel slow.
+   * Warms upcoming tracks and hands the immediate next one to the native
+   * playlist so Media3 can prepare and pre-buffer it. URL resolution alone is
+   * not enough: the player preloads actual audio bytes into the shared cache,
+   * which is what makes a skip start without a network round trip.
    */
   private prefetchUpcoming(): void {
     // Prefetching is a pure optimisation: a missing/older bridge must never
-    // turn a playing track into an error.
-    if (typeof nativeBridge.yt?.prefetch !== 'function') return;
-    if (!nativeBridge.yt.available?.()) return;
+    // turn a playing track into an error. warmTrack checks the yt module
+    // itself, and cached URLs can still be prepared without it.
     const { queue, currentIndex, shuffle } = usePlayerStore.getState();
-    if (queue.length < 2) return;
+    if (queue.length < 2) {
+      this.prepareNextForQueue();
+      return;
+    }
     const indices: number[] = [];
     if (shuffle === 'on') {
       // Two distinct random picks from the rest of the queue.
@@ -832,35 +870,149 @@ class PlayerService {
       if (currentIndex + 1 < queue.length) indices.push(currentIndex + 1);
       if (currentIndex + 2 < queue.length) indices.push(currentIndex + 2);
     }
+    const nativeNext = this.peekNextTrack()?.id;
     for (const idx of indices) {
       const next = queue[idx];
-      if (next) this.warmTrack(next);
+      if (!next) continue;
+      // The native next item is preloaded by Media3 itself; the others are
+      // warmed into the shared disk cache.
+      this.warmTrack(next, next.id !== nativeNext);
     }
+    this.prepareNextForQueue();
   }
 
   /** Cooldown per track so queue churn or repeat list-opens never prefetch-storm. */
   private static readonly WARM_COOLDOWN_MS = 4 * 60 * 1000;
   private warmedAt = new Map<string, number>();
 
-  /** Fire-and-forget warm for one track (used ahead of play). */
-  private warmTrack(track: CanonicalTrack): void {
+  /** Fire-and-forget URL warm (plus optional byte preload) for one track. */
+  private warmTrack(track: CanonicalTrack, preloadBytes = true): void {
     if (!nativeBridge.yt.available?.()) return;
     // Locally downloaded tracks play straight from disk; nothing to resolve.
     if (useDownloadsStore.getState().getDownload(track.id)?.localUri) return;
-    // Already resolvable instantly from the persistent JS cache.
-    if (getCachedStream(track.id)) return;
+    // The current track is already being streamed by the player: a second
+    // writer on the same cache spans would only duplicate the request.
+    if (selectCurrentTrack(usePlayerStore.getState())?.id === track.id) return;
     const last = this.warmedAt.get(track.id) ?? 0;
     if (Date.now() - last < PlayerService.WARM_COOLDOWN_MS) return;
     this.warmedAt.set(track.id, Date.now());
+    const cached = getCachedStream(track.id);
+    if (cached) {
+      if (preloadBytes) this.preloadBytes(cached.uri, cached.mimeType);
+      return;
+    }
     // Resolve fully (not just the native query cache) and remember the URL in
     // the JS cache: skipping then goes straight to ExoPlayer with no resolve
     // round-trips at all.
-    void musicApi
+    void this.resolveSource(track).then((source) => {
+      if (source && preloadBytes) this.preloadBytes(source.uri, source.mimeType);
+    });
+  }
+
+  /** Shared, de-duplicated URL resolution used by prefetch and next-prepare. */
+  private resolveSource(track: CanonicalTrack): Promise<{ uri: string; mimeType?: string } | null> {
+    const cached = getCachedStream(track.id);
+    if (cached) return Promise.resolve({ uri: cached.uri, mimeType: cached.mimeType });
+    const existing = this.sourceResolutions.get(track.id);
+    if (existing) return existing;
+    const pending = musicApi
       .resolvePlaybackForTrack(track)
       .then((source) => {
-        if (source?.uri) putCachedStream(track.id, source.uri, source.mimeType);
+        if (!source?.uri) return null;
+        putCachedStream(track.id, source.uri, source.mimeType);
+        return { uri: source.uri, mimeType: source.mimeType };
       })
-      .catch(() => undefined);
+      .catch(() => null)
+      .finally(() => {
+        this.sourceResolutions.delete(track.id);
+      });
+    this.sourceResolutions.set(track.id, pending);
+    return pending;
+  }
+
+  /** Warms the first bytes of a resolved stream into the shared disk cache. */
+  private preloadBytes(uri: string, mimeType?: string): void {
+    const preload = nativeBridge.player.preloadStream;
+    if (!preload) return;
+    void preload(uri, mimeType).catch(() => false);
+  }
+
+  /**
+   * The track the queue will play next, mirroring playerStore.next() without
+   * mutating it. Shuffle picks randomly at skip time and repeat-one replays the
+   * loaded item, so neither gets a second native playlist entry.
+   */
+  private peekNextTrack(): CanonicalTrack | null {
+    const { queue, currentIndex, shuffle, repeat } = usePlayerStore.getState();
+    const current = queue[currentIndex];
+    if (!current || shuffle === 'on' || repeat === 'one') return null;
+    const next =
+      currentIndex + 1 < queue.length
+        ? queue[currentIndex + 1]
+        : repeat === 'all'
+          ? queue[0]
+          : null;
+    // A duplicate id would make "current" ambiguous in the native playlist.
+    return next && next.id !== current.id ? next : null;
+  }
+
+  /** Reconciles the native next item with the queue; cheap when unchanged. */
+  private prepareNextForQueue(): void {
+    const player = nativeBridge.player;
+    const prepareNext = player.prepareNext;
+    if (!prepareNext) return;
+    const next = this.peekNextTrack();
+    if (!next) {
+      if (this.preparedNextTrackId !== null) {
+        this.preparedNextTrackId = null;
+        const clearNext = player.clearNext;
+        if (clearNext) void clearNext().catch(() => undefined);
+      }
+      return;
+    }
+    if (this.preparedNextTrackId === next.id) return;
+    const generation = this.generation;
+    void this.resolveSource(next).then((source) => {
+      if (!source || generation !== this.generation) return;
+      if (this.peekNextTrack()?.id !== next.id) return;
+      this.preparedNextTrackId = next.id;
+      void prepareNext
+        .call(player, next.id, source.uri, source.mimeType, {
+          title: next.title,
+          artist: next.artists.map((a) => a.name).join(', '),
+          albumTitle: next.album?.title,
+          artworkUrl: next.artworkUrl,
+          durationMs: next.durationMs > 0 ? next.durationMs : undefined,
+          favorite: useLibraryStore.getState().favoriteIds.has(next.id),
+        })
+        .catch(() => {
+          if (this.preparedNextTrackId === next.id) this.preparedNextTrackId = null;
+        });
+    });
+  }
+
+  /** Queue edits can change what plays next; re-derive it only while loaded. */
+  private refreshNextPreparation(): void {
+    const store = usePlayerStore.getState();
+    if (!selectCurrentTrack(store)) return;
+    if (store.status === 'idle' || store.status === 'error') return;
+    this.prepareNextForQueue();
+  }
+
+  /** Last native latency/rebuffer metrics (diagnostics and tests). */
+  getPlaybackMetrics(): NativePlaybackMetrics | null {
+    return this.lastPlaybackMetrics;
+  }
+
+  /** Clears transient optimization state (tests and post-teardown). */
+  resetTransientState(): void {
+    this.generation += 1;
+    this.loadAbort?.abort();
+    this.loadAbort = null;
+    this.preparedNextTrackId = null;
+    this.sourceResolutions.clear();
+    this.warmedAt.clear();
+    this.lastPlaybackMetrics = null;
   }
 
   /**

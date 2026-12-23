@@ -42,6 +42,28 @@ export interface NativePlaybackState {
   repeat?: 'off' | 'one' | 'all';
 }
 
+/**
+ * Time-to-first-audible-audio instrumentation for one load.
+ * `audibleMs` is measured from the load request to the moment audio samples
+ * actually reach the output (Media3 audio position advancing), not when the
+ * player merely flips `isPlaying`.
+ */
+export interface NativePlaybackMetrics {
+  trackId: string;
+  /** True when the track was already prepared in the native playlist. */
+  preloaded: boolean;
+  /** Time until the source was ready to play. */
+  prepareMs?: number;
+  /** Time until the player first reported playing. */
+  playMs?: number;
+  /** Time until audio output actually started advancing. */
+  audibleMs?: number;
+  /** How long the native preload had been running before this load. */
+  preloadLeadMs?: number;
+  rebufferCount: number;
+  rebufferMs: number;
+}
+
 export interface NativePlayerModule {
   /** True when the native module is linked and usable. */
   available(): boolean;
@@ -52,6 +74,20 @@ export interface NativePlayerModule {
     headers?: Record<string, string>,
     metadata?: NativeTrackMetadata
   ): Promise<void>;
+  /**
+   * Queues the next track after the current one so Media3 can prepare and
+   * pre-buffer its audio (shared cache, same player). Optional on older builds.
+   */
+  prepareNext?(
+    trackId: string,
+    uri: string,
+    mimeType?: string,
+    metadata?: NativeTrackMetadata
+  ): Promise<boolean>;
+  /** Drops the prepared next item after a queue change. */
+  clearNext?(): Promise<void>;
+  /** Warms the first bytes of a remote stream into the shared disk cache. */
+  preloadStream?(uri: string, mimeType?: string, maxBytes?: number): Promise<boolean>;
   play(): Promise<void>;
   pause(): Promise<void>;
   seekTo(positionMs: number): Promise<void>;
@@ -69,6 +105,8 @@ export interface NativePlayerModule {
   addErrorListener(listener: (message: string) => void): () => void;
   addStateListener(listener: (event: NativePlaybackState) => void): () => void;
   addCommandListener(listener: (event: NativePlayerCommandEvent) => void): () => void;
+  /** Latency/rebuffer metrics; optional on older builds. */
+  addMetricsListener?(listener: (event: NativePlaybackMetrics) => void): () => void;
 }
 
 export interface NativeDownloadProgress {

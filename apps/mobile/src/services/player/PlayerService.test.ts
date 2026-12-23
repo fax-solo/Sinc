@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CanonicalTrack } from '@sinc/shared';
 import type {
   NativeDownloaderModule,
+  NativePlaybackMetrics,
   NativePlaybackState,
   NativePlayerCommandEvent,
   NativePlayerModule,
@@ -28,6 +29,7 @@ type CompletionListener = (trackId: string) => void;
 type ErrorListener = (message: string) => void;
 type StateListener = (event: NativePlaybackState) => void;
 type CommandListener = (event: NativePlayerCommandEvent) => void;
+type MetricsListener = (event: NativePlaybackMetrics) => void;
 
 const {
   progressListeners,
@@ -35,6 +37,7 @@ const {
   errorListeners,
   stateListeners,
   commandListeners,
+  metricsListeners,
   fakePlayer,
   fakeDownloader,
   fakeYt,
@@ -45,11 +48,15 @@ const {
   const errorListeners: ErrorListener[] = [];
   const stateListeners: StateListener[] = [];
   const commandListeners: CommandListener[] = [];
+  const metricsListeners: MetricsListener[] = [];
   const resolvePlayback = vi.fn();
 
   const fakePlayer: NativePlayerModule = {
     available: () => true,
     load: vi.fn(async () => {}),
+    prepareNext: vi.fn(async () => true),
+    clearNext: vi.fn(async () => {}),
+    preloadStream: vi.fn(async () => true),
     play: vi.fn(async () => {}),
     pause: vi.fn(async () => {}),
     seekTo: vi.fn(async () => {}),
@@ -72,6 +79,10 @@ const {
     },
     addCommandListener: (listener) => {
       commandListeners.push(listener);
+      return () => {};
+    },
+    addMetricsListener: (listener) => {
+      metricsListeners.push(listener);
       return () => {};
     },
     requestNotificationPermission: vi.fn(async () => {}),
@@ -111,6 +122,7 @@ const {
     errorListeners,
     stateListeners,
     commandListeners,
+    metricsListeners,
     fakePlayer,
     fakeDownloader,
     fakeYt,
@@ -187,7 +199,11 @@ function flush() {
 
 beforeEach(() => {
   storage.remove(STORAGE_KEYS.STREAM_CACHE);
+  playerService.resetTransientState();
   vi.mocked(fakePlayer.load).mockClear();
+  vi.mocked(fakePlayer.prepareNext!).mockClear();
+  vi.mocked(fakePlayer.clearNext!).mockClear();
+  vi.mocked(fakePlayer.preloadStream!).mockClear();
   vi.mocked(fakePlayer.play).mockClear();
   vi.mocked(fakePlayer.pause).mockClear();
   vi.mocked(fakePlayer.stop).mockClear();
@@ -702,5 +718,67 @@ describe('playerService', () => {
       })
     );
     expect(useLibraryStore.getState().playStats['itunes:50']?.count).toBe(1);
+  });
+
+  it('prepares the following track natively after a load', async () => {
+    const tracks = [track('itunes:1'), track('itunes:2')];
+    stubResolvePlayback(tracks);
+
+    await playerService.playQueue(tracks);
+
+    await vi.waitFor(() =>
+      expect(fakePlayer.prepareNext).toHaveBeenCalledWith(
+        'itunes:2',
+        'https://example.com/itunes:2.m3u8',
+        'application/vnd.apple.mpegurl',
+        expect.objectContaining({ title: 'Track itunes:2' })
+      )
+    );
+  });
+
+  it('byte-preloads warmed tracks beyond the native next item', async () => {
+    const tracks = [track('itunes:1'), track('itunes:2'), track('itunes:3')];
+    stubResolvePlayback(tracks);
+
+    await playerService.playQueue(tracks);
+
+    await vi.waitFor(() =>
+      expect(fakePlayer.preloadStream).toHaveBeenCalledWith(
+        'https://example.com/itunes:3.m3u8',
+        'application/vnd.apple.mpegurl'
+      )
+    );
+    // The immediate next track is prepared by Media3; it must not be fetched twice.
+    expect(fakePlayer.preloadStream).not.toHaveBeenCalledWith(
+      'https://example.com/itunes:2.m3u8',
+      expect.anything()
+    );
+  });
+
+  it('clears the native next item when nothing follows', async () => {
+    const tracks = [track('itunes:1'), track('itunes:2')];
+    stubResolvePlayback(tracks);
+    await playerService.playQueue(tracks);
+    await vi.waitFor(() => expect(fakePlayer.prepareNext).toHaveBeenCalled());
+
+    playerService.removeFromQueue(1);
+
+    await vi.waitFor(() => expect(fakePlayer.clearNext).toHaveBeenCalled());
+  });
+
+  it('captures native latency metrics', async () => {
+    const metrics: NativePlaybackMetrics = {
+      trackId: 'itunes:1',
+      preloaded: false,
+      prepareMs: 120,
+      playMs: 180,
+      audibleMs: 240,
+      rebufferCount: 0,
+      rebufferMs: 0,
+    };
+    playerService.initialize();
+    metricsListeners.forEach((l) => l(metrics));
+
+    expect(playerService.getPlaybackMetrics()).toEqual(metrics);
   });
 });
