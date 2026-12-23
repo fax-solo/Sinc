@@ -184,7 +184,7 @@ export const ACHIEVEMENT_RULES: AchievementRule[] = [
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-function isPlayEvent(event: ListeningEvent): boolean {
+function isPlayEvent(event: Pick<ListeningEvent, 'eventType'>): boolean {
   return (
     event.eventType === 'track_started' ||
     event.eventType === 'track_completed' ||
