@@ -74,9 +74,13 @@ export function lyricsTypography(mode: LyricsLayoutMode): LyricsTypography {
 export const CINEMATIC_MUTED = '#8FA3B8';
 export const CINEMATIC_ACTIVE = '#FFFFFF';
 
-/** Opacity for a non-active line at a given distance from the active one. */
+/**
+ * Opacity for a non-active line at a given distance from the active one.
+ * Cinematic neighbours stay clearly dimmer than the white active line so the
+ * spotlight reads as a single focused lyric rather than a flat wall of text.
+ */
 export function cinematicFadeFor(distance: number): number {
   const d = Math.abs(distance);
-  const base = d === 0 ? 1 : d === 1 ? 0.66 : d === 2 ? 0.46 : d === 3 ? 0.3 : 0.18;
+  const base = d === 0 ? 1 : d === 1 ? 0.48 : d === 2 ? 0.32 : d === 3 ? 0.22 : 0.14;
   return distance < 0 ? base * 0.9 : base;
 }

@@ -565,6 +565,16 @@ describe('playerService', () => {
     expect(vi.mocked(fakePlayer.load)).not.toHaveBeenCalled();
   });
 
+  it('does not repeat a definitive no-source resolve', async () => {
+    stubResolvePlayback([track('itunes:1')]);
+    resolvePlayback.mockRejectedValue(new Error('No playable source found'));
+
+    await playerService.playTrack(track('itunes:1'));
+
+    expect(resolvePlayback).toHaveBeenCalledTimes(1);
+    expect(usePlayerStore.getState().status).toBe('error');
+  });
+
   it('retries a flaky resolve before playing', async () => {
     stubResolvePlayback([track('itunes:1')]);
     resolvePlayback

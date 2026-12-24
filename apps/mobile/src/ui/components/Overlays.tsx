@@ -1,12 +1,5 @@
 import { useEffect, useState, type ComponentProps, type ReactNode } from 'react';
-import {
-  Animated,
-  Modal,
-  Pressable,
-  ScrollView,
-  View,
-  useWindowDimensions,
-} from 'react-native';
+import { Animated, Modal, Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import { create } from 'zustand';
@@ -51,11 +44,19 @@ export function BottomSheet({
           onPress={onClose}
           accessibilityRole="button"
           accessibilityLabel="Close"
-          style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: colors.overlay }}
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            backgroundColor: colors.overlay,
+          }}
         />
         <View
           style={{
             maxHeight: height * maxHeightRatio,
+            flexShrink: 1,
             backgroundColor: colors.backgroundRaised,
             borderTopLeftRadius: radii.xxl,
             borderTopRightRadius: radii.xxl,
@@ -89,6 +90,7 @@ export function BottomSheet({
           ) : null}
           {scroll ? (
             <ScrollView
+              style={{ flexGrow: 0, flexShrink: 1 }}
               showsVerticalScrollIndicator={false}
               contentContainerStyle={{ paddingBottom: spacing.xs }}
             >
@@ -118,8 +120,7 @@ export function SheetRow({
   tone?: 'default' | 'danger' | 'accent';
   disabled?: boolean;
 }) {
-  const color =
-    tone === 'danger' ? colors.error : tone === 'accent' ? colors.accent : colors.text;
+  const color = tone === 'danger' ? colors.error : tone === 'accent' ? colors.accent : colors.text;
   return (
     <Pressable
       onPress={onPress}
@@ -207,7 +208,14 @@ export function ConfirmDialog({
               {message}
             </Text>
           ) : null}
-          <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.sm, marginTop: spacing.xs }}>
+          <View
+            style={{
+              flexDirection: 'row',
+              justifyContent: 'flex-end',
+              gap: spacing.sm,
+              marginTop: spacing.xs,
+            }}
+          >
             <PrimaryButton label={cancelLabel} onPress={onCancel} variant="ghost" compact />
             <PrimaryButton
               label={confirmLabel}
@@ -234,8 +242,7 @@ export const useToastStore = create<ToastState>()((set) => ({
   id: 0,
   message: null,
   tone: 'default',
-  show: (message, tone = 'default') =>
-    set((state) => ({ id: state.id + 1, message, tone })),
+  show: (message, tone = 'default') => set((state) => ({ id: state.id + 1, message, tone })),
   hide: () => set((state) => ({ ...state, message: null })),
 }));
 

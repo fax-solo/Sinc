@@ -233,6 +233,7 @@ export function LyricsScreen() {
   const favoriteIds = useLibraryStore((state) => state.favoriteIds);
   const toggleFavorite = useLibraryStore((state) => state.toggleFavorite);
   const experimental = prefs.lyricsStyle === 'experimental';
+  const anchor = activeLineAnchor(layout.mode, experimental);
   const fontScale = FONT_SCALE[prefs.fontSize];
   const linePadding = LINE_PADDING[prefs.lineSpacing];
   const fontFamily = FONT_FAMILY[prefs.fontFamily];
@@ -369,19 +370,23 @@ export function LyricsScreen() {
     activeIndexRef.current = activeIndex;
   }, [activeIndex]);
 
+  // onLayout reports each line's Y relative to the inner list View, which
+  // starts *below* the ScrollView's contentContainer top padding. Add that
+  // padding back before anchoring, otherwise the active line lands too low
+  // (in landscape the padding is a large fraction of the viewport).
+  const listPaddingTop = isLandscape ? height * anchor : spacing.lg;
   const scrollToActive = useCallback(
     (index: number) => {
-      const y = linePositions.current[index];
-      if (y == null) return;
+      const relativeY = linePositions.current[index];
+      if (relativeY == null) return;
       scrollRef.current?.scrollTo({
-        // Keep the active line anchored around the middle of the viewport so
-        // the list reads as a stack: sung lines above, upcoming lines below.
-        // The experimental spotlight sits a little more central.
-        y: Math.max(0, y - height * activeLineAnchor(layout.mode, experimental)),
+        // Keep the active line anchored at the spotlight position so the list
+        // reads as a stack: sung lines above, upcoming lines below.
+        y: Math.max(0, listPaddingTop + relativeY - height * anchor),
         animated: !reduceMotion,
       });
     },
-    [height, layout.mode, reduceMotion, experimental]
+    [height, anchor, listPaddingTop, reduceMotion]
   );
 
   /** Escape hatch from manual scrolling: jump straight back to the sung line. */
@@ -612,8 +617,10 @@ export function LyricsScreen() {
       style={{ flex: 1 }}
       contentContainerStyle={{
         paddingHorizontal: isLandscape ? spacing.xl + spacing.xs : spacing.xl,
-        paddingTop: isLandscape ? height * 0.3 : spacing.lg,
-        paddingBottom: isLandscape ? height * 0.4 : listBottomPadding,
+        // Mirror the anchor so the first and last lines can sit at the
+        // spotlight position instead of being pinned to the screen edges.
+        paddingTop: listPaddingTop,
+        paddingBottom: isLandscape ? height * (1 - anchor) + spacing.lg : listBottomPadding,
         minHeight: isLandscape ? undefined : height * 0.7,
       }}
       showsVerticalScrollIndicator={false}
@@ -755,7 +762,9 @@ export function LyricsScreen() {
     </ScrollView>
   );
 
-  const columns = landscapeColumns(width);
+  const columns = landscapeColumns(
+    isLandscape ? Math.max(0, width - insets.left - insets.right) : width
+  );
   const cinematic = isLandscape;
   const fadeTop = cinematic ? 'rgba(2,5,11,0.9)' : 'rgba(4,7,6,0.92)';
   const fadeBottom = cinematic ? 'rgba(2,4,9,0.96)' : 'rgba(4,7,6,0.95)';
@@ -813,8 +822,13 @@ export function LyricsScreen() {
           style={{
             flex: 1,
             flexDirection: 'row',
+            // In landscape the Android navigation bar sits on the left/right
+            // edge; keep tappable controls out of it while the backdrop paints
+            // behind it instead of leaving a pure black strip.
             paddingTop: insets.top,
             paddingBottom: insets.bottom,
+            paddingLeft: insets.left,
+            paddingRight: insets.right,
           }}
         >
           {/* Player column: 44% */}

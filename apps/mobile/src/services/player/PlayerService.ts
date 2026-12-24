@@ -42,6 +42,16 @@ import { listeningJournal } from '../history/listeningJournal';
 const STREAM_CACHE_TTL_MS = 5 * 60 * 60 * 1000;
 const STREAM_CACHE_MAX = 50;
 
+/**
+ * Errors that are definitive for this track/session and cannot be fixed by
+ * immediately repeating the same yt-dlp resolve. Retrying them only delays the
+ * user with another full extraction pass.
+ */
+function isDeterministicResolveError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err ?? '');
+  return /no playable (source|stream)|short preview|yt-dlp module is unavailable/i.test(message);
+}
+
 /** Sleeps, but wakes immediately when the load is superseded. */
 function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.resolve();
@@ -804,6 +814,10 @@ class PlayerService {
             } catch (err) {
               resolveError = err;
               if (generation !== this.generation || signal.aborted) return;
+              // A definitive "no source" / preview / unavailable answer will not
+              // change on an immediate second yt-dlp run: retrying it triples
+              // the time before the user sees the error (or a fallback).
+              if (isDeterministicResolveError(err)) break;
               if (attempt < 2) await abortableDelay(1500, signal);
             }
           }

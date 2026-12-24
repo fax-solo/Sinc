@@ -50,6 +50,7 @@ describe('lyrics layout', () => {
 
   it('fades neighbours monotonically in the cinematic presentation', () => {
     expect(cinematicFadeFor(0)).toBeGreaterThan(cinematicFadeFor(1));
+    expect(cinematicFadeFor(1)).toBeLessThan(0.55);
     expect(cinematicFadeFor(1)).toBeGreaterThan(cinematicFadeFor(2));
     expect(cinematicFadeFor(2)).toBeGreaterThan(cinematicFadeFor(3));
     // Already-sung lines sit slightly further back than upcoming ones.

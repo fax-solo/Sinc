@@ -105,14 +105,14 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
     effectiveMode === 'artwork'
       ? cinematic
         ? showCanvas
-          ? 0.3
-          : 0.66
+          ? 0.2
+          : 0.42
         : 0.7
       : effectiveMode === 'animated'
         ? 0.45
         : showCanvas
-          ? 0.28
-          : 0.22;
+          ? 0.22
+          : 0.18;
 
   return (
     <View pointerEvents="none" style={StyleSheet.absoluteFillObject}>
@@ -214,7 +214,7 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
 
       {cinematic ? (
         <View
-          style={[StyleSheet.absoluteFillObject, { backgroundColor: '#1C3E6E', opacity: 0.18 }]}
+          style={[StyleSheet.absoluteFillObject, { backgroundColor: '#1C3E6E', opacity: 0.22 }]}
         />
       ) : effectiveMode !== 'solid' ? (
         <View
@@ -227,7 +227,7 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
           cinematic
             ? effectiveMode === 'solid'
               ? ['rgba(2,5,10,0.55)', 'rgba(2,4,8,0.92)']
-              : ['rgba(2,5,10,0.12)', 'rgba(3,9,20,0.58)', 'rgba(1,3,8,0.96)']
+              : ['rgba(2,5,10,0.28)', 'rgba(3,9,20,0.68)', 'rgba(1,3,8,0.97)']
             : effectiveMode === 'solid'
               ? ['rgba(4,7,6,0.55)', 'rgba(4,7,6,0.9)']
               : ['rgba(4,7,6,0.18)', 'rgba(4,7,6,0.55)', 'rgba(4,7,6,0.94)']

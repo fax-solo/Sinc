@@ -107,6 +107,14 @@ class SincYtModule(reactContext: ReactApplicationContext) :
   // also fail transiently on a flaky link and default to 3 extractor retries.
   private val resolveRetryArgs = listOf("--retries", "5", "--retry-sleep", "2", "--extractor-retries", "4")
   /**
+   * Playback-critical direct resolves (the "play" tap and next-track prepare).
+   * Downloads keep [resolveRetryArgs] because a failed download can run longer;
+   * playback must fail fast into the query fallback instead of blocking on one
+   * expired/gated URL for two minutes.
+   */
+  private val playbackResolveRetryArgs =
+    listOf("--retries", "1", "--retry-sleep", "1", "--extractor-retries", "2")
+  /**
    * Per-connection stall cap for lookups. 5s was Killian Seal's beltway
    * default for desktops; on phone Wi-Fi (2.4GHz, short RTT spikes on a
    * shared AP) large innertube player responses regularly exceed 5s, which
@@ -400,7 +408,8 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     executor.execute {
       try {
         if (!ensureReady()) throw IllegalStateException("The on-device yt-dlp module is unavailable")
-        val stream = resolve(url) ?: throw IllegalStateException("No playable stream was found")
+        val stream = resolve(url, playbackFast = true)
+          ?: throw IllegalStateException("No playable stream was found")
         promise.resolve(
           Arguments.createMap().apply {
             putString("uri", stream.uri)
@@ -1506,7 +1515,11 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     }
   }
 
-  private fun resolve(urlOrQuery: String, audioOnly: Boolean = false): StreamInfo? {
+  private fun resolve(
+    urlOrQuery: String,
+    audioOnly: Boolean = false,
+    playbackFast: Boolean = false,
+  ): StreamInfo? {
     val key = urlOrQuery.trim()
     val cached = lookupCache(streamCache, key)
     if (cached != null) {
@@ -1520,9 +1533,13 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       if (audioOnly) "resolve-audio" else "resolve",
       key,
       youtubeClientWaves(lenient = !audioOnly),
-      if (audioOnly) 45_000 else 90_000,
+      when {
+        playbackFast -> 30_000L
+        audioOnly -> 45_000L
+        else -> 90_000L
+      },
     ) { client ->
-      resolveWithClient(urlOrQuery, client)
+      resolveWithClient(urlOrQuery, client, fast = playbackFast)
         ?.takeIf { !audioOnly || isAudioContainer(it.ext) }
     }
     if (won != null) {
@@ -1579,12 +1596,17 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     }
   }
 
-  private fun resolveWithClient(urlOrQuery: String, client: String): StreamInfo? {
+  private fun resolveWithClient(
+    urlOrQuery: String,
+    client: String,
+    fast: Boolean = false,
+  ): StreamInfo? {
     return try {
       val stdout = run(
         listOf(
           "--no-playlist",
-        ) + resolveRetryArgs + lookupNetArgs + youtubeClientArgs(urlOrQuery, client) + listOf(
+        ) + (if (fast) playbackResolveRetryArgs else resolveRetryArgs) + lookupNetArgs +
+          youtubeClientArgs(urlOrQuery, client) + listOf(
           "-f",
           "bestaudio[ext=m4a]/bestaudio/best",
           "--print",
@@ -1595,7 +1617,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           "%(url)s\u001f%(ext)s\u001f%(duration)s",
           urlOrQuery,
         ),
-        120_000,
+        if (fast) 25_000L else 120_000L,
         lookupGate,
       ).stdout
       val line = stdout.split('\n').firstOrNull { it.contains('\u001f') } ?: stdout.trim()

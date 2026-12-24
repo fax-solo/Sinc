@@ -210,7 +210,8 @@ function createYt(): NativeYtModule {
       previewUrl?: string | null,
       quality?: string | null,
       downloadFolder?: string | null,
-      downloadPermission?: string | null
+      downloadPermission?: string | null,
+      downloadLicense?: string | null
     ) =>
       module.download(
         jobId,
@@ -227,7 +228,8 @@ function createYt(): NativeYtModule {
         previewUrl ?? null,
         quality ?? null,
         downloadFolder ?? null,
-        downloadPermission ?? null
+        downloadPermission ?? null,
+        downloadLicense ?? null
       ),
     // Older native builds lack `remove`; JS feature-detects before calling.
     remove:

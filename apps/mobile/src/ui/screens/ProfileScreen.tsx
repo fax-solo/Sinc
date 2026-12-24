@@ -1,5 +1,5 @@
 import { useMemo, useState, type ComponentProps } from 'react';
-import { Modal, Pressable, ScrollView, View } from 'react-native';
+import { Modal, Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation } from '@react-navigation/native';
@@ -509,7 +509,11 @@ export function ProfileScreen() {
               </View>
 
               <View
-                style={{ height: 1, backgroundColor: colors.borderSoft, marginVertical: spacing.sm }}
+                style={{
+                  height: 1,
+                  backgroundColor: colors.borderSoft,
+                  marginVertical: spacing.sm,
+                }}
               />
 
               <View style={{ flexDirection: 'row' }}>
@@ -566,9 +570,11 @@ export function ProfileScreen() {
         />
         <View style={{ flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.xl }}>
           {earnedAchievements.length > 0 ? (
-            earnedAchievements.slice(0, 3).map((achievement) => (
-              <AchievementCard key={achievement.id} achievement={achievement} />
-            ))
+            earnedAchievements
+              .slice(0, 3)
+              .map((achievement) => (
+                <AchievementCard key={achievement.id} achievement={achievement} />
+              ))
           ) : (
             <View
               style={{
@@ -890,10 +896,17 @@ function AchievementsSheet({
   achievements: AchievementProgress[];
 }) {
   const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
   const earned = achievements.filter((achievement) => achievement.earned).length;
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      transparent
+      animationType="slide"
+      statusBarTranslucent
+      onRequestClose={onClose}
+    >
       <View style={{ flex: 1, backgroundColor: colors.overlay, justifyContent: 'flex-end' }}>
         <Pressable style={{ flex: 1 }} onPress={onClose} accessibilityLabel="Close achievements" />
         <View
@@ -904,7 +917,8 @@ function AchievementsSheet({
             paddingTop: spacing.md,
             paddingHorizontal: spacing.lg,
             paddingBottom: insets.bottom + spacing.xl,
-            maxHeight: '82%',
+            maxHeight: height * 0.82,
+            flexShrink: 1,
           }}
         >
           <View
@@ -942,7 +956,11 @@ function AchievementsSheet({
             {earned} of {achievements.length} earned · based on your on-device listening
           </Text>
 
-          <ScrollView showsVerticalScrollIndicator={false}>
+          <ScrollView
+            style={{ flexGrow: 0, flexShrink: 1 }}
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={{ paddingBottom: spacing.xs }}
+          >
             <View style={{ gap: spacing.sm }}>
               {achievements.map((achievement) => (
                 <View

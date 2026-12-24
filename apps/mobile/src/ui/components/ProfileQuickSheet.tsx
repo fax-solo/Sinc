@@ -1,5 +1,5 @@
 import type { ComponentProps } from 'react';
-import { Modal, Pressable, ScrollView, View } from 'react-native';
+import { Modal, Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -18,6 +18,7 @@ interface ProfileQuickSheetProps {
 export function ProfileQuickSheet({ visible, onClose }: ProfileQuickSheetProps) {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
   const username = useProfileStore((state) => state.username);
   const displayName = useProfileStore((state) => state.displayName);
 
@@ -35,7 +36,13 @@ export function ProfileQuickSheet({ visible, onClose }: ProfileQuickSheetProps) 
 
   return (
     <>
-      <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <Modal
+        visible={visible}
+        transparent
+        animationType="slide"
+        statusBarTranslucent
+        onRequestClose={onClose}
+      >
         <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'flex-end' }}>
           <Pressable style={{ flex: 1 }} onPress={onClose} />
 
@@ -47,7 +54,8 @@ export function ProfileQuickSheet({ visible, onClose }: ProfileQuickSheetProps) 
               paddingTop: spacing.md,
               paddingHorizontal: spacing.lg,
               paddingBottom: insets.bottom + spacing.lg,
-              maxHeight: '85%',
+              maxHeight: height * 0.85,
+              flexShrink: 1,
             }}
           >
             {/* Grab Handle */}
@@ -96,10 +104,12 @@ export function ProfileQuickSheet({ visible, onClose }: ProfileQuickSheetProps) 
               <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
             </Pressable>
 
-            {/* Menu Items */}
+            {/* Menu Items: flexGrow:0 lets the ScrollView shrink to the sheet's
+                bounded height instead of expanding to its content and clipping. */}
             <ScrollView
+              style={{ flexGrow: 0, flexShrink: 1 }}
               showsVerticalScrollIndicator={false}
-              contentContainerStyle={{ gap: spacing.xs }}
+              contentContainerStyle={{ gap: spacing.xs, paddingBottom: spacing.xs }}
             >
               <SheetRow
                 icon="person-outline"
@@ -148,7 +158,6 @@ export function ProfileQuickSheet({ visible, onClose }: ProfileQuickSheetProps) 
                 title="About"
                 onPress={() => navigateTo('About')}
               />
-
             </ScrollView>
           </View>
         </View>

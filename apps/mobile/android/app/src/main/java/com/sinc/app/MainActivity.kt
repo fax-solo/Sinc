@@ -19,6 +19,11 @@ class MainActivity : ReactActivity() {
    */
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(null)
+    // Draw edge-to-edge behind the system bars: the status bar stays hidden and
+    // the landscape navigation bar shows the app's own dark blue surface
+    // instead of a hard black strip beside the lyrics. Safe-area insets keep
+    // interactive controls out of the gesture/nav area.
+    WindowCompat.setDecorFitsSystemWindows(window, false)
     hideStatusBar()
   }
 

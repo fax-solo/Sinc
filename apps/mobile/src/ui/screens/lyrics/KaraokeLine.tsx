@@ -243,8 +243,10 @@ export const KaraokeLine = memo(function KaraokeLine({
   const positionMs = useSmoothedPosition(enabled);
   const position = positionMs + offset;
   const experimental = options.experimental;
+  // Cinematic mode spotlights the whole active line in white; muted blue-gray
+  // belongs to the surrounding lines, not to the line the singer is on.
   const upcomingColor = cinematic
-    ? 'rgba(143,163,184,0.6)'
+    ? 'rgba(255,255,255,0.92)'
     : experimental
       ? UPCOMING_EXPERIMENTAL
       : UPCOMING;
