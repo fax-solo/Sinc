@@ -95,6 +95,8 @@ export const STORAGE_KEYS = {
   UI_PREFS: 'sinc.uiPrefs',
   PROFILE: 'sinc.profile',
   BACKUP_INFO: 'sinc.backupInfo',
+  /** How many library items this install last saved to Music/Sinc. */
+  BACKUP_GUARD: 'sinc.backupGuard',
   BACKUP_INCLUDE_HISTORY: 'sinc.backupIncludeHistory',
   PERSONALIZATION: 'sinc.personalization',
   ONBOARDING: 'sinc.onboarding',

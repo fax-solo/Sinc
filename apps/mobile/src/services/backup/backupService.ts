@@ -227,6 +227,7 @@ export async function saveBackupToDevice(): Promise<BackupSaveOutcome> {
     const result = await nativeBridge.backup.saveBackup(jsonString);
 
     if (result.success) {
+      rememberSavedBackup(payload);
       useBackupStore.getState().setLastBackupInfo({
         time: result.timestamp || Date.now(),
         path: result.path,
@@ -417,7 +418,7 @@ export async function restoreFromBackup(
     if (options.announce !== false) {
       useBackupStore.setState({
         restoreNotice: {
-          message: "The backup file is missing or in an unsupported format.",
+          message: 'The backup file is missing or in an unsupported format.',
           tone: 'error',
         },
       });
@@ -773,6 +774,144 @@ export async function chooseBackupFileFromPrompt(): Promise<boolean> {
   return restoreFromBackup(result.payload);
 }
 
+// ---- Auto backup protection ------------------------------------------------
+
+/** Below this many items a sudden drop is ordinary editing, not data loss. */
+const GUARD_MIN_ITEMS = 10;
+/** Keeping less than this share of the last saved library is suspicious. */
+const GUARD_MIN_KEPT_SHARE = 0.2;
+/** Share of an unknown backup the app must contain before it may replace it. */
+const GUARD_MIN_OVERLAP = 0.5;
+
+type BackupLibrary = Pick<
+  SincBackupPayload,
+  'favoriteTracks' | 'followedArtists' | 'followedAlbums' | 'playlists' | 'downloads'
+>;
+
+/** One key per thing the user would miss: likes, follows, playlists, downloads. */
+function libraryKeys(library: BackupLibrary): Set<string> {
+  const keys = new Set<string>();
+  for (const track of library.favoriteTracks) keys.add(`like:${track.id}`);
+  for (const artist of library.followedArtists) keys.add(`artist:${artist.id}`);
+  for (const album of library.followedAlbums) keys.add(`album:${album.id}`);
+  for (const playlist of library.playlists) {
+    keys.add(`playlist:${playlist.id}`);
+    for (const track of playlist.tracks) keys.add(`playlist:${playlist.id}:${track.id}`);
+  }
+  for (const record of library.downloads) keys.add(`download:${record.track.id}`);
+  return keys;
+}
+
+/** Listening history protects a backup too, for people who never like songs. */
+function historyKeys(playStats: SincBackupPayload['playStats']): string[] {
+  return Object.keys(playStats).map((trackId) => `played:${trackId}`);
+}
+
+function currentLibraryKeys(): Set<string> {
+  const library = useLibraryStore.getState();
+  // Every download row counts, also failed ones: after a restore without the
+  // audio files they still stand for the songs in the backup.
+  return libraryKeys({ ...library, downloads: useDownloadsStore.getState().downloads });
+}
+
+/** What the backup file holds; 'unreadable' means it exists but is unknown. */
+type DeviceBackupContent =
+  { status: 'none' } | { status: 'unreadable' } | { status: 'ok'; keys: Set<string> };
+
+/** Kept for this run so a paused auto-backup does not re-read a large file. */
+let deviceBackupContent: DeviceBackupContent | null = null;
+let pausedNoticeShown = false;
+
+function rememberSavedBackup(payload: SincBackupPayload): void {
+  deviceBackupContent = null;
+  storage.setObject(STORAGE_KEYS.BACKUP_GUARD, { items: libraryKeys(payload).size });
+}
+
+/** Null when storage access is missing: nothing can be read or replaced. */
+async function inspectDeviceBackup(): Promise<DeviceBackupContent | null> {
+  if (deviceBackupContent) return deviceBackupContent;
+  try {
+    const result = await nativeBridge.backup.readBackup();
+    if (!result.exists) return { status: 'none' };
+    const payload = result.data ? normalizeBackupPayload(JSON.parse(result.data) as unknown) : null;
+    deviceBackupContent = payload
+      ? {
+          status: 'ok',
+          keys: new Set([...libraryKeys(payload), ...historyKeys(payload.playStats)]),
+        }
+      : { status: 'unreadable' };
+  } catch (error) {
+    if (errorCodeOf(error) === 'STORAGE_PERMISSION_REQUIRED') return null;
+    deviceBackupContent = { status: 'unreadable' };
+  }
+  return deviceBackupContent;
+}
+
+type AutoBackupDecision = 'save' | 'skip' | 'keep-fuller' | 'keep-unreadable';
+
+/**
+ * Whether an automatic save may replace the backup on the device. After a
+ * reinstall the file belongs to the previous install, and saving the still
+ * empty app over it would lose the user's whole library.
+ */
+async function decideAutoBackup(): Promise<AutoBackupDecision> {
+  const guard = storage.getObject<{ items?: unknown }>(STORAGE_KEYS.BACKUP_GUARD);
+  if (typeof guard?.items === 'number') {
+    // This install wrote the file: only a sudden collapse needs a closer look.
+    const collapsed =
+      guard.items >= GUARD_MIN_ITEMS &&
+      currentLibraryKeys().size < guard.items * GUARD_MIN_KEPT_SHARE;
+    if (!collapsed) return 'save';
+  }
+
+  const device = await inspectDeviceBackup();
+  if (!device) return 'skip';
+  if (device.status === 'none') return 'save';
+  if (device.status === 'unreadable') {
+    // App versions before the guard only recorded the path. A direct save from
+    // this install is its own file, for example one that grew too big to read.
+    const ownPath = guard ? null : useBackupStore.getState().lastBackupPath;
+    return ownPath && !ownPath.startsWith('content:') ? 'save' : 'keep-unreadable';
+  }
+  if (device.keys.size === 0) return 'save';
+  const current = currentLibraryKeys();
+  for (const key of historyKeys(useLibraryStore.getState().playStats)) current.add(key);
+  let shared = 0;
+  for (const key of device.keys) if (current.has(key)) shared += 1;
+  return shared >= device.keys.size * GUARD_MIN_OVERLAP ? 'save' : 'keep-fuller';
+}
+
+/**
+ * Automatic save. Unlike [saveBackupToDevice], which the user asks for, it never
+ * replaces a backup that holds things the app does not have.
+ */
+export async function autoSaveBackup(): Promise<BackupSaveOutcome> {
+  if (!nativeBridge.backup.available()) return { success: false };
+  const decision = await decideAutoBackup();
+  // A restore may have started while the file was being read.
+  if (decision === 'skip' || useBackupStore.getState().isRestoring) return { success: false };
+  if (decision === 'save') return saveBackupToDevice();
+
+  // Say so once, and only while the app is on screen to show it.
+  if (!pausedNoticeShown && AppState.currentState === 'active') {
+    pausedNoticeShown = true;
+    useBackupStore.getState().setRestoreNotice({
+      message:
+        decision === 'keep-fuller'
+          ? 'Auto-backup is paused to protect your older backup. Restore it, or back up manually to replace it.'
+          : 'Auto-backup is paused: the existing backup could not be read. Back up manually to replace it.',
+      tone: 'default',
+    });
+  }
+  return { success: false };
+}
+
+/** Forgets what this run learned about the backup file; used by tests. */
+export function resetBackupProtectionState(): void {
+  deviceBackupContent = null;
+  pausedNoticeShown = false;
+}
+
 // ---- Auto backup -----------------------------------------------------------
 
 let autoSaveTimer: NodeJS.Timeout | null = null;
@@ -794,7 +933,7 @@ export function initAutoBackup(): void {
       autoSaveTimer = null;
       if (!useBackupStore.getState().autoBackupEnabled) return;
       if (useBackupStore.getState().isRestoring) return;
-      void saveBackupToDevice();
+      void autoSaveBackup();
     }, 6000);
   };
 
@@ -817,7 +956,7 @@ export function initAutoBackup(): void {
   AppState.addEventListener('change', (status: AppStateStatus) => {
     if (status === 'background' || status === 'inactive') {
       if (useBackupStore.getState().autoBackupEnabled && !useBackupStore.getState().isRestoring) {
-        void saveBackupToDevice();
+        void autoSaveBackup();
       }
     }
   });

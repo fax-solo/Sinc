@@ -7,6 +7,8 @@ import type {
   TrackLyrics,
 } from '@sinc/shared';
 import {
+  autoSaveBackup,
+  resetBackupProtectionState,
   BACKUP_EXCLUDED_STORAGE_KEYS,
   BACKUP_VERSION,
   autoRestoreIfFresh,
@@ -182,6 +184,7 @@ function writeLockSecrets(): void {
  * restore native spies; tests own those explicitly.
  */
 function resetLocalState(): void {
+  resetBackupProtectionState();
   withPersonalizationSyncSuppressed(() => {
     useLibraryStore.setState({
       favoriteTracks: [],
@@ -1081,6 +1084,139 @@ describe('restoreFromBackup', () => {
 
     expect(await restoreFromBackup({ version: 99 })).toBe(false);
     expect(useLibraryStore.getState().favoriteTracks).toEqual([mockTrack]);
+  });
+});
+
+describe('auto-backup protection', () => {
+  const tracks = (count: number, prefix = 'old') =>
+    Array.from({ length: count }, (_, i) => ({ ...mockTrack, id: `${prefix}-${i}` }));
+  const like = (favoriteTracks: (typeof mockTrack)[]) =>
+    useLibraryStore.setState({
+      favoriteTracks,
+      favoriteIds: new Set(favoriteTracks.map((t) => t.id)),
+    });
+
+  /** A device whose Music/Sinc file really changes when the app saves. */
+  function mockDevice(initial: string | null) {
+    const device = { file: initial, reads: 0, saves: 0 };
+    mockAvailable();
+    vi.spyOn(nativeBridge.backup, 'readCustomAvatar').mockResolvedValue(null);
+    vi.spyOn(nativeBridge.backup, 'scanDownloadedFiles').mockResolvedValue([]);
+    vi.spyOn(nativeBridge.backup, 'readBackup').mockImplementation(async () => {
+      device.reads += 1;
+      return device.file === null ? { exists: false } : { exists: true, data: device.file };
+    });
+    vi.spyOn(nativeBridge.backup, 'saveBackup').mockImplementation(async (json) => {
+      device.saves += 1;
+      device.file = json;
+      return { success: true, path: '/Music/Sinc/b.json', timestamp: 1, sizeBytes: json.length };
+    });
+    return device;
+  }
+  const oldBackup = () => JSON.stringify(rawV2Payload({ favoriteTracks: tracks(50) }));
+
+  it('keeps the old backup after a reinstall and explains it once', async () => {
+    const device = mockDevice(oldBackup());
+    like(tracks(1, 'new'));
+
+    expect((await autoSaveBackup()).success).toBe(false);
+    expect(device.file).toBe(oldBackup());
+    expect(useBackupStore.getState().restoreNotice?.message).toContain('older backup');
+
+    useBackupStore.getState().clearRestoreNotice();
+    await autoSaveBackup();
+    expect(useBackupStore.getState().restoreNotice).toBeNull();
+    expect(device.reads).toBe(1);
+  });
+
+  it('keeps a backup that is larger than a different new library', async () => {
+    const device = mockDevice(oldBackup());
+    like(tracks(60, 'new'));
+    await autoSaveBackup();
+    expect(device.saves).toBe(0);
+  });
+
+  it('protects a backup that only holds listening history', async () => {
+    const stat = { count: 3, completedCount: 3, lastPlayedAt: 1 };
+    const device = mockDevice(
+      JSON.stringify(rawV2Payload({ favoriteTracks: [], playStats: { a: stat, b: stat } }))
+    );
+    await autoSaveBackup();
+    expect(device.saves).toBe(0);
+  });
+
+  it('resumes after the old backup is restored', async () => {
+    const device = mockDevice(oldBackup());
+    await autoSaveBackup();
+    expect(device.saves).toBe(0);
+
+    expect(await restoreFromBackup(JSON.parse(oldBackup()))).toBe(true);
+    expect((await autoSaveBackup()).success).toBe(true);
+    expect(device.saves).toBe(1);
+  });
+
+  it('resumes after a manual backup replaces the old one', async () => {
+    const device = mockDevice(oldBackup());
+    like(tracks(1, 'new'));
+    await autoSaveBackup();
+    expect((await saveBackupToDevice()).success).toBe(true);
+    like(tracks(2, 'new'));
+    await autoSaveBackup();
+    expect(device.saves).toBe(2);
+  });
+
+  it('saves normally with no backup yet, without reading the file each time', async () => {
+    const device = mockDevice(null);
+    like(tracks(20));
+    await autoSaveBackup();
+    like(tracks(15));
+    await autoSaveBackup();
+    expect(device).toMatchObject({ saves: 2, reads: 1 });
+  });
+
+  it('keeps going for an app updated from a version without the guard', async () => {
+    const device = mockDevice(oldBackup());
+    like(tracks(45));
+    await autoSaveBackup();
+    expect(device.saves).toBe(1);
+  });
+
+  it('keeps the backup when the library suddenly collapses', async () => {
+    const device = mockDevice(null);
+    like(tracks(50));
+    await autoSaveBackup();
+    like([]);
+    await autoSaveBackup();
+    expect(device.saves).toBe(1);
+  });
+
+  it('never replaces an unreadable backup, unless this install wrote it', async () => {
+    const device = mockDevice('{broken');
+    like(tracks(5));
+    await autoSaveBackup();
+    expect(device.file).toBe('{broken');
+    expect(useBackupStore.getState().restoreNotice?.message).toContain('could not be read');
+
+    useBackupStore.setState({ lastBackupPath: '/storage/emulated/0/Music/Sinc/.sinc_backup.json' });
+    await autoSaveBackup();
+    expect(device.saves).toBe(1);
+  });
+
+  it('stays quiet without storage access and checks again once it is granted', async () => {
+    const device = mockDevice(oldBackup());
+    vi.spyOn(nativeBridge.backup, 'readBackup').mockRejectedValueOnce(
+      Object.assign(new Error('denied'), { code: 'STORAGE_PERMISSION_REQUIRED' })
+    );
+    await autoSaveBackup();
+    expect(useBackupStore.getState().restoreNotice).toBeNull();
+
+    vi.spyOn(nativeBridge.backup, 'readBackup').mockResolvedValue({
+      exists: true,
+      data: oldBackup(),
+    });
+    await autoSaveBackup();
+    expect(device.saves).toBe(0);
+    expect(useBackupStore.getState().restoreNotice).not.toBeNull();
   });
 });
 
