@@ -14,6 +14,11 @@ export const Platform = {
   select: (specs: Record<string, unknown>) => specs,
 };
 
+export const AppState = {
+  currentState: 'active',
+  addEventListener: () => ({ remove() {} }),
+};
+
 export const LogBox = { ignoreLogs() {} };
 
 export default {};

@@ -19,9 +19,25 @@ const limiter = createRateLimiter({
   maxWaitMs: 5000,
 });
 
+/**
+ * Deezer translates artist names to the caller's region (Queen becomes "كوين")
+ * unless a language is requested. Localized names break matching against
+ * iTunes, Spotify and every lyrics source.
+ */
+const LANGUAGE_HEADERS = { 'Accept-Language': 'en-US,en;q=0.9' };
+
 /** Every Deezer request goes through the shared 50 req / 5 s window. */
 function deezerFetchJson<T>(url: string, init?: RequestInit, timeoutMs?: number): Promise<T> {
-  return limiter.schedule(() => providerFetchJson<T>(url, init, timeoutMs));
+  return limiter.schedule(() =>
+    providerFetchJson<T>(
+      url,
+      {
+        ...init,
+        headers: { ...LANGUAGE_HEADERS, ...(init?.headers as Record<string, string> | undefined) },
+      },
+      timeoutMs
+    )
+  );
 }
 
 interface DeezerArtist {
@@ -307,6 +323,8 @@ export const deezer = {
   },
 
   async genreChartTracks(genreId: number, limit = 50): Promise<CanonicalTrack[]> {
+    // Negative ids mean "Deezer has no chart for this" (see NO_GENRE_CHART).
+    if (genreId < 0) return [];
     const n = clamp(1, limit, 100);
     const tracks = await fetchPaged<DeezerTrack>(`/chart/${genreId}/tracks?limit=${n}`);
     return tracks.map(toTrack);

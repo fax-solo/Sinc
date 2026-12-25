@@ -223,6 +223,9 @@ export interface MoodEntry {
   search: string;
 }
 
+/** For moods Deezer has no chart for: the mix is built from `search` alone. */
+export const NO_GENRE_CHART = -1;
+
 /**
  * Mood pool for cold-start mixes. The old starter table was four hardcoded
  * moods (Chill/Workout/Party/Focus) served identically every day; entries
@@ -232,14 +235,14 @@ export interface MoodEntry {
  */
 export const MOOD_POOL: MoodEntry[] = [
   { genreId: 106, name: 'Chill', search: 'chill' },
-  { genreId: 113, name: 'Workout', search: 'workout' },
-  { genreId: 173, name: 'Party', search: 'party' },
+  { genreId: NO_GENRE_CHART, name: 'Workout', search: 'workout' },
+  { genreId: 113, name: 'Party', search: 'party' },
   { genreId: 132, name: 'Pop', search: 'pop hits' },
   { genreId: 152, name: 'Rock', search: 'rock' },
   { genreId: 116, name: 'Hip-Hop', search: 'hip hop' },
   { genreId: 165, name: 'R&B', search: 'r&b soul' },
   { genreId: 85, name: 'Alternative', search: 'indie alternative' },
-  { genreId: 129, name: 'Focus', search: 'instrumental focus' },
+  { genreId: NO_GENRE_CHART, name: 'Focus', search: 'lofi study' },
   { genreId: 0, name: 'Trending', search: 'trending music' },
 ];
 

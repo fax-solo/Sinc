@@ -26,7 +26,7 @@ vi.mock('react-native-keychain', () => ({
 
 type ProgressListener = (event: NativeProgressEvent) => void;
 type CompletionListener = (trackId: string) => void;
-type ErrorListener = (message: string) => void;
+type ErrorListener = (message: string, trackId?: string) => void;
 type StateListener = (event: NativePlaybackState) => void;
 type CommandListener = (event: NativePlayerCommandEvent) => void;
 type MetricsListener = (event: NativePlaybackMetrics) => void;
@@ -678,6 +678,88 @@ describe('playerService', () => {
     expect(resolvePlayback).toHaveBeenCalled();
     const cache = storage.getObject<Record<string, { uri: string }>>(STORAGE_KEYS.STREAM_CACHE);
     expect(cache?.['itunes:1']?.uri).toBe('https://example.com/itunes:1.m3u8');
+  });
+
+  it('ignores the old song and silences it while the next one resolves', async () => {
+    const [a, b] = [track('itunes:old'), track('itunes:new')];
+    stubResolvePlayback([a, b]);
+    await playerService.playQueue([a, b]);
+    await flush();
+    // Drop the prefetched stream so the skip takes the slow resolve path.
+    storage.remove(STORAGE_KEYS.STREAM_CACHE);
+    vi.mocked(fakePlayer.pause).mockClear();
+    let release: (value: unknown) => void = () => {};
+    resolvePlayback.mockImplementation(() => new Promise((resolve) => (release = resolve)));
+
+    const skip = playerService.next();
+    await flush();
+    progressListeners.forEach((l) =>
+      l({ trackId: 'itunes:old', positionMs: 90_000, durationMs: 200_000, isPlaying: true })
+    );
+    errorListeners.forEach((l) => l('late error', 'itunes:old'));
+
+    expect(vi.mocked(fakePlayer.pause)).toHaveBeenCalledTimes(1);
+    expect(usePlayerStore.getState().status).toBe('loading');
+    expect(usePlayerProgressStore.getState().positionMs).toBe(0);
+    release({ uri: 'https://example.com/new.m4a', mimeType: 'audio/mp4' });
+    await skip;
+    expect(usePlayerStore.getState().status).toBe('playing');
+  });
+
+  it('skips a dead song and says which one', async () => {
+    const [dead, good] = [track('itunes:dead'), track('itunes:good')];
+    stubResolvePlayback([good]);
+    resolvePlayback.mockImplementation(async (t: CanonicalTrack) => {
+      if (t.id === dead.id) throw new Error('No playable source was found');
+      return { uri: 'https://example.com/good.m4a', mimeType: 'audio/mp4' };
+    });
+    const skipped: string[] = [];
+    const unsubscribe = playerService.addTrackSkippedListener((t) => skipped.push(t.id));
+
+    await playerService.playQueue([dead, good]);
+    unsubscribe();
+
+    expect(usePlayerStore.getState().currentIndex).toBe(1);
+    expect(usePlayerStore.getState().status).toBe('playing');
+    expect(skipped).toEqual(['itunes:dead']);
+  });
+
+  it('skips when the native player reports an error', async () => {
+    const [a, b] = [track('itunes:n1'), track('itunes:n2')];
+    stubResolvePlayback([a, b]);
+    await playerService.playQueue([a, b]);
+
+    errorListeners.forEach((l) => l('Source error', 'itunes:n1'));
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(usePlayerStore.getState().currentIndex).toBe(1);
+    expect(usePlayerStore.getState().status).toBe('playing');
+  });
+
+  it('stops after three dead songs in a row', async () => {
+    const all = ['d1', 'd2', 'd3', 'd4', 'd5'].map((id) => track(id));
+    stubResolvePlayback([]);
+    resolvePlayback.mockRejectedValue(new Error('No playable source was found'));
+
+    await playerService.playQueue(all);
+
+    expect(usePlayerStore.getState().currentIndex).toBe(2);
+    expect(usePlayerStore.getState().status).toBe('error');
+  });
+
+  it('does not skip on repeat one or at the end of the queue', async () => {
+    const all = [track('e1'), track('e2')];
+    stubResolvePlayback([]);
+    resolvePlayback.mockRejectedValue(new Error('No playable source was found'));
+    usePlayerStore.getState().setRepeat('one');
+    await playerService.playQueue(all);
+    expect(usePlayerStore.getState().currentIndex).toBe(0);
+
+    usePlayerStore.getState().setRepeat('off');
+    await playerService.playQueue(all, 1);
+    expect(usePlayerStore.getState().currentIndex).toBe(1);
+    expect(usePlayerStore.getState().status).toBe('error');
+    expect(usePlayerStore.getState().errorMessage).toBe('No playable source was found');
   });
 
   it('native errors surface into the store', async () => {

@@ -6,6 +6,7 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableMap
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -49,10 +50,20 @@ class SincHttpModule(reactContext: ReactApplicationContext) :
    * Performs a GET and resolves with `{ status, body, contentType }`. Rejects
    * with `HTTP_TIMEOUT` on the overall deadline and `HTTP_ERROR` on other
    * transport failures; non-2xx statuses resolve so JS can branch on them the
-   * same way it does with `fetch`.
+   * same way it does with `fetch`. [headers] carries every other request header
+   * (such as Authorization); its values must never be logged.
    */
   @ReactMethod
-  fun get(url: String, userAgent: String, accept: String?, timeoutMs: Double, promise: Promise) {
+  fun get(
+    url: String,
+    userAgent: String,
+    accept: String?,
+    timeoutMs: Double,
+    headers: ReadableMap?,
+    promise: Promise,
+  ) {
+    // Copied up front: the bridge map must not be read from the worker thread.
+    val extraHeaders = headers?.toHashMap().orEmpty()
     val timeout = timeoutMs
       .takeIf { it.isFinite() && it > 0.0 }
       ?.toLong()
@@ -77,6 +88,9 @@ class SincHttpModule(reactContext: ReactApplicationContext) :
         try {
           val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
+            for ((name, value) in extraHeaders) {
+              if (value is String) setRequestProperty(name, value)
+            }
             connectTimeout = minOf(timeout, 10_000L).toInt()
             readTimeout = minOf(timeout, 15_000L).toInt()
             instanceFollowRedirects = true

@@ -249,6 +249,19 @@ describe('lyricsStore', () => {
 });
 
 describe('lyricsStore caching rules', () => {
+  it('turns a cached NetEase placeholder into an instrumental, and nothing else', () => {
+    const entry = (provider: string, text: string) =>
+      sanitizeLyrics({ provider, synced: true, lines: [{ timeMs: 0, text }] }, 'itunes:1');
+
+    expect(entry('netease', '纯音乐，请欣赏')).toMatchObject({
+      synced: false,
+      lines: [],
+      plain: 'Instrumental',
+    });
+    expect(entry('netease', '此歌曲为没有填词的纯音乐，请您欣赏')?.plain).toBe('Instrumental');
+    expect(entry('netease', '纯音乐是我的梦')?.lines).toHaveLength(1);
+  });
+
   it('keeps a transport-failure cooldown for cached lyrics but not for an empty cache', () => {
     const now = 1_000_000;
     const failed = { at: now - 1000, rank: 2, revision: 0, outcome: 'failed' as const };

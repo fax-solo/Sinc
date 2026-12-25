@@ -14,13 +14,14 @@
  * - Progress events only ever promote `loading` -> `playing`; nothing else can
  *   change status from the progress callback.
  */
+import { AppState } from 'react-native';
 import type { CanonicalTrack } from '@sinc/shared';
 import { musicApi } from '../../api/music';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
 import { nativeBridge } from '../native';
 import { useLibraryStore } from '../library/libraryStore';
 import { recordPlay } from '../library/sync';
-import { useDownloadsStore, mimeForLocalUri } from '../library/downloadsStore';
+import { isDeviceOnline, useDownloadsStore, mimeForLocalUri } from '../library/downloadsStore';
 import { useProfileStore } from '../../features/profile/profileStore';
 import { track } from '../analytics/analytics';
 import type {
@@ -41,6 +42,9 @@ import { listeningJournal } from '../history/listeningJournal';
  */
 const STREAM_CACHE_TTL_MS = 5 * 60 * 60 * 1000;
 const STREAM_CACHE_MAX = 50;
+
+/** Failures in a row before playback stops instead of trying the next song. */
+const MAX_CONSECUTIVE_FAILURES = 3;
 
 /**
  * Errors that are definitive for this track/session and cannot be fixed by
@@ -145,6 +149,20 @@ class PlayerService {
     return run;
   }
 
+  /** Track the native player was last given; its audio may still be running. */
+  private nativeTrackId: string | null = null;
+  /** Songs that failed since one last played or the user last chose one. */
+  private consecutiveFailures = 0;
+  private trackSkippedListeners = new Set<(track: CanonicalTrack) => void>();
+
+  /** Notified when a song that cannot be played is skipped automatically. */
+  addTrackSkippedListener(listener: (track: CanonicalTrack) => void): () => void {
+    this.trackSkippedListeners.add(listener);
+    return () => {
+      this.trackSkippedListeners.delete(listener);
+    };
+  }
+
   get isNativeAvailable(): boolean {
     return nativeBridge.player.available();
   }
@@ -159,7 +177,7 @@ class PlayerService {
     player.addCompletionListener((trackId) => {
       void this.enqueue(() => this.handleCompletion(trackId));
     });
-    player.addErrorListener((message) => this.onError(message));
+    player.addErrorListener((message, trackId) => this.onError(message, trackId));
     player.addStateListener((event) => this.onState(event));
     player.addCommandListener((event) => {
       // next()/previous() serialize themselves through the command chain;
@@ -289,6 +307,7 @@ class PlayerService {
   /** Retry a failed load of the current queue item. */
   retry(): Promise<void> {
     this.initialize();
+    this.consecutiveFailures = 0;
     return this.enqueue(() => this.loadAndPlayCurrent());
   }
 
@@ -335,6 +354,7 @@ class PlayerService {
       }
       if (!selectCurrentTrack(store)) return;
       if (store.status === 'error' || store.status === 'ended' || !this.hasStarted) {
+        this.consecutiveFailures = 0;
         await this.loadAndPlayCurrent();
         return;
       }
@@ -477,6 +497,7 @@ class PlayerService {
       } catch {
         // Tracker fail-safe
       }
+      this.nativeTrackId = null;
       await nativeBridge.player.stop();
       this.preparedNextTrackId = null;
       this.cancelAllWarmRequests();
@@ -489,6 +510,7 @@ class PlayerService {
   /** Invalidates any in-flight load so its continuations become no-ops. */
   private invalidateLoad(): void {
     this.generation += 1;
+    this.consecutiveFailures = 0;
     this.hasStarted = false;
     this.staleTrackId = null;
     this.recordedFiftyPercentTrackId = null;
@@ -498,8 +520,12 @@ class PlayerService {
   }
 
   private onProgress(event: NativeProgressEvent): void {
+    const owner = selectCurrentTrack(usePlayerStore.getState());
+    // While the next song resolves, the native player still reports the old one.
+    if (event.trackId && owner && event.trackId !== owner.id) return;
     if (event.isPlaying) {
       this.hasStarted = true;
+      if (event.positionMs > 0) this.consecutiveFailures = 0;
       if (event.trackId && this.recordedTrackId !== event.trackId) {
         this.recordedTrackId = event.trackId;
         this.recordedFiftyPercentTrackId = null;
@@ -582,6 +608,7 @@ class PlayerService {
     try {
       const snapshot = await nativeBridge.player.getState();
       if (!snapshot) return;
+      this.nativeTrackId ??= snapshot.trackId ?? null;
       // The service may have auto-advanced to a prepared next item while JS was
       // reloading. Adopt the native item instead of showing the old one.
       const store = usePlayerStore.getState();
@@ -652,7 +679,10 @@ class PlayerService {
     useLibraryStore.getState().toggleFavorite(current);
   }
 
-  private onError(message: string): void {
+  private onError(message: string, trackId?: string): void {
+    const failed = selectCurrentTrack(usePlayerStore.getState());
+    // A late error from a song that is no longer the current one.
+    if (trackId && failed && trackId !== failed.id) return;
     // A cached stream URL may have expired server-side (or been revoked):
     // drop it and resolve fresh once instead of stranding the user on error.
     if (this.staleTrackId) {
@@ -679,6 +709,52 @@ class PlayerService {
     const store = usePlayerStore.getState();
     store.setError(message);
     store.setStatus('error');
+    if (!failed) return;
+    const generation = this.generation;
+    void this.enqueue(async () => {
+      if (generation !== this.generation) return;
+      await this.skipFailedTrack(failed);
+    });
+  }
+
+  /**
+   * Moves on from a song that cannot be played, so one dead song does not end
+   * the queue. Resolves false, leaving the queue alone, when there is nothing
+   * to move on to, the device is offline (every stream would fail), or too many
+   * songs failed in a row.
+   */
+  private async skipFailedTrack(failed: CanonicalTrack): Promise<boolean> {
+    this.consecutiveFailures += 1;
+    if (this.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) return false;
+    const { queue, repeat } = usePlayerStore.getState();
+    if (queue.length < 2 || repeat === 'one') return false;
+    const generation = this.generation;
+    const online = await isDeviceOnline();
+    if (generation !== this.generation) return true;
+    if (!online) return false;
+
+    usePlayerStore.getState().next();
+    // End of the queue: next() leaves the index on the failed song.
+    if (usePlayerStore.getState().status === 'ended') {
+      usePlayerStore.getState().setStatus('error');
+      return false;
+    }
+    for (const listener of this.trackSkippedListeners) listener(failed);
+    await this.loadAndPlayCurrent();
+    return true;
+  }
+
+  /** Silences the previous song while a different one is being resolved. */
+  private async pausePreviousAudio(trackId: string): Promise<void> {
+    if (this.nativeTrackId === null || this.nativeTrackId === trackId) return;
+    // In the background a pause gives up the foreground service, and Android may
+    // refuse to start it again. The old song then plays on until the next loads.
+    if (AppState.currentState !== 'active') return;
+    try {
+      await nativeBridge.player.pause();
+    } catch {
+      // Nothing was playing.
+    }
   }
 
   private async handleCompletion(trackId: string): Promise<void> {
@@ -687,6 +763,9 @@ class PlayerService {
 
     // Event from a superseded player/load: ignore it.
     if (!current || current.id !== trackId) return;
+
+    // The native player already finished this song or moved past it.
+    this.nativeTrackId = null;
 
     if (!this.hasStarted) {
       // The track never actually played (failed/instant load). Surface an
@@ -748,6 +827,7 @@ class PlayerService {
 
   /** Best-effort stop that never rejects on the fire-and-forget paths. */
   private async stopSoftly(): Promise<void> {
+    this.nativeTrackId = null;
     try {
       await nativeBridge.player.stop();
     } catch {
@@ -803,6 +883,7 @@ class PlayerService {
           mimeType = cached.mimeType;
           this.staleTrackId = track.id;
         } else {
+          await this.pausePreviousAudio(track.id);
           let resolved: Awaited<ReturnType<typeof musicApi.resolvePlaybackForTrack>> | null = null;
           let resolveError: unknown = null;
           for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -833,6 +914,7 @@ class PlayerService {
         }
       }
       if (generation !== this.generation) return;
+      this.nativeTrackId = track.id;
       await nativeBridge.player.load(track.id, uri, mimeType, undefined, {
         title: track.title,
         artist: track.artists.map((a) => a.name).join(', '),
@@ -865,6 +947,15 @@ class PlayerService {
       console.warn('Sinc playback failed:', message);
       store.setError(message);
       store.setStatus('error');
+      if (await this.skipFailedTrack(track)) return;
+      if (generation !== this.generation) return;
+      if (this.nativeTrackId === null || this.nativeTrackId === track.id) return;
+      // Nothing follows: do not leave the previous song playing under an error.
+      try {
+        await nativeBridge.player.pause();
+      } catch {
+        // Nothing was playing.
+      }
     }
   }
 
@@ -1090,6 +1181,8 @@ class PlayerService {
     this.warmRequests.clear();
     this.warmedAt.clear();
     this.lastPlaybackMetrics = null;
+    this.nativeTrackId = null;
+    this.consecutiveFailures = 0;
   }
 
   /**

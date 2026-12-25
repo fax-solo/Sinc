@@ -112,10 +112,12 @@ function createPlayer(): NativePlayerModule {
       );
       return () => sub.remove();
     },
-    addErrorListener: (listener: (message: string) => void) => {
-      // Native emits { message }; unwrap to the string contract in types.ts.
-      const sub = emitter.addListener('SincPlayerError', (event: { message?: string }) =>
-        listener(event?.message ?? 'Playback error')
+    addErrorListener: (listener: (message: string, trackId?: string) => void) => {
+      // Native emits { message, trackId }; unwrap to the contract in types.ts.
+      const sub = emitter.addListener(
+        'SincPlayerError',
+        (event: { message?: string; trackId?: string }) =>
+          listener(event?.message ?? 'Playback error', event?.trackId ?? undefined)
       );
       return () => sub.remove();
     },
@@ -319,8 +321,8 @@ function createHttp(): NativeHttpModule {
   }
   return {
     available: () => true,
-    get: (url, userAgent, accept, timeoutMs) =>
-      module.get(url, userAgent, accept ?? null, timeoutMs ?? 10_000),
+    get: (url, userAgent, accept, timeoutMs, headers) =>
+      module.get(url, userAgent, accept ?? null, timeoutMs ?? 10_000, headers ?? null),
   };
 }
 

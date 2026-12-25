@@ -155,6 +155,45 @@ describe('resolveLyrics', () => {
     expect(result?.plain).toBe('Plain words from ovh');
   });
 
+  it('asks lyrics.ovh when LRCLIB answers with an empty result', async () => {
+    const miss = { trackId: track.id, provider: 'none', synced: false, lines: [] };
+    lrclibGetLyrics.mockResolvedValue(miss);
+    stubFetch((url) => {
+      if (url.includes('music.163.com/api/search')) return json({ result: { songs: [] } });
+      if (url.includes('api.lyrics.ovh')) return json({ lyrics: 'Plain words from ovh' });
+      return json({}, 404);
+    });
+    expect((await resolveLyrics(track))?.provider).toBe('lyrics.ovh');
+
+    // With no source at all the miss itself is returned, so it can be cached.
+    stubFetch(() => json({}, 404));
+    expect(await resolveLyrics(track)).toEqual(miss);
+  });
+
+  it('reports an instrumental instead of the NetEase placeholder sentence', async () => {
+    lrclibGetLyrics.mockResolvedValue(null);
+    stubFetch((url) => {
+      if (url.includes('music.163.com/api/search')) {
+        return json({
+          result: {
+            songs: [{ id: 7, name: 'Yellow', artists: [{ name: 'Coldplay' }], duration: 266000 }],
+          },
+        });
+      }
+      if (url.includes('music.163.com/api/song/lyric')) {
+        return json({ lrc: { lyric: '[00:00.000]作曲 : Someone\n[00:05.000]纯音乐，请欣赏' } });
+      }
+      return json({}, 404);
+    });
+
+    expect(await resolveLyrics(track)).toMatchObject({
+      provider: 'netease',
+      synced: false,
+      lines: [],
+      plain: 'Instrumental',
+    });
+  });
+
   it('throws when every provider is unreachable so no miss is cached', async () => {
     lrclibGetLyrics.mockRejectedValue(new Error('offline'));
     stubFetch(() => Promise.reject(new Error('offline')));

@@ -22,6 +22,8 @@ import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { config } from '../../app/config';
 import {
+  APP_VERSION,
+  isVersionOlder,
   checkForUpdates,
   UPDATE_CHECK_COOLDOWN_MS,
   type LatestRelease,
@@ -113,28 +115,37 @@ function updateErrorMessage(error: unknown): string {
   return message || 'Could not download the update. Please try again.';
 }
 
+function isNewerThanApp(release: LatestRelease | null | undefined): boolean {
+  return (
+    typeof release?.versionName === 'string' && isVersionOlder(APP_VERSION, release.versionName)
+  );
+}
+
 export const useUpdateStore = create<UpdateState>()(
   persist(
     (set, get) => {
-      const applyCheck = async (): Promise<void> => {
+      /** Resolves false when the check failed and nothing new is known. */
+      const applyCheck = async (): Promise<boolean> => {
         const result = await checkForUpdates();
         const latest = result.latest;
+        if (!latest) {
+          // Offline or a GitHub hiccup: keep offering the update already found.
+          set({ softStatus: isNewerThanApp(get().latest) ? 'available' : 'error' });
+          return false;
+        }
         const previousVersion = get().latest?.versionName ?? null;
-        const nextVersion = latest?.versionName ?? null;
+        const nextVersion = latest.versionName;
         const resetInstall =
-          latest !== null &&
-          previousVersion !== nextVersion &&
-          !isDownloadBusy(get().installStatus);
+          previousVersion !== nextVersion && !isDownloadBusy(get().installStatus);
         set({
           latest,
-          softStatus: latest ? (result.available ? 'available' : 'up-to-date') : 'error',
+          softStatus: result.available ? 'available' : 'up-to-date',
           ...(resetInstall
             ? { installStatus: 'idle' as const, downloadPercent: 0, installError: null }
             : null),
         });
         if (
           result.available &&
-          latest &&
           get().remindedFor !== latest.versionName &&
           usePreferencesStore.getState().notifications.updates
         ) {
@@ -144,6 +155,7 @@ export const useUpdateStore = create<UpdateState>()(
             config.githubReleasePageUrl
           );
         }
+        return true;
       };
 
       const installUpdate = async (): Promise<void> => {
@@ -206,17 +218,17 @@ export const useUpdateStore = create<UpdateState>()(
             return;
           }
           set({ checked: true, softStatus: 'checking' });
-          await applyCheck();
-          set({ lastCheckAt: Date.now() });
+          // A failed check must not start the cooldown.
+          if (await applyCheck()) set({ lastCheckAt: Date.now() });
         },
 
         checkSoft: async () => {
           if (get().softStatus === 'checking') return;
           set({ checked: true, softStatus: 'checking' });
-          await applyCheck();
+          const succeeded = await applyCheck();
           // A manual check also resets the automatic-check cooldown; otherwise
           // the next foreground would immediately hit GitHub again.
-          set({ lastCheckAt: Date.now() });
+          if (succeeded) set({ lastCheckAt: Date.now() });
         },
 
         dismissBanner: () => {
@@ -301,7 +313,19 @@ export const useUpdateStore = create<UpdateState>()(
         remindedFor: state.remindedFor,
         bannerDismissedFor: state.bannerDismissedFor,
         lastCheckAt: state.lastCheckAt,
+        latest: state.latest,
       }),
+      // The cooldown outlives a restart, so the release it found must as well.
+      merge: (persisted, current) => {
+        const saved = (persisted ?? {}) as Partial<UpdateState>;
+        const available = isNewerThanApp(saved.latest);
+        return {
+          ...current,
+          ...saved,
+          latest: available ? (saved.latest ?? null) : null,
+          softStatus: available ? 'available' : current.softStatus,
+        };
+      },
     }
   )
 );

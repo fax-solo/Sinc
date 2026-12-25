@@ -8,6 +8,7 @@ import { useUpdateStore } from '../updates/updateStore';
 import { usePreferencesStore } from '../preferences/preferencesStore';
 import { useNotificationStore } from './notificationStore';
 import { useBackupStore } from '../../services/backup/backupService';
+import { playerService } from '../../services/player/PlayerService';
 import { toast } from '../../ui/components/Overlays';
 
 let started = false;
@@ -66,7 +67,10 @@ export function initNotificationCenter(): void {
 
   // Seed known phases so a cold start does not replay old download events.
   syncDownloads(useDownloadsStore.getState(), false);
-  syncUpdate(useUpdateStore.getState());
+  // A release restored from storage was already announced in an earlier session;
+  // adding it again would bring back an entry the user removed.
+  const update = useUpdateStore.getState();
+  if (update.remindedFor !== update.latest?.versionName) syncUpdate(update);
 
   useDownloadsStore.subscribe((state) => {
     if (useBackupStore.getState().isRestoring) {
@@ -78,4 +82,7 @@ export function initNotificationCenter(): void {
     syncDownloads(state, true);
   });
   useUpdateStore.subscribe((state) => syncUpdate(state));
+  playerService.addTrackSkippedListener((skipped) => {
+    toast(`Skipped "${skipped.title}": it could not be played`, 'error');
+  });
 }

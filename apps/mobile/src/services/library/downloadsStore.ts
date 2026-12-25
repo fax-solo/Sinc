@@ -997,6 +997,12 @@ async function refreshConnection(): Promise<string | null> {
   return connectionParkReason();
 }
 
+/** Current connectivity; true whenever it cannot be determined. */
+export async function isDeviceOnline(): Promise<boolean> {
+  await refreshConnection();
+  return deviceOnline;
+}
+
 function ensureNetListener(): void {
   if (netListenerInstalled) return;
   netListenerInstalled = true;
@@ -1730,12 +1736,12 @@ export const useDownloadsStore = create<DownloadsState>()(
             // fall through here instead of short-circuiting the engine tier.
             const enginePermission = permissionFromTrackMetadata(track);
             const explicitlyDenied =
-                enginePermission.state === 'not_permitted' ||
-                enginePermission.state === 'verified_restricted';
+              enginePermission.state === 'not_permitted' ||
+              enginePermission.state === 'verified_restricted';
             const directExplicitlyDenied =
-                directPermissionRef.error &&
-                (directPermissionRef.error.permission.state === 'not_permitted' ||
-                 directPermissionRef.error.permission.state === 'verified_restricted');
+              directPermissionRef.error &&
+              (directPermissionRef.error.permission.state === 'not_permitted' ||
+                directPermissionRef.error.permission.state === 'verified_restricted');
             if (explicitlyDenied || directExplicitlyDenied) {
               throw directPermissionRef.error ?? new DownloadPermissionError(enginePermission);
             }

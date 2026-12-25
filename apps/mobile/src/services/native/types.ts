@@ -108,7 +108,8 @@ export interface NativePlayerModule {
   setLyricLine?(line: string | null): Promise<void>;
   addProgressListener(listener: (event: NativeProgressEvent) => void): () => void;
   addCompletionListener(listener: (trackId: string) => void): () => void;
-  addErrorListener(listener: (message: string) => void): () => void;
+  /** `trackId` names the item that failed, when the native side knows it. */
+  addErrorListener(listener: (message: string, trackId?: string) => void): () => void;
   addStateListener(listener: (event: NativePlaybackState) => void): () => void;
   addCommandListener(listener: (event: NativePlayerCommandEvent) => void): () => void;
   /** Latency/rebuffer metrics; optional on older builds. */
@@ -336,7 +337,9 @@ export interface NativeHttpModule {
     url: string,
     userAgent: string,
     accept?: string | null,
-    timeoutMs?: number
+    timeoutMs?: number,
+    /** Every other request header, e.g. Authorization or Accept-Language. */
+    headers?: Record<string, string>
   ): Promise<NativeHttpResult>;
 }
 

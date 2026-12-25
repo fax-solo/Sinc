@@ -98,8 +98,52 @@ describe('updateStore.check (cooldown)', () => {
 
     expect(mockedCheckUpdates).toHaveBeenCalledTimes(1);
     expect(useUpdateStore.getState().checked).toBe(true);
-    expect(useUpdateStore.getState().lastCheckAt).not.toBeNull();
+    // A failed check must not block the next one for hours.
+    expect(useUpdateStore.getState().lastCheckAt).toBeNull();
     expect(useUpdateStore.getState().softStatus).toBe('error');
+  });
+
+  it('starts the cooldown after a successful check', async () => {
+    mockedCheckUpdates.mockResolvedValue(softResult({ latest: release() }));
+
+    await useUpdateStore.getState().check();
+
+    expect(useUpdateStore.getState().lastCheckAt).not.toBeNull();
+  });
+
+  it('keeps offering a known update when a later check fails', async () => {
+    mockedCheckUpdates.mockResolvedValue(softResult({ available: true, latest: release() }));
+    await useUpdateStore.getState().check();
+    mockedCheckUpdates.mockResolvedValue(softResult());
+    await useUpdateStore.getState().check({ force: true });
+
+    expect(useUpdateStore.getState().latest?.versionName).toBe('1.2.3');
+    expect(useUpdateStore.getState().softStatus).toBe('available');
+  });
+
+  it('still offers the update after a restart inside the cooldown', async () => {
+    mockedCheckUpdates.mockResolvedValue(softResult({ available: true, latest: release() }));
+    await useUpdateStore.getState().check();
+    const saved = storage.getString(STORAGE_KEYS.UPDATES)!;
+    useUpdateStore.setState({ latest: null, softStatus: 'idle' });
+    storage.setString(STORAGE_KEYS.UPDATES, saved);
+
+    await useUpdateStore.persist.rehydrate();
+
+    expect(useUpdateStore.getState().softStatus).toBe('available');
+    expect(useUpdateStore.getState().latest?.versionName).toBe('1.2.3');
+  });
+
+  it('drops a saved release that is already installed', async () => {
+    storage.setString(
+      STORAGE_KEYS.UPDATES,
+      JSON.stringify({ state: { latest: release({ versionName: '0.0.1' }) }, version: 0 })
+    );
+
+    await useUpdateStore.persist.rehydrate();
+
+    expect(useUpdateStore.getState().latest).toBeNull();
+    expect(useUpdateStore.getState().softStatus).toBe('idle');
   });
 
   it('skips within the cooldown and runs again once it has elapsed', async () => {

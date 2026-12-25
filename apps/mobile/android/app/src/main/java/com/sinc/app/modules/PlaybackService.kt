@@ -252,7 +252,10 @@ class PlaybackService : MediaSessionService() {
     override fun onPlayerError(error: PlaybackException) {
       Log.i("SincPlayer", "error code=${error.errorCode} msg=${error.message}")
       PlaybackMetrics.onEnded()
-      activeModule?.emitError(error.message)
+      activeModule?.emitError(
+        error.message,
+        exoPlayer?.currentMediaItem?.mediaId ?: SincPlayerModule.sharedTrackId,
+      )
       notifyState()
     }
   }

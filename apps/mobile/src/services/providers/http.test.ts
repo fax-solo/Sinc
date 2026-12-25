@@ -11,6 +11,7 @@ vi.mock('../native', () => ({
   },
 }));
 
+import { deezer } from './deezer';
 import { providerFetchJson } from './http';
 
 describe('provider http bridge', () => {
@@ -32,8 +33,36 @@ describe('provider http bridge', () => {
       'https://example.test/search',
       'Sinc/1.0 (music player)',
       undefined,
-      1234
+      1234,
+      undefined
     );
+  });
+
+  it('forwards every other header, so Authorization reaches Spotify', async () => {
+    nativeGet.mockResolvedValueOnce({ status: 200, body: '{}' });
+
+    await providerFetchJson('https://example.test/private', {
+      headers: {
+        Authorization: 'Bearer token',
+        'app-platform': 'WebPlayer',
+        Accept: 'application/json',
+        'User-Agent': 'UA',
+      },
+    });
+
+    const call = nativeGet.mock.calls[0]!;
+    expect(call.slice(1, 3)).toEqual(['UA', 'application/json']);
+    expect(call[4]).toEqual({ Authorization: 'Bearer token', 'app-platform': 'WebPlayer' });
+  });
+
+  it('asks Deezer for English names', async () => {
+    nativeGet.mockResolvedValueOnce({ status: 200, body: '{"data":[]}' });
+
+    await deezer.searchTracks('queen', 5);
+
+    expect(nativeGet.mock.calls[0]![4]).toMatchObject({
+      'Accept-Language': expect.stringContaining('en'),
+    });
   });
 
   it('surfaces non-2xx responses as provider errors with their status', async () => {

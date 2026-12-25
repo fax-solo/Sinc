@@ -25,6 +25,7 @@ import { parseTimedLyrics } from './importLyrics';
 import { resolveLyrics } from './lyricsResolver';
 import { useLyricsSources } from './lyricsSources';
 import { lyricsQualityRank } from './lyricSync';
+import { INSTRUMENTAL_TEXT, isInstrumentalPlaceholder } from './instrumentalPlaceholder';
 
 export const SYNC_STEP_MS = 250;
 export const SYNC_MAX_MS = 5000;
@@ -111,7 +112,7 @@ export function sanitizeLyrics(value: unknown, fallbackTrackId = ''): TrackLyric
   if (!trackId) return null;
   const provider = typeof raw.provider === 'string' && raw.provider ? raw.provider : 'unknown';
 
-  const lines: LyricLine[] = [];
+  let lines: LyricLine[] = [];
   if (Array.isArray(raw.lines)) {
     for (const entry of raw.lines.slice(0, MAX_CACHED_LINES)) {
       if (!entry || typeof entry !== 'object') continue;
@@ -140,7 +141,12 @@ export function sanitizeLyrics(value: unknown, fallbackTrackId = ''): TrackLyric
   }
   lines.sort((a, b) => a.timeMs - b.timeMs);
 
-  const plain = typeof raw.plain === 'string' && raw.plain ? raw.plain : undefined;
+  let plain = typeof raw.plain === 'string' && raw.plain ? raw.plain : undefined;
+  // Older versions cached NetEase's placeholder sentence as if it were lyrics.
+  if (provider === 'netease' && isInstrumentalPlaceholder(lines)) {
+    lines = [];
+    plain = INSTRUMENTAL_TEXT;
+  }
   if (lines.length === 0 && !plain) {
     // An explicit miss is a cacheable answer: the store's negative cache and
     // the "no lyrics found" screen both depend on keeping it.

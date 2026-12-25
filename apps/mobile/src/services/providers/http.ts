@@ -112,6 +112,19 @@ function headerValue(init: RequestInit | undefined, name: string): string | unde
   return entry?.[1];
 }
 
+/** Headers the bridge takes as arguments, or sets itself. */
+const BRIDGE_OWNED_HEADERS = new Set(['user-agent', 'accept', 'accept-encoding']);
+
+/** Every other header the caller set, or undefined when there is none. */
+function extraHeaders(init: RequestInit | undefined): Record<string, string> | undefined {
+  const headers = init?.headers;
+  if (!headers) return undefined;
+  const entries = (
+    Array.isArray(headers) ? headers : Object.entries(headers as Record<string, string>)
+  ).filter(([name]) => !BRIDGE_OWNED_HEADERS.has((name ?? '').toLowerCase()));
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
 const DEFAULT_USER_AGENT = 'Sinc/1.0 (music player)';
 
 async function nativeFetch(
@@ -129,7 +142,8 @@ async function nativeFetch(
       url,
       userAgent,
       headerValue(init, 'Accept'),
-      timeoutMs
+      timeoutMs,
+      extraHeaders(init)
     );
     return {
       ok: result.status >= 200 && result.status < 300,

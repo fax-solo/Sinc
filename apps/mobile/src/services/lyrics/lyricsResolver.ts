@@ -24,6 +24,7 @@ import { providerFetchJson } from '../providers/http';
 import { useLyricsSources } from './lyricsSources';
 import { pickBestLyricsCandidate } from './matchLyricsCandidate';
 import { lyricsQualityRank } from './lyricSync';
+import { INSTRUMENTAL_TEXT, isInstrumentalPlaceholder } from './instrumentalPlaceholder';
 
 const NETEASE_TIMEOUT_MS = 5_000;
 const OVH_TIMEOUT_MS = 5_000;
@@ -144,6 +145,19 @@ const neteaseProvider: LyricsProvider = {
       );
       const lines = stripNeteaseCredits(parseLrc(json.lrc?.lyric ?? ''));
       if (lines.length === 0) return { lyrics: null, answered: true };
+      if (isInstrumentalPlaceholder(lines)) {
+        return {
+          lyrics: {
+            trackId: track.id,
+            provider: 'netease',
+            synced: false,
+            lines: [],
+            plain: INSTRUMENTAL_TEXT,
+            attribution: { provider: 'NetEase Cloud Music' },
+          },
+          answered: true,
+        };
+      }
       return {
         lyrics: {
           trackId: track.id,
@@ -211,6 +225,8 @@ export const LYRICS_PROVIDER_ORDER = PROVIDERS.map((provider) => provider.name);
  */
 export async function resolveLyrics(track: CanonicalTrack): Promise<TrackLyrics | null> {
   let best: TrackLyrics | null = null;
+  // An empty result is a proven miss, not lyrics: later sources still get asked.
+  let miss: TrackLyrics | null = null;
   let answered = false;
 
   for (const provider of PROVIDERS) {
@@ -219,6 +235,10 @@ export async function resolveLyrics(track: CanonicalTrack): Promise<TrackLyrics 
     const attempt = await provider.fetch(track);
     answered = answered || attempt.answered;
     if (!attempt.lyrics) continue;
+    if (lyricsQualityRank(attempt.lyrics) === 0) {
+      miss ??= attempt.lyrics;
+      continue;
+    }
     best = preferLyrics(best, attempt.lyrics);
     // Word timing is the best result any provider can return: stop.
     if (lyricsQualityRank(best) >= 3) return best;
@@ -237,5 +257,5 @@ export async function resolveLyrics(track: CanonicalTrack): Promise<TrackLyrics 
   // Nothing answered: a transport problem, not a proven miss. Throwing keeps
   // the store from silencing the track for a week.
   if (!answered) throw new Error('Lyrics providers are unreachable');
-  return null;
+  return miss;
 }

@@ -31,6 +31,7 @@ import {
   MIN_MIX_SIZE,
   MIX_SIZE,
   MOOD_POOL,
+  NO_GENRE_CHART,
   pickMoodsForDay,
   selectFreshAwareMixTracks,
   selectMixTracks,
@@ -54,8 +55,8 @@ export async function buildStarterMixes(
 ): Promise<DailyMix[]> {
   const dayKey = localDayKey(nowMs ?? Date.now());
   const rotated = pickMoodsForDay(MOOD_POOL, hashString(dayKey), 4);
-  // Onboarding genres lead the rotation; unknown genres still work through the
-  // search fallback (genreId 0 simply returns an empty chart).
+  // Onboarding genres lead the rotation; genres without a Deezer
+  // chart still work through the search fallback.
   const preferred: MoodEntry[] = [];
   const seenMoods = new Set<string>();
   for (const name of preferredGenres) {
@@ -66,7 +67,7 @@ export async function buildStarterMixes(
     seenMoods.add(key);
     preferred.push(
       MOOD_POOL.find((mood) => mood.name.toLowerCase() === key) ?? {
-        genreId: 0,
+        genreId: genreIdFor(trimmed) ?? NO_GENRE_CHART,
         name: trimmed,
         search: trimmed,
       }
@@ -88,7 +89,8 @@ export async function buildStarterMixes(
           .catch(() => [] as CanonicalTrack[]);
         if (pool.length < 15) {
           const extra = await deezer
-            .searchTracks(mood.search, 20)
+            // Search is the whole pool, not a top-up, when there is no chart.
+            .searchTracks(mood.search, mood.genreId === NO_GENRE_CHART ? 50 : 20)
             .catch(() => [] as CanonicalTrack[]);
           pool = dedupePool([...pool, ...extra]);
         }
@@ -217,65 +219,67 @@ export async function getHomeFeedLocal(): Promise<HomeFeed> {
 
 export const MAX_SECTIONS = 12;
 
-/** Apple `primaryGenreName` → Deezer chart genre ids for mix pools. */
+/**
+ * Apple `primaryGenreName` → Deezer chart genre ids for mix pools. The ids are
+ * listed at https://api.deezer.com/genre. Leave out genres without a chart of
+ * their own (J-Pop) rather than pointing them at another genre.
+ */
 const GENRE_IDS: Record<string, number> = {
   chill: 106,
   electronic: 106,
   ambient: 106,
   workout: 113,
-  party: 173,
+  party: 113,
   pop: 132,
-  dance: 132,
+  dance: 113,
   rock: 152,
-  alternative: 152,
-  indie: 152,
+  alternative: 85,
+  indie: 85,
   'hip hop': 116,
-  'r&b': 116,
+  'r&b': 165,
   rap: 116,
   'hip-hop': 116,
-  folk: 124,
-  metal: 152,
-  jazz: 62,
-  classical: 99,
-  country: 113,
-  focus: 129,
+  folk: 466,
+  metal: 464,
+  jazz: 129,
+  classical: 98,
+  country: 84,
   'lo-fi': 106,
   // Additions so common Apple genre names don't silently drop artists
   // (the old table had ~20 entries and anything unmapped fell back to the
   // generic starter mixes).
   rnb: 165,
-  soul: 165,
-  funk: 165,
-  reggae: 166,
+  soul: 169,
+  funk: 169,
+  reggae: 144,
   latin: 197,
   'latin pop': 197,
   worldwide: 197,
-  'k-pop': 155,
-  kpop: 155,
-  'j-pop': 156,
-  jpop: 156,
+  // Deezer's "Asian Music" chart, which is mostly K-Pop.
+  'k-pop': 16,
+  kpop: 16,
 };
 
 /** Human labels for Deezer ids returned by genreForArtist() when Apple can't
  *  map the artist. Kept close to the chart names used elsewhere in this file. */
 const GENRE_LABELS: Record<number, string> = {
   0: 'Trending',
-  62: 'Jazz',
+  16: 'K-Pop',
+  84: 'Country',
   85: 'Alternative',
-  99: 'Classical',
+  98: 'Classical',
   106: 'Electronic',
   113: 'Dance',
   116: 'Hip-Hop',
-  124: 'Folk',
   129: 'Jazz',
   132: 'Pop',
+  144: 'Reggae',
   152: 'Rock',
-  155: 'K-Pop',
-  156: 'J-Pop',
   165: 'R&B',
-  166: 'Reggae',
-  173: 'Party',
+  169: 'Soul & Funk',
   197: 'Latin',
+  464: 'Metal',
+  466: 'Folk',
 };
 
 /** Genre-id lookup that tolerates naming variants ("hip-hop/rap", "Pop Rock"). */

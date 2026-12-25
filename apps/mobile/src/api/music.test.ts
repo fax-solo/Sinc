@@ -325,7 +325,14 @@ describe('musicApi (local)', () => {
         return { payload: { data } };
       }
       if (url.startsWith('https://api.deezer.com/search/track'))
-        return { payload: { data: [deezerTrack(300, 'Supplement', 'Sup')] } };
+        // Moods without a chart (Focus, Workout) are built from search alone.
+        return {
+          payload: {
+            data: Array.from({ length: 12 }, (_, i) =>
+              deezerTrack(300 + i, `Supplement ${i}`, `Sup${i % 6}`)
+            ),
+          },
+        };
       return undefined;
     });
 

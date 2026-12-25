@@ -85,6 +85,9 @@ object SincPlaybackEngine {
         PlaybackMetrics.beginLoad(trackId, preloaded = true, nowMs = now)
         exo.replaceMediaItem(nextIndex, item)
         exo.seekToNextMediaItem()
+        // A failed item leaves the player idle, and seeking alone never leaves
+        // that state: without this the next track would stay silent.
+        if (exo.playbackState == Player.STATE_IDLE) exo.prepare()
         exo.playWhenReady = true
         Log.i(TAG, "load reused preloaded next track=$trackId")
         return LoadOutcome(reused = true, preloaded = true)

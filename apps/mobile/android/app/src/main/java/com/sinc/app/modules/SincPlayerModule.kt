@@ -52,7 +52,9 @@ class SincPlayerModule(reactContext: ReactApplicationContext) :
         emit(
           "SincPlayerProgress",
           Arguments.createMap().apply {
-            putString("trackId", sharedTrackId)
+            // After an automatic advance the player is already on the next item
+            // while sharedTrackId still names the previous one.
+            putString("trackId", p.currentMediaItem?.mediaId ?: sharedTrackId)
             putDouble("positionMs", p.currentPosition.toDouble())
             putDouble("durationMs", if (p.duration >= 0) p.duration.toDouble() else 0.0)
             putBoolean("isPlaying", p.isPlaying)
@@ -367,8 +369,16 @@ class SincPlayerModule(reactContext: ReactApplicationContext) :
     }
 
   /** Called from [PlaybackService] when the player hits an error. */
-  fun emitError(message: String?) {
-    mainHandler.post { emit("SincPlayerError", Arguments.createMap().apply { putString("message", message) }) }
+  fun emitError(message: String?, trackId: String?) {
+    mainHandler.post {
+      emit(
+        "SincPlayerError",
+        Arguments.createMap().apply {
+          putString("message", message)
+          if (trackId != null) putString("trackId", trackId)
+        },
+      )
+    }
   }
 
   override fun onCatalystInstanceDestroy() {
