@@ -10,7 +10,10 @@
              (particularly the landscape navigation bar); contrast enforcement
              is disabled so Android does not add a black scrim over it. -->
         <item name="android:windowBackground">#0B0F0E</item>
-        <item name="android:statusBarColor">@android:color/transparent</item>
+        <!-- Transparent status bar so content draws edge-to-edge; the color
+             falls back to the app background (#0B0F0E) on devices where the
+             bar isn't fully hidden, avoiding a black strip at the top. -->
+        <item name="android:statusBarColor">#0B0F0E</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:navigationBarDividerColor">@android:color/transparent</item>
         <item name="android:enforceNavigationBarContrast">false</item>

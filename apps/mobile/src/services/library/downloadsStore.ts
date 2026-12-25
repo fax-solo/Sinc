@@ -1723,11 +1723,20 @@ export const useDownloadsStore = create<DownloadsState>()(
                   : 'No authorized direct source is available. Bulk downloads do not use the on-device engine; open this song to download it individually.'
               );
             }
-            // The on-device engine is not a license. Its sources (YouTube,
-            // SoundCloud, arbitrary links) only pass when the recording
-            // carries an explicit permission declaration.
+            // The on-device engine is not a license, but an unknown (undeclared)
+            // permission must not block an individual yt-dlp download — only an
+            // explicit denial (all rights reserved / license-restricted) does.
+            // Direct-source permission denials with an unknown state likewise
+            // fall through here instead of short-circuiting the engine tier.
             const enginePermission = permissionFromTrackMetadata(track);
-            if (!permissionAllowsDownload(enginePermission)) {
+            const explicitlyDenied =
+                enginePermission.state === 'not_permitted' ||
+                enginePermission.state === 'verified_restricted';
+            const directExplicitlyDenied =
+                directPermissionRef.error &&
+                (directPermissionRef.error.permission.state === 'not_permitted' ||
+                 directPermissionRef.error.permission.state === 'verified_restricted');
+            if (explicitlyDenied || directExplicitlyDenied) {
               throw directPermissionRef.error ?? new DownloadPermissionError(enginePermission);
             }
             if (!nativeBridge.yt.available()) {

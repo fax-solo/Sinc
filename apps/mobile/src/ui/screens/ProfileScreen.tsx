@@ -1,5 +1,5 @@
 import { useMemo, useState, type ComponentProps } from 'react';
-import { Modal, Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation } from '@react-navigation/native';
@@ -718,23 +718,29 @@ export function ProfileScreen() {
   );
 }
 
-/** Subtle concentric rings echoing the brand mark; purely decorative. */
+/**
+ * Neon green profile backdrop: soft glowing rings plus a subtle radial tint
+ * behind the identity area so the profile reads as a vivid dashboard instead
+ * of a flat dark sheet. Purely decorative, behind all content.
+ */
 function ProfileBackdrop() {
   return (
-    <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0 }}>
-      {[180, 280, 380].map((size) => (
+    <View pointerEvents="none" style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}>
+      {/* Soft neon tint across the whole backdrop. */}
+      <View style={[StyleSheet.absoluteFillObject, { backgroundColor: 'rgba(30, 215, 96, 0.03)' }]} />
+      {[220, 340, 460].map((size) => (
         <View
           key={size}
           style={{
             position: 'absolute',
-            top: -size / 2.6,
-            right: -size / 2.6,
+            top: -size / 2.5,
+            right: -size / 2.5,
             width: size,
             height: size,
             borderRadius: size / 2,
             borderWidth: 1,
-            borderColor: 'rgba(30, 215, 96, 0.10)',
-            backgroundColor: 'rgba(30, 215, 96, 0.02)',
+            borderColor: 'rgba(30, 215, 96, 0.14)',
+            backgroundColor: 'rgba(30, 215, 96, 0.04)',
           }}
         />
       ))}

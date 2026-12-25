@@ -63,9 +63,23 @@ object SincDownloadPermission {
   /**
    * The native gate: an explicit verified state AND, when a license URL is
    * present, a license that independently evaluates as permitted.
+   *
+   * When [strict] is false (yt-dlp engine path for individual downloads), an
+   * unknown/undeclared state is allowed — only an explicit denial
+   * (not_permitted / verified_restricted) blocks the transfer. Direct source
+   * downloads keep strict = true and require verified_permitted.
    */
-  fun allowsDownload(state: String?, licenseUrl: String?): Boolean {
-    if (state?.trim()?.equals(VERIFIED_PERMITTED, ignoreCase = true) != true) return false
+  fun allowsDownload(
+    state: String?,
+    licenseUrl: String?,
+    strict: Boolean = true,
+  ): Boolean {
+    if (strict) {
+      if (state?.trim()?.equals(VERIFIED_PERMITTED, ignoreCase = true) != true) return false
+    } else {
+      val normalized = state?.trim()?.lowercase()
+      if (normalized == NOT_PERMITTED || normalized == VERIFIED_RESTRICTED) return false
+    }
     if (licenseUrl.isNullOrBlank()) return true
     return fromLicenseUrl(licenseUrl).state == VERIFIED_PERMITTED
   }

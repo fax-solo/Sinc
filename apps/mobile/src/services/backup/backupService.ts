@@ -413,7 +413,17 @@ export async function restoreFromBackup(
   options: { announce?: boolean } = {}
 ): Promise<boolean> {
   const payload = normalizeBackupPayload(rawPayload);
-  if (!payload) return false;
+  if (!payload) {
+    if (options.announce !== false) {
+      useBackupStore.setState({
+        restoreNotice: {
+          message: "The backup file is missing or in an unsupported format.",
+          tone: 'error',
+        },
+      });
+    }
+    return false;
+  }
   const announce = options.announce !== false;
 
   useBackupStore.setState({ isRestoring: true });
@@ -605,10 +615,12 @@ export async function restoreFromBackup(
 
     return true;
   } catch (error) {
-    console.warn('restoreFromBackup failed:', error);
+    const message =
+      error instanceof Error ? error.message : String(error ?? 'Could not restore your backup.');
+    console.warn('restoreFromBackup failed:', message);
     if (announce) {
       useBackupStore.setState({
-        restoreNotice: { message: 'Could not restore your backup.', tone: 'error' },
+        restoreNotice: { message, tone: 'error' },
       });
     }
     return false;

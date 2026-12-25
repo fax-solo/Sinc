@@ -566,7 +566,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
   ) {
     // Rights gate before any job is registered. A missing state is a refusal,
     // and a declared license is re-evaluated instead of trusting the state.
-    if (!SincDownloadPermission.allowsDownload(downloadPermission, downloadLicense)) {
+    if (!SincDownloadPermission.allowsDownload(downloadPermission, downloadLicense, strict = false)) {
       promise.reject(
         SincDownloadPermission.rejectionCode(downloadPermission),
         SincDownloadPermission.rejectionMessage(downloadPermission),

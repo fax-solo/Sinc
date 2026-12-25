@@ -1888,7 +1888,7 @@ describe('downloadsStore (local)', () => {
     expect(ytMock.download).not.toHaveBeenCalled();
   });
 
-  it('refuses a direct source whose download permission is unknown', async () => {
+  it('falls through to the engine when a direct source has unknown permission', async () => {
     const t = track('itunes:perm-unknown', { permission: false });
     findArchive.mockResolvedValueOnce({
       url: 'https://archive.org/download/x/unknown.mp3',
@@ -1899,14 +1899,12 @@ describe('downloadsStore (local)', () => {
 
     await useDownloadsStore.getState().downloadTrack(t);
 
+    // Direct source is not downloaded (permission unknown), but the yt-dlp
+    // engine tier is tried for an individual download.
     expect(downloaderMock.download).not.toHaveBeenCalled();
-    expect(ytMock.download).not.toHaveBeenCalled();
+    expect(ytMock.download).toHaveBeenCalledTimes(1);
     const record = useDownloadsStore.getState().getDownload(t.id);
-    expect(record?.phase).toBe('failed');
-    expect(record?.failureCategory).toBe('DOWNLOAD_PERMISSION_UNKNOWN');
-    // Permanent answer: no automatic retry window was scheduled.
-    expect(record?.attempts ?? 0).toBe(0);
-    expect(record?.retryAt).toBeUndefined();
+    expect(record?.phase).toBe('completed');
   });
 
   it('refuses a direct source whose license denies downloads', async () => {
@@ -1926,8 +1924,24 @@ describe('downloadsStore (local)', () => {
     expect(record?.failureCategory).toBe('DOWNLOAD_NOT_PERMITTED');
   });
 
-  it('does not treat the engine as a license when permission is not declared', async () => {
+  it('allows the engine tier when permission is undeclared (not explicitly denied)', async () => {
     const t = track('itunes:engine-no-permission', { permission: false });
+    findArchive.mockResolvedValueOnce(null);
+
+    await useDownloadsStore.getState().downloadTrack(t);
+
+    // Unknown permission is not an explicit denial, so the engine is tried.
+    expect(ytMock.download).toHaveBeenCalledTimes(1);
+    const record = useDownloadsStore.getState().getDownload(t.id);
+    expect(record?.phase).toBe('completed');
+  });
+
+  it('blocks the engine tier when permission is explicitly restricted', async () => {
+    // A CC BY-NC license evaluates to verified_restricted: explicit denial.
+    const t = {
+      ...track('itunes:engine-restricted', { permission: false }),
+      providerMetadata: { downloadLicense: 'https://creativecommons.org/licenses/by-nc/4.0/' },
+    };
     findArchive.mockResolvedValueOnce(null);
 
     await useDownloadsStore.getState().downloadTrack(t);
@@ -1935,8 +1949,7 @@ describe('downloadsStore (local)', () => {
     expect(ytMock.download).not.toHaveBeenCalled();
     const record = useDownloadsStore.getState().getDownload(t.id);
     expect(record?.phase).toBe('failed');
-    expect(record?.failureCategory).toBe('DOWNLOAD_PERMISSION_UNKNOWN');
-    expect(record?.error).toMatch(/permission/i);
+    expect(record?.failureCategory).toBe('DOWNLOAD_NOT_PERMITTED');
   });
 
   it('keeps a legacy completed download accessible without revalidating permission', () => {
