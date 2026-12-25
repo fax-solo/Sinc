@@ -21,5 +21,14 @@
     "types": ["react-native"]
   },
   "include": ["src/**/*", "*.config.*", "babel.config.*", "metro.config.*"],
-  "exclude": ["node_modules", "android", "ios", "dist", "build"]
+  "exclude": [
+    "node_modules",
+    "android",
+    "ios",
+    "dist",
+    "build",
+    "src/**/*.web.ts",
+    "src/**/*.web.tsx",
+    "src/services/native/webPlayer.ts"
+  ]
 }

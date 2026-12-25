@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "types": ["react-native", "vite/client"]
+  },
+  "include": ["web/**/*", "src/**/*.web.ts", "src/**/*.web.tsx"],
+  "exclude": ["node_modules"]
+}

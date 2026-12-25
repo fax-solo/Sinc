@@ -6,7 +6,8 @@
     "android": "react-native run-android",
     "ios": "react-native run-ios",
     "start": "react-native start",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "web": "vite",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.web.json --noEmit",
     "test": "vitest run",
     "lint": "eslint src --ext .ts,.tsx"
   },
@@ -21,12 +22,14 @@
     "@sinc/shared": "*",
     "@tanstack/react-query": "^5.62.0",
     "react": "18.3.1",
+    "react-dom": "^18.3.1",
     "react-native": "0.75.5",
     "react-native-keychain": "^10.0.0",
     "react-native-linear-gradient": "^2.8.3",
     "react-native-mmkv": "^3.1.0",
     "react-native-safe-area-context": "^4.12.0",
     "react-native-screens": "~4.1.0",
+    "react-native-web": "^0.19.13",
     "zustand": "^5.0.2"
   },
   "devDependencies": {
@@ -37,7 +40,10 @@
     "@react-native/metro-config": "^0.75.5",
     "@react-native/typescript-config": "^0.75.5",
     "@types/react": "^18.3.18",
+    "@types/react-native-web": "^0.19.3",
+    "@vitejs/plugin-react": "^4.3.4",
     "typescript": "^5.7.3",
+    "vite": "^5.4.11",
     "vitest": "^3.0.5"
   },
   "engines": {

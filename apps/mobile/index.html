@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sinc (web preview)</title>
+    <style>
+      html {
+        height: 100%;
+        overflow: hidden;
+        background: #000;
+      }
+      /* Phone-width column on a wide window; real width on narrow ones. */
+      body {
+        height: 100%;
+        max-width: 430px;
+        margin: 0 auto;
+        position: relative;
+        overflow: hidden;
+        /* Keeps position: fixed overlays (Modal mounts on body) in the column. */
+        transform: translateZ(0);
+      }
+      /* Native inputs have no focus ring. */
+      input,
+      textarea {
+        outline: none;
+      }
+      #root {
+        display: flex;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/index.web.tsx"></script>
+  </body>
+</html>

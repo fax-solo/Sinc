@@ -1,0 +1,121 @@
+/**
+ * Browser build of the app for local UI work: `npm run web`.
+ * Android is unaffected; Metro never reads this file or any `.web.*` module.
+ */
+import { fileURLToPath } from 'node:url';
+import { defineConfig, normalizePath } from 'vite';
+import react from '@vitejs/plugin-react';
+
+const here = (path) => normalizePath(fileURLToPath(new URL(path, import.meta.url)));
+const SRC = here('./src/');
+const MAX_BODY_BYTES = 64 * 1024;
+
+/** Adapts Metro-flavoured source under src/ to browser ES modules. */
+function sincSource() {
+  return {
+    name: 'sinc-source',
+    enforce: 'pre',
+    transform(code, id) {
+      const file = id.split('?')[0];
+      if (!file.startsWith(SRC) || !/\.tsx?$/.test(file)) return null;
+      let out = code;
+
+      // Never let browser sessions register installs with the live worker.
+      if (file === `${SRC}app/config.ts`) {
+        out = out.replace(/telemetryEndpoint: '[^']*'/, "telemetryEndpoint: ''");
+        if (!out.includes("telemetryEndpoint: ''")) {
+          this.error('Could not disable telemetryEndpoint for the web build');
+        }
+      }
+
+      // Lazy require() calls become namespace imports.
+      const imports = [];
+      out = out.replace(/\brequire\((['"])([^'"]+)\1\)/g, (_match, _quote, specifier) => {
+        const name = `__sincRequire${imports.length}`;
+        imports.push(`import * as ${name} from '${specifier}';`);
+        return name;
+      });
+      if (imports.length > 0) out = `${out}\n${imports.join('\n')}\n`;
+
+      out = out.replace(/from (['"])react-native\1/g, `from '/web/react-native.ts'`);
+      return out === code ? null : { code: out, map: null };
+    },
+  };
+}
+
+/** Dev-server equivalent of SincHttpModule.kt: a plain GET without CORS. */
+function sincHttpProxy() {
+  return {
+    name: 'sinc-http-proxy',
+    configureServer(server) {
+      server.middlewares.use('/__sinc/http', async (req, res) => {
+        const fail = (status, message) => {
+          res.statusCode = status;
+          res.end(message);
+        };
+        // Only this page may use the proxy, not other sites open in the browser.
+        const host = req.headers.host ?? '';
+        if (
+          req.method !== 'POST' ||
+          !/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) ||
+          req.headers.origin !== `http://${host}`
+        ) {
+          return fail(403, 'Forbidden');
+        }
+        try {
+          let raw = '';
+          for await (const chunk of req) {
+            raw += chunk;
+            if (raw.length > MAX_BODY_BYTES) return fail(413, 'Request too large');
+          }
+          const { url, userAgent, accept, timeoutMs, headers } = JSON.parse(raw);
+          if (!/^https?:$/.test(new URL(url).protocol)) return fail(400, 'Unsupported URL');
+          const upstream = await fetch(url, {
+            headers: {
+              ...headers,
+              'User-Agent': userAgent,
+              ...(accept ? { Accept: accept } : {}),
+            },
+            signal: AbortSignal.timeout(Math.min(Math.max(timeoutMs ?? 10_000, 1_000), 120_000)),
+          });
+          const body = await upstream.text();
+          res.setHeader('Content-Type', 'application/json');
+          res.end(
+            JSON.stringify({
+              status: upstream.status,
+              body,
+              contentType: upstream.headers.get('content-type'),
+            })
+          );
+        } catch (error) {
+          fail(502, error instanceof Error ? error.message : 'Request failed');
+        }
+      });
+    },
+  };
+}
+
+const webExtensions = ['.web.tsx', '.web.ts', '.web.js', '.tsx', '.ts', '.jsx', '.js', '.json'];
+
+export default defineConfig({
+  plugins: [sincSource(), sincHttpProxy(), react()],
+  define: { __DEV__: 'true', global: 'globalThis', 'process.env.NODE_ENV': '"development"' },
+  resolve: {
+    extensions: webExtensions,
+    dedupe: ['react', 'react-dom', 'react-native-web'],
+    alias: [
+      { find: /^react-native$/, replacement: 'react-native-web' },
+      {
+        find: /^@react-native\/assets-registry\/registry$/,
+        replacement: 'react-native-web/dist/modules/AssetRegistry',
+      },
+      { find: /^react-native-linear-gradient$/, replacement: here('./web/linear-gradient.tsx') },
+      { find: /^react-native-keychain$/, replacement: here('./web/keychain.ts') },
+    ],
+  },
+  optimizeDeps: {
+    entries: ['index.html'],
+    esbuildOptions: { resolveExtensions: webExtensions, loader: { '.js': 'jsx' } },
+  },
+  server: { port: 5173, strictPort: true, host: 'localhost', cors: false },
+});

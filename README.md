@@ -313,6 +313,14 @@ bash scripts/build-mobile-media-binaries.sh
 npm run android
 ```
 
+#### UI Preview in the Browser (no APK)
+
+```bash
+npm run web -w @sinc/mobile   # http://localhost:5173, hot reload
+```
+
+Runs the real screens through React Native Web. Search, lyrics and storage are live; playback uses 30-second catalog previews. Downloads, backup, notifications, biometrics and full-length audio still need an Android build.
+
 ### 4. Running Verification & Tests
 
 Sinc maintains a comprehensive test suite across unit, integration, and UI component layers:
