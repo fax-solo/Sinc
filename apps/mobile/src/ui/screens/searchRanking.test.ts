@@ -98,6 +98,22 @@ describe('rankSearchTracks', () => {
     expect(result.rows.map((row) => row.track.id)).toContain('2');
   });
 
+  it('scores a library song on the same scale as catalog rows', () => {
+    // A mid-popularity catalog cover scores about 185; an exact library match
+    // of a hit must not fall below it.
+    const owned = {
+      ...track('owned', 'Hello', 'Adele'),
+      providerMetadata: { deezerRank: 896_464 },
+    };
+    const result = rankSearchTracks(
+      [entry(owned), { track: track('cover', 'Hello', 'Cover Act'), score: 185 }],
+      'hello',
+      signals(),
+      false
+    );
+    expect(result.rows[0]?.track.id).toBe('owned');
+  });
+
   it('keeps catalog rank evidence instead of re-scoring remote rows', () => {
     // The catalog applied a supported typo correction and ranked MamaZota
     // first. Re-scoring it here against the literal query would drop it below
@@ -106,7 +122,8 @@ describe('rankSearchTracks', () => {
       [
         {
           track: track('catalog-winner', 'MamaZota', 'Arlene MC'),
-          score: 180,
+          // What the catalog gives a corrected title from a provider's top row.
+          score: 240,
           confidence: 'high',
           matchReasons: ['typo_corrected_title'],
         },

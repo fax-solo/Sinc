@@ -10,7 +10,7 @@
  */
 import {
   personalizeRankedTracks,
-  scoreTrack,
+  rankTracksForQuery,
   type CanonicalTrack,
   type PersonalizationSearchSignals,
   type ScoredTrack,
@@ -55,7 +55,9 @@ export function rankSearchTracks(
     if (!query) {
       return { track: entry.track, score: 0, confidence: 'low', matchReasons: [] };
     }
-    const scored = scoreTrack(query, entry.track);
+    // Same pipeline as the catalog, so both kinds of rows share one scale.
+    // Library songs have no provider position; they count as a near-top one.
+    const scored = rankTracksForQuery([entry.track], query, { providerPositionOf: () => 1 })[0]!;
     return {
       track: entry.track,
       score: scored.score,

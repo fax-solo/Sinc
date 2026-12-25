@@ -628,7 +628,31 @@ export function buildPopularityNormalizer<T>(
   };
 }
 
-export const DEFAULT_POPULARITY_WEIGHT = 0.15;
+export const DEFAULT_POPULARITY_WEIGHT = 0.35;
+
+/** Deezer's `rank` runs from 0 to about one million on a worldwide scale. */
+const DEEZER_RANK_MAX = 1_000_000;
+/** The biggest Audius songs have a few million plays, far from a global hit. */
+const AUDIUS_POPULARITY_MAX = 0.6;
+const AUDIUS_ENGAGEMENT_MAX = 5_000_000;
+
+/**
+ * Popularity of a track on one worldwide 0..1 scale, or null without a signal.
+ * Unlike [buildPopularityNormalizer] this does not depend on the other results:
+ * the most played song of a tiny provider must not look like a global hit.
+ */
+function globalTrackPopularity(track: CanonicalTrack): number | null {
+  let best: number | null = null;
+  for (const { provider, value } of trackPopularitySignals(track)) {
+    const scaled =
+      provider === 'deezer'
+        ? Math.min(1, value / DEEZER_RANK_MAX)
+        : AUDIUS_POPULARITY_MAX *
+          Math.min(1, Math.log1p(value) / Math.log1p(AUDIUS_ENGAGEMENT_MAX));
+    best = best === null ? scaled : Math.max(best, scaled);
+  }
+  return best;
+}
 
 export interface TrackRankingOptions {
   /** A strongly supported spelling correction of the query. */
@@ -637,7 +661,7 @@ export interface TrackRankingOptions {
   correctionConfidence?: number;
   /** How much popularity may lift a relevant result; 0 disables it. */
   popularityWeight?: number;
-  /** Provider-relative position of a track, used as a tiny tie-breaker. */
+  /** Provider-relative position of a track, used to order similar matches. */
   providerPositionOf?: (track: CanonicalTrack) => number | undefined;
   /** Skip deduplication when the caller already merged the pool. */
   dedupe?: boolean;
@@ -659,7 +683,7 @@ export interface RankingFeatures {
   albumMatch: boolean;
   /** 0..1 from provider position (1 = first result). */
   providerRelevance: number;
-  /** 0..1 within-provider popularity; 0.5 neutral. */
+  /** 0..1 worldwide popularity; 0.5 neutral. */
   popularity: number;
   /** A strong identifier (ISRC/MBID/provider id) was matched. */
   isrcIdentity: boolean;
@@ -668,7 +692,7 @@ export interface RankingFeatures {
 export interface RankedTrack extends ScoredTrack {
   /** Relevance before the popularity adjustment. */
   baseScore: number;
-  /** Pool-relative popularity in [0,1]; 0.5 is neutral. */
+  /** Worldwide popularity in [0,1]; 0.5 is neutral. */
   popularity: number;
   features: RankingFeatures;
   /** The correction that was applied to this track, if any. */
@@ -677,11 +701,21 @@ export interface RankedTrack extends ScoredTrack {
 
 const CORRECTION_TITLE_BONUS = 35;
 const CORRECTION_ARTIST_BONUS = 20;
-const PROVIDER_TIEBREAK = 2;
+/** Points for a provider's own first result, fading quickly after it. */
+const PROVIDER_POSITION_WEIGHT = 30;
+/**
+ * Lift for the artist's songs when the query is an artist name: enough to pass
+ * unrelated songs that merely have that name as their title.
+ */
+const ARTIST_QUERY_BONUS = 45;
+
+function isExactArtistMatch(matchReasons: string[]): boolean {
+  return matchReasons.includes('exact_artist') || matchReasons.includes('exact_artist_alias');
+}
 
 function providerRelevanceOf(position: number | undefined): number {
   if (position === undefined || position < 0) return 0;
-  return Math.exp(-position / 8);
+  return 1 / (1 + position);
 }
 
 /**
@@ -701,7 +735,6 @@ export function rankTracksForQuery(
   options?: TrackRankingOptions
 ): RankedTrack[] {
   const merged = options?.dedupe === false ? tracks : mergeAndDedupeTracks(tracks);
-  const popularityOf = buildPopularityNormalizer(merged, trackPopularitySignals);
   const weight = Math.max(0, options?.popularityWeight ?? DEFAULT_POPULARITY_WEIGHT);
   const correction =
     options?.correctedQuery && normalizeText(options.correctedQuery) !== normalizeText(query)
@@ -713,8 +746,27 @@ export function rankTracksForQuery(
   const parsedQuery = parseQuery(query);
   const queryTokens = parsedQuery.tokens.filter(isMeaningfulToken);
 
-  const ranked = merged.map((track) => {
-    const literal = scoreTrack(parsedQuery, track);
+  // Providers often carry popularity on only one copy of a recording (the
+  // remaster, say), so a copy without any borrows it from the same song.
+  const songKeyOf = (track: CanonicalTrack): string =>
+    `${extractBaseStem(track.title)}|${normalizeText(track.artists[0]?.name ?? '')}`;
+  const songPopularity = new Map<string, number>();
+  for (const track of merged) {
+    const value = globalTrackPopularity(track);
+    if (value === null) continue;
+    const key = songKeyOf(track);
+    songPopularity.set(key, Math.max(songPopularity.get(key) ?? 0, value));
+  }
+
+  const literalScores = merged.map((track) => scoreTrack(parsedQuery, track));
+  // "Metallica" returns mostly songs by Metallica, "Halo" mostly songs called
+  // Halo: what the providers found tells which of the two was meant.
+  const byArtist = literalScores.filter((row) => isExactArtistMatch(row.matchReasons)).length;
+  const byTitle = literalScores.filter((row) => row.matchReasons.includes('exact_title')).length;
+  const isArtistQuery = byArtist > byTitle;
+
+  const ranked = merged.map((track, index) => {
+    const literal = literalScores[index]!;
     const matchReasons = [...literal.matchReasons];
     let baseScore = literal.score;
     let confidence = literal.confidence;
@@ -763,7 +815,8 @@ export function rankTracksForQuery(
       }
     }
 
-    const popularity = popularityOf(track);
+    // A song without any signal is neutral, never penalized.
+    const popularity = globalTrackPopularity(track) ?? songPopularity.get(songKeyOf(track)) ?? 0.5;
     const albumTitle = normalizeText(track.album?.title ?? '');
     const providerRelevance = providerRelevanceOf(options?.providerPositionOf?.(track));
     const titleTokens = tokenize(track.title);
@@ -783,9 +836,7 @@ export function rankTracksForQuery(
     );
     const features: RankingFeatures = {
       exactTitle: literal.matchReasons.includes('exact_title'),
-      exactArtist:
-        literal.matchReasons.includes('exact_artist') ||
-        literal.matchReasons.includes('exact_artist_alias'),
+      exactArtist: isExactArtistMatch(literal.matchReasons),
       correctedTitle,
       correctedTitleArtistConfirmed,
       partialTitle:
@@ -804,7 +855,9 @@ export function rankTracksForQuery(
     };
     const score =
       baseScore > 0
-        ? baseScore * (1 + weight * popularity) + PROVIDER_TIEBREAK * providerRelevance
+        ? baseScore * (1 + weight * popularity) +
+          PROVIDER_POSITION_WEIGHT * providerRelevance +
+          (isArtistQuery && features.exactArtist ? ARTIST_QUERY_BONUS : 0)
         : 0;
     return {
       track,
@@ -1108,6 +1161,9 @@ export function deriveQueryCorrection(
   };
 }
 
+/** Extra points when title and artist both match the same query words. */
+const REPEATED_MATCH_BONUS = 10;
+
 /** Exact identifier matches (ISRC or MusicBrainz recording MBID) outrank text. */
 function identifierBoost(query: string, track: CanonicalTrack): { score: number; reason?: string } {
   const compactQuery = query.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
@@ -1160,6 +1216,10 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
   const matchReasons: string[] = [];
   let titleMatched = false;
   let artistMatched = false;
+  // Query words the title does not contain. When there are none, the title
+  // already explains the whole query, and an artist or album that repeats the
+  // same words ("Hells Bells" by a band called Hells Bells) proves nothing more.
+  const unexplainedByTitle = qTokens.filter((token) => tokenMatchScore(token, titleTokens) < 0.8);
 
   const identifier = identifierBoost(parsed.raw, track);
   if (identifier.reason) {
@@ -1220,20 +1280,23 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
     }
   }
   // Cross-script title matching ("tamally maak" vs "تملي معاك"). Only fires
-  // when the two sides use different scripts, and below every literal tier.
+  // when the two sides use different scripts. A complete match is the same title
+  // in other letters, so it sits just below an exact one; partial matches stay
+  // below every literal tier. Short titles collide too easily without vowels.
   if (!titleMatched && qNorm) {
     const titleTranslit = Math.max(
       transliterationSimilarity(qNorm, titleNorm),
       transliterationSimilarity(qNorm, baseTitleNorm)
     );
     if (titleTranslit >= 0.75) {
-      score += Math.round(45 * titleTranslit);
+      score += titleTranslit === 1 && qNorm.length >= 6 ? 125 : Math.round(45 * titleTranslit);
       matchReasons.push('title_transliteration');
       titleMatched = true;
     }
   }
 
   // 2. Artist identity.
+  const titlePoints = score - identifier.score;
   if (qNorm && primaryArtist === qNorm) {
     score += 95;
     matchReasons.push('exact_artist');
@@ -1291,6 +1354,22 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
     }
   }
 
+  const titleExplainsQuery =
+    titleMatched && titlePoints > 0 && qTokens.length > 0 && unexplainedByTitle.length === 0;
+  const artistExplainsQuery =
+    artistMatched && qTokens.every((token) => tokenMatchScore(token, artistTokens) >= 0.8);
+  if (titleMatched && artistMatched && (titleExplainsQuery || artistExplainsQuery)) {
+    // Count the better of the two matches, plus a little for a full name match.
+    const artistPoints = score - identifier.score - titlePoints;
+    score =
+      identifier.score +
+      Math.max(titlePoints, artistPoints) +
+      // Sharing just a word ("The Northern Lights Quintet") earns nothing.
+      (isExactArtistMatch(matchReasons)
+        ? Math.min(REPEATED_MATCH_BONUS, titlePoints, artistPoints)
+        : 0);
+  }
+
   // 3. Structured "Artist - Title" hints.
   if (parsed.hasArtistSeparator && parsed.titleHint && parsed.artistHint) {
     const hintTitleSim = Math.max(
@@ -1309,9 +1388,33 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
     }
   }
 
-  // 4. Artist + title combination.
-  if (titleMatched && artistMatched && qTokens.length > 1) {
-    const comboBonus = 90 + Math.min(60, qTokens.length * 15);
+  // 4. Artist + title combination ("hello adele"): each side must supply words
+  // of the query that the other is missing.
+  if (
+    titleMatched &&
+    artistMatched &&
+    !titleExplainsQuery &&
+    !artistExplainsQuery &&
+    qTokens.length > 1
+  ) {
+    // One shared word out of a long title and one out of a band name is a
+    // coincidence, so the bonus shrinks unless the query covers either name.
+    const queryCovers = (words: string[]): number => {
+      const meaningful = words.filter(isMeaningfulToken);
+      if (meaningful.length === 0) return 1;
+      return meaningful.filter((word) => parsed.tokens.includes(word)).length / meaningful.length;
+    };
+    // Names matched as a whole (fuzzy, cross-script) have no matching words.
+    const matchedByWords =
+      matchReasons.includes('artist_token_match') &&
+      !matchReasons.includes('structured_hint_match');
+    const coverage = matchedByWords
+      ? Math.max(
+          queryCovers(baseTitleNorm.split(' ')),
+          ...artistMatchNorms.map((name) => queryCovers(name.split(' ')))
+        )
+      : 1;
+    const comboBonus = Math.round((90 + Math.min(60, qTokens.length * 15)) * coverage);
     score += comboBonus;
     matchReasons.push(`artist_and_title_combo(+${comboBonus})`);
   }
@@ -1324,8 +1427,8 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
     matchReasons.push('compact_title_match');
   }
 
-  // 6. Album / release relevance.
-  if (qNorm && albumTitle) {
+  // 6. Album / release relevance, unless the title already says the same.
+  if (qNorm && albumTitle && !titleExplainsQuery) {
     if (albumTitle === qNorm) {
       score += 25;
       matchReasons.push('album_exact');
@@ -1340,7 +1443,7 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
       }
     }
   }
-  if (qNorm && albumArtist && albumArtist === qNorm) {
+  if (qNorm && albumArtist && albumArtist === qNorm && !titleExplainsQuery) {
     score += 10;
     matchReasons.push('album_artist_match');
   }
@@ -1411,7 +1514,8 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
     );
     if (best === 0) unmatchedTokens += 1;
   }
-  if (unmatchedTokens > 0 && !explainedByTransliteration) {
+  // An identifier query (ISRC) never appears in the title or artist.
+  if (unmatchedTokens > 0 && !explainedByTransliteration && !identifier.reason) {
     score -= unmatchedTokens * 60;
     matchReasons.push(`unmatched_tokens(-${unmatchedTokens * 60})`);
   }
@@ -1524,6 +1628,21 @@ function isValidIsrc(isrc: string | undefined): isrc is string {
   return /^[A-Z]{2}[A-Z0-9]{3}\d{7}$/.test(isrc.trim().toUpperCase());
 }
 
+const POPULARITY_METADATA = ['deezerRank', 'audiusPlayCount', 'audiusFavoriteCount'] as const;
+
+/** Copies of one song keep the popularity of the most popular copy. */
+function mergeProviderMetadata(
+  existing: Record<string, unknown>,
+  incoming: Record<string, unknown>
+): Record<string, unknown> {
+  const result: Record<string, unknown> = { ...incoming, ...existing };
+  for (const key of POPULARITY_METADATA) {
+    const best = Math.max(numericMetadata(existing, key) ?? 0, numericMetadata(incoming, key) ?? 0);
+    if (best > 0) result[key] = best;
+  }
+  return result;
+}
+
 /**
  * Merges and deduplicates track results from multiple providers.
  *
@@ -1545,7 +1664,9 @@ export function mergeAndDedupeTracks(tracks: CanonicalTrack[], query?: string): 
   const byTextKey = new Map<string, number>();
 
   const enrich = (existing: CanonicalTrack, incoming: CanonicalTrack): void => {
-    existing.providerIds = { ...existing.providerIds, ...incoming.providerIds };
+    // The first copy is the provider's best match (and the ISRC kept below is
+    // its ISRC), so a later re-release must not replace its id.
+    existing.providerIds = { ...incoming.providerIds, ...existing.providerIds };
     if (!existing.artworkUrl && incoming.artworkUrl) existing.artworkUrl = incoming.artworkUrl;
     if (!existing.previewUrl && incoming.previewUrl) existing.previewUrl = incoming.previewUrl;
     if (!existing.isrc && incoming.isrc) existing.isrc = incoming.isrc;
@@ -1554,7 +1675,10 @@ export function mergeAndDedupeTracks(tracks: CanonicalTrack[], query?: string): 
     if (!existing.providerMetadata && incoming.providerMetadata) {
       existing.providerMetadata = incoming.providerMetadata;
     } else if (incoming.providerMetadata) {
-      existing.providerMetadata = { ...existing.providerMetadata, ...incoming.providerMetadata };
+      existing.providerMetadata = mergeProviderMetadata(
+        existing.providerMetadata ?? {},
+        incoming.providerMetadata
+      );
     }
     if (!existing.artists.length && incoming.artists.length) existing.artists = incoming.artists;
   };

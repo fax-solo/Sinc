@@ -116,7 +116,7 @@ export interface SearchEngineOptions {
    * "did you mean" corrections. Read lazily and only when needed.
    */
   vocabulary?: () => Iterable<string>;
-  /** How much popularity may lift a relevant result (default 0.15). */
+  /** How much popularity may lift a relevant result (default 0.35). */
   popularityWeight?: number;
   /**
    * Progressive results: called with a ranked partial each time a provider

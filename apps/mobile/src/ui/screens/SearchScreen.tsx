@@ -346,11 +346,10 @@ export function SearchScreen() {
       (data?.tracks?.data ?? []).map((row) => [row.track.id, row] as const)
     );
     const entries = [
-      ...localTracks.map((track) => ({ track })),
-      ...remoteTracks.map((track) => {
+      ...[...localTracks, ...remoteTracks].map((track) => {
         const row = catalogRows.get(track.id);
-        // Remote rows keep the catalog's correction/provider evidence; local
-        // rows are scored here with the same shared text scorer.
+        // Rows the catalog also returned keep its correction/provider evidence,
+        // including songs already in the library; the rest are scored here.
         return row
           ? {
               track,
