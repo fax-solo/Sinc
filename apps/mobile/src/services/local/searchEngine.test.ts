@@ -511,27 +511,30 @@ describe('searchEngine', () => {
     );
   });
 
-  it('live search keeps All and Songs tracks-only', async () => {
+  it('live All search asks for songs and artists, live Songs for songs only', async () => {
     const mocks = categoryMocks();
+    mocks.artists.deezer.mockResolvedValue([artist('a2', 'deezer')]);
 
     const all = await searchCatalog('After Dark', 'all', undefined, { mode: 'live' });
     expect(mocks.tracks.itunes).toHaveBeenCalledTimes(1);
     expect(mocks.artists.itunes).not.toHaveBeenCalled();
-    expect(mocks.artists.deezer).not.toHaveBeenCalled();
+    expect(mocks.artists.audius).not.toHaveBeenCalled();
+    expect(mocks.artists.deezer).toHaveBeenCalledTimes(1);
     expect(mocks.albums.deezer).not.toHaveBeenCalled();
     expect(mocks.playlists.deezer).not.toHaveBeenCalled();
     expect(all.tracks?.data.length).toBeGreaterThan(0);
-    expect(all.artists).toBeUndefined();
+    expect(all.artists?.data.length).toBeGreaterThan(0);
     expect(all.albums).toBeUndefined();
     expect(all.playlists).toBeUndefined();
 
     clearAllProviderCaches();
     resetSearchEngineState();
     mocks.tracks.itunes.mockClear();
+    mocks.artists.deezer.mockClear();
     mocks.artists.itunes.mockClear();
     const songs = await searchCatalog('After Dark', 'tracks', undefined, { mode: 'live' });
     expect(mocks.tracks.itunes).toHaveBeenCalledTimes(1);
-    expect(mocks.artists.itunes).not.toHaveBeenCalled();
+    expect(mocks.artists.deezer).not.toHaveBeenCalled();
     expect(songs.tracks?.data.length).toBeGreaterThan(0);
   });
 

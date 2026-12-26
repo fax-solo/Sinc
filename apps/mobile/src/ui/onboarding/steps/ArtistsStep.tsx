@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'r
 import { ActivityIndicator, Image, Pressable, ScrollView, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import { Text } from '../../components/Text';
-import { PrimaryButton } from '../../components/Buttons';
 import { SearchInput } from '../../components/Fields';
 import { colors, radii, spacing } from '../../theme';
 import { MAX_ONBOARDING_ARTISTS } from '../../../features/onboarding/onboardingModel';
@@ -12,7 +11,11 @@ import {
   type OnboardingArtist,
 } from '../../../features/onboarding/artistSearch';
 import { useOnboardingStore } from '../../../features/onboarding/onboardingStore';
+import { deezer } from '../../../services/providers/deezer';
 import { useLimitNotice } from '../useLimitNotice';
+import { BigButton, Footer, Rise, Springy, StepTitle } from '../parts';
+import { initialColor, suggestedArtists } from '../palette';
+import { RecordTouchArea, useRecordStage } from '../RecordContext';
 
 const EMPTY_SELECTION: string[] = [];
 
@@ -28,6 +31,11 @@ const SEARCH_DEBOUNCE_MS = 400;
 export function ArtistsStep({ onNext }: { onNext: () => void }) {
   const selected = useOnboardingStore((state) => state.record?.draft.artists ?? EMPTY_SELECTION);
   const { notice, flash } = useLimitNotice();
+  const { stage } = useRecordStage();
+  const place = stage.places.artists;
+  const [suggestions] = useState(() =>
+    suggestedArtists(useOnboardingStore.getState().record?.draft.genres ?? EMPTY_SELECTION)
+  );
 
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<OnboardingArtist[]>([]);
@@ -88,6 +96,25 @@ export function ArtistsStep({ onNext }: { onNext: () => void }) {
     []
   );
 
+  // Photos for the suggestions are a bonus: tinted initials show until one
+  // arrives, and a failed lookup changes nothing.
+  useEffect(() => {
+    const photos = new AbortController();
+    for (const name of suggestions) {
+      const key = name.toLowerCase();
+      void deezer
+        .searchArtists(name, 3, { signal: photos.signal })
+        .then((found) => {
+          const artwork = found.find((artist) => artist.name.toLowerCase() === key)?.artworkUrl;
+          if (artwork && !photos.signal.aborted) {
+            setArtworkByName((previous) => ({ ...previous, [key]: artwork }));
+          }
+        })
+        .catch(() => undefined);
+    }
+    return () => photos.abort();
+  }, [suggestions]);
+
   const toggle = (artist: OnboardingArtist) => {
     const limitReached = useOnboardingStore.getState().toggleArtist(artist.name);
     if (limitReached) {
@@ -103,21 +130,22 @@ export function ArtistsStep({ onNext }: { onNext: () => void }) {
     }
   };
 
+  // Suggestions show their own check mark. Listing them here as well would push
+  // the grid down under the finger that just tapped it.
+  const chips =
+    status === 'idle' ? selected.filter((name) => !suggestions.includes(name)) : selected;
   const selectedSet = new Set(selected.map((name) => name.toLowerCase()));
 
   return (
     <View style={{ flex: 1 }}>
-      <View style={{ paddingHorizontal: spacing.lg, paddingTop: spacing.md }}>
-        <Text style={{ fontSize: 30, lineHeight: 36, fontWeight: '800', letterSpacing: -0.8 }}>
-          Who’s on repeat?
-        </Text>
-        <Text
-          variant="body"
-          color="textSecondary"
-          style={{ marginTop: 6, marginBottom: spacing.md }}
-        >
-          Search any artist you love. This step is optional.
-        </Text>
+      <RecordTouchArea
+        centre={place}
+        style={{ position: 'absolute', top: 0, right: 0, width: '36%', height: 150 }}
+      />
+      <View style={{ paddingHorizontal: spacing.lg }}>
+        <Rise style={{ minHeight: 150, width: '66%', justifyContent: 'center' }}>
+          <StepTitle title="Who’s on repeat?" body="Tap a few favorites, or search for anyone." />
+        </Rise>
         <SearchInput
           value={query}
           onChangeText={setQuery}
@@ -127,9 +155,10 @@ export function ArtistsStep({ onNext }: { onNext: () => void }) {
         />
       </View>
 
-      {selected.length > 0 ? (
+      {chips.length > 0 ? (
         <ScrollView
           horizontal
+          style={{ flexGrow: 0 }}
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={{
             gap: spacing.xs,
@@ -137,7 +166,7 @@ export function ArtistsStep({ onNext }: { onNext: () => void }) {
             paddingVertical: spacing.sm,
           }}
         >
-          {selected.map((name) => (
+          {chips.map((name) => (
             <Pressable
               key={name}
               onPress={() => useOnboardingStore.getState().toggleArtist(name)}
@@ -169,11 +198,56 @@ export function ArtistsStep({ onNext }: { onNext: () => void }) {
 
       <View style={{ flex: 1, paddingHorizontal: spacing.lg }}>
         {status === 'idle' ? (
-          <HintCard
-            icon="headset-outline"
-            title="Build your starting point"
-            body="Picked artists get extra weight in your first mixes. You can continue without any."
-          />
+          <ScrollView
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{
+              flexDirection: 'row',
+              flexWrap: 'wrap',
+              rowGap: spacing.md,
+              paddingTop: spacing.lg,
+              paddingBottom: spacing.md,
+            }}
+          >
+            {suggestions.map((name, index) => {
+              const isSelected = selectedSet.has(name.toLowerCase());
+              return (
+                <Rise key={name} delay={90 + index * 45} style={{ width: '33.33%' }}>
+                  <Springy
+                    onPress={() =>
+                      toggle({ id: name, name, artworkUrl: artworkByName[name.toLowerCase()] })
+                    }
+                    label={`${name}${isSelected ? ', selected' : ''}`}
+                    state={{ selected: isSelected }}
+                    style={{ alignItems: 'center', gap: 7, paddingHorizontal: 4 }}
+                  >
+                    <View
+                      style={{
+                        padding: 3,
+                        borderRadius: radii.full,
+                        borderWidth: 3,
+                        borderColor: isSelected ? colors.accent : 'transparent',
+                      }}
+                    >
+                      <ArtistArtwork
+                        name={name}
+                        artworkUrl={artworkByName[name.toLowerCase()]}
+                        size={74}
+                      />
+                      {isSelected ? (
+                        <View style={checkBadge}>
+                          <Ionicons name="checkmark" size={15} color={colors.onAccent} />
+                        </View>
+                      ) : null}
+                    </View>
+                    <Text numberOfLines={1} style={{ fontSize: 13, fontWeight: '700' }}>
+                      {name}
+                    </Text>
+                  </Springy>
+                </Rise>
+              );
+            })}
+          </ScrollView>
         ) : null}
 
         {status === 'loading' ? (
@@ -289,27 +363,38 @@ export function ArtistsStep({ onNext }: { onNext: () => void }) {
         ) : null}
       </View>
 
-      <View style={{ paddingHorizontal: spacing.lg, paddingTop: spacing.sm, gap: spacing.xs }}>
-        <View style={{ minHeight: 15 }}>
-          {notice ? (
-            <Text variant="caption" style={{ color: colors.accent }}>
-              {notice}
-            </Text>
-          ) : null}
-        </View>
-        <PrimaryButton
+      <Footer>
+        {notice ? (
+          <Text variant="small" align="center" accessibilityLiveRegion="polite" color="text">
+            {notice}
+          </Text>
+        ) : null}
+        <BigButton
           label={
             selected.length > 0
               ? `Continue with ${selected.length} artist${selected.length === 1 ? '' : 's'}`
               : 'Continue without artists'
           }
-          icon="arrow-forward"
           onPress={onNext}
         />
-      </View>
+      </Footer>
     </View>
   );
 }
+
+const checkBadge = {
+  position: 'absolute',
+  right: 0,
+  bottom: 0,
+  width: 26,
+  height: 26,
+  borderRadius: 13,
+  borderWidth: 3,
+  borderColor: colors.background,
+  alignItems: 'center',
+  justifyContent: 'center',
+  backgroundColor: colors.accent,
+} as const;
 
 function HintCard({
   icon,
@@ -375,13 +460,14 @@ function ArtistArtwork({
       />
     );
   }
+  const tint = initialColor(name);
   return (
     <View
       style={{
         width: size,
         height: size,
         borderRadius: size / 2,
-        backgroundColor: colors.input,
+        backgroundColor: `${tint}26`,
         alignItems: 'center',
         justifyContent: 'center',
       }}
@@ -390,7 +476,7 @@ function ArtistArtwork({
         style={{
           fontSize: Math.max(11, size * 0.36),
           fontWeight: '800',
-          color: colors.textSecondary,
+          color: tint,
         }}
       >
         {name.trim().charAt(0).toUpperCase() || '?'}

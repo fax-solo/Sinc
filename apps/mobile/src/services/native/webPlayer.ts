@@ -75,7 +75,16 @@ export function createWebPlayer(): NativePlayerModule {
       audio.src = uri;
       audio.load();
     },
-    play: () => audio.play(),
+    play: async () => {
+      // Like Media3, a source that cannot be played is reported by the error
+      // event only, and one replaced by a newer load is no failure at all.
+      const started = audio.play().catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === 'NotAllowedError') throw error;
+      });
+      // The browser answers only once audio arrives. Waiting that long would
+      // hold up a skip; a refusal to autoplay comes at once.
+      await Promise.race([started, new Promise((resolve) => setTimeout(resolve, 50))]);
+    },
     pause: async () => audio.pause(),
     seekTo: async (ms) => {
       audio.currentTime = ms / 1000;

@@ -123,6 +123,58 @@ class SincDownloadRulesTest {
   }
 
   @Test
+  fun qualityChangesTheStreamThatIsPicked() {
+    val low = SincDownloadRules.audioFormatFor("128")
+    val high = SincDownloadRules.audioFormatFor("256")
+    val best = SincDownloadRules.audioFormatFor("320")
+    assertTrue(low.startsWith("bestaudio[abr<=128]/"))
+    assertTrue(high.startsWith("bestaudio[ext=m4a][abr<=256]/"))
+    assertEquals("bestaudio/best", best)
+    // Every choice can fall back to whatever the source offers.
+    for (format in listOf(low, high, best)) assertTrue(format.endsWith("/best"))
+    assertEquals(SincDownloadRules.DEFAULT_AUDIO_FORMAT, SincDownloadRules.audioFormatFor(null))
+  }
+
+  @Test
+  fun cacheKeysSeparateDownloadQuality() {
+    fun key(quality: String?) = resolveCacheKey(
+      "artist - song",
+      175_000L,
+      strict = true,
+      format = SincDownloadRules.audioFormatFor(quality),
+    )
+    assertNotEquals(key("128"), key("320"))
+    assertEquals(resolveCacheKey("artist - song", 175_000L, strict = true), key(null))
+  }
+
+  @Test
+  fun sourceKeyIdentifiesTheSameUploadAcrossLinks() {
+    val video = SincDownloadRules.sourceKey("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=5")
+    assertEquals(video, SincDownloadRules.sourceKey("https://youtu.be/dQw4w9WgXcQ?si=x"))
+    assertNotEquals(video, SincDownloadRules.sourceKey("https://www.youtube.com/watch?v=aaaaaaaaaaa"))
+    assertEquals(
+      SincDownloadRules.sourceKey("https://soundcloud.com/a/song?in=set"),
+      SincDownloadRules.sourceKey("https://m.soundcloud.com/a/song/"),
+    )
+    assertEquals("", SincDownloadRules.sourceKey(""))
+  }
+
+  @Test
+  fun audiusWaitsForTheSearchOnlyWhenPlaying() {
+    assertFalse(SincDownloadRules.audiusMayWin(strict = false, searchSettled = false, elapsedMs = 900))
+    assertTrue(SincDownloadRules.audiusMayWin(strict = false, searchSettled = true, elapsedMs = 900))
+    assertTrue(SincDownloadRules.audiusMayWin(strict = false, searchSettled = false, elapsedMs = 12_000))
+    assertTrue(SincDownloadRules.audiusMayWin(strict = true, searchSettled = false, elapsedMs = 900))
+  }
+
+  @Test
+  fun playbackRefusesAMusicVideoMuchLongerThanTheSong() {
+    assertFalse(SincDownloadRules.isPlausibleLength(354_000, 274_000, strict = false))
+    assertTrue(SincDownloadRules.isPlausibleLength(278_000, 274_000, strict = false))
+    assertFalse(SincDownloadRules.isPlausibleLength(30_000, 274_000, strict = true))
+  }
+
+  @Test
   fun permissionGateRefusesEverythingExceptVerifiedPermitted() {
     assertTrue(permissionAllowsDownload("verified_permitted"))
     assertTrue(permissionAllowsDownload(" VERIFIED_PERMITTED "))

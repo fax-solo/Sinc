@@ -1,47 +1,120 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Animated, BackHandler, Easing, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Animated, BackHandler, Easing, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { IconButton, TextButton } from '../components/Buttons';
+import { NoteBurst } from '../components/Motion';
 import { colors, spacing } from '../theme';
-import { useReduceMotion } from '../../hooks/useReduceMotion';
-import { useProfileStore } from '../../features/profile/profileStore';
+import { useCalmMotion } from '../../hooks/useReduceMotion';
 import {
   ONBOARDING_STEPS,
+  emptyOnboardingDraft,
   stepIndex,
   type OnboardingStep,
 } from '../../features/onboarding/onboardingModel';
-import { useOnboardingStore } from '../../features/onboarding/onboardingStore';
+import {
+  useOnboardingStore,
+  type FinishOnboardingResult,
+} from '../../features/onboarding/onboardingStore';
+import { CoverWall } from './CoverWall';
 import { OnboardingBackdrop } from './OnboardingBackdrop';
+import { RecordContext } from './RecordContext';
 import { StepProgress } from './StepProgress';
+import { Vinyl } from './Vinyl';
+import { genreColor } from './palette';
+import { HEADER_HEIGHT, createStage } from './stage';
 import { WelcomeStep } from './steps/WelcomeStep';
 import { IdentityStep } from './steps/IdentityStep';
 import { GenresStep } from './steps/GenresStep';
 import { ArtistsStep } from './steps/ArtistsStep';
 import { FinishStep } from './steps/FinishStep';
 
+const EMPTY_DRAFT = emptyOnboardingDraft();
+
 /**
- * The first-launch flow itself. Steps are swapped behind a single native-driven
- * slide/fade: only the step container animates, never the lists inside it.
+ * First launch as pressing a record. Behind the welcome wall of covers waits one
+ * vinyl that travels between the other steps. Every answer changes it: the photo
+ * becomes its label, each genre cuts a coloured groove, and it ends up in a
+ * sleeve with the person's name on it.
+ *
  * Every step is a plain view (no Modal windows), so the keyboard keeps working
  * with adjustResize and the hidden status bar is never re-shown by a dialog.
  */
 export function OnboardingFlow() {
   const insets = useSafeAreaInsets();
-  const osReduceMotion = useReduceMotion();
-  const profileReduceMotion = useProfileStore((state) => state.reduceMotion);
-  const reduceMotion = osReduceMotion || profileReduceMotion;
+  const { width, height } = useWindowDimensions();
+  const reduceMotion = useCalmMotion();
+  const draft = useOnboardingStore((state) => state.record?.draft ?? EMPTY_DRAFT);
+
+  // The keyboard can shrink the window; the record must not jump because of it.
+  const [frame, setFrame] = useState({ width, height });
+  if (frame.width !== width || height > frame.height) setFrame({ width, height });
+  const stage = useMemo(
+    () => createStage(frame.width, frame.height, insets.top),
+    [frame, insets.top]
+  );
 
   const [activeStep, setActiveStep] = useState<OnboardingStep>(
     () => useOnboardingStore.getState().record?.step ?? 'welcome'
   );
-  const [opacity] = useState(() => new Animated.Value(1));
-  const [translateX] = useState(() => new Animated.Value(0));
+  // The record leaves for the next step before the words have changed.
+  const [recordStep, setRecordStep] = useState(activeStep);
+  const [burst, setBurst] = useState(0);
+  const place = stage.places[recordStep];
+
+  const [motion] = useState(() => ({
+    content: new Animated.Value(1),
+    slide: new Animated.Value(0),
+    x: new Animated.Value(place.x),
+    y: new Animated.Value(place.y + (reduceMotion ? 0 : frame.height * 0.7)),
+    scale: new Animated.Value(place.diameter / stage.baseDiameter),
+    bump: new Animated.Value(1),
+    turn: new Animated.Value(0),
+    scrollY: new Animated.Value(0),
+    leave: new Animated.Value(0),
+  }));
   const transitioning = useRef(false);
+  const leaving = useRef(false);
+
+  useEffect(() => {
+    const targets: Array<[Animated.Value, number]> = [
+      [motion.x, place.x],
+      [motion.y, place.y],
+      [motion.scale, place.diameter / stage.baseDiameter],
+      [motion.scrollY, 0],
+    ];
+    if (reduceMotion) {
+      for (const [value, target] of targets) value.setValue(target);
+      return;
+    }
+    Animated.parallel(
+      targets.map(([value, toValue]) =>
+        Animated.spring(value, { toValue, friction: 9, tension: 42, useNativeDriver: true })
+      )
+    ).start();
+  }, [motion, place, reduceMotion, stage.baseDiameter]);
+
+  // Every new groove gives the record a little push.
+  const grooveCount = draft.genres.length;
+  const previousGrooves = useRef(grooveCount);
+  useEffect(() => {
+    const added = grooveCount > previousGrooves.current;
+    previousGrooves.current = grooveCount;
+    if (!added || reduceMotion) return;
+    motion.bump.setValue(1.07);
+    Animated.spring(motion.bump, {
+      toValue: 1,
+      friction: 4,
+      tension: 120,
+      useNativeDriver: true,
+    }).start();
+  }, [grooveCount, motion, reduceMotion]);
 
   const goTo = useCallback(
     (next: OnboardingStep, direction: 1 | -1) => {
-      if (transitioning.current || next === activeStep) return;
+      if (transitioning.current || leaving.current || next === activeStep) return;
       useOnboardingStore.getState().setStep(next);
+      setRecordStep(next);
+      if (next === 'finish' && !reduceMotion) setBurst((count) => count + 1);
 
       if (reduceMotion) {
         setActiveStep(next);
@@ -50,40 +123,28 @@ export function OnboardingFlow() {
 
       transitioning.current = true;
       Animated.parallel([
-        Animated.timing(opacity, {
-          toValue: 0,
-          duration: 130,
-          easing: Easing.out(Easing.quad),
-          useNativeDriver: true,
-        }),
-        Animated.timing(translateX, {
-          toValue: -direction * 28,
-          duration: 130,
-          easing: Easing.out(Easing.quad),
+        Animated.timing(motion.content, { toValue: 0, duration: 140, useNativeDriver: true }),
+        Animated.timing(motion.slide, {
+          toValue: -direction * 36,
+          duration: 140,
+          easing: Easing.in(Easing.quad),
           useNativeDriver: true,
         }),
       ]).start(() => {
         setActiveStep(next);
-        translateX.setValue(direction * 28);
-        Animated.parallel([
-          Animated.timing(opacity, {
-            toValue: 1,
-            duration: 220,
-            easing: Easing.out(Easing.cubic),
-            useNativeDriver: true,
-          }),
-          Animated.timing(translateX, {
-            toValue: 0,
-            duration: 220,
-            easing: Easing.out(Easing.cubic),
-            useNativeDriver: true,
-          }),
-        ]).start(() => {
-          transitioning.current = false;
-        });
+        // The new step brings in its own parts one after another.
+        motion.slide.setValue(direction * 20);
+        motion.content.setValue(1);
+        Animated.spring(motion.slide, {
+          toValue: 0,
+          friction: 9,
+          tension: 60,
+          useNativeDriver: true,
+        }).start();
+        transitioning.current = false;
       });
     },
-    [activeStep, opacity, reduceMotion, translateX]
+    [activeStep, motion, reduceMotion]
   );
 
   const goNext = useCallback(() => {
@@ -92,15 +153,36 @@ export function OnboardingFlow() {
   }, [activeStep, goTo]);
 
   const goBack = useCallback(() => {
-    const index = stepIndex(activeStep);
-    if (index <= 0) return;
-    const previous = ONBOARDING_STEPS[index - 1];
+    const previous = ONBOARDING_STEPS[stepIndex(activeStep) - 1];
     if (previous) goTo(previous, -1);
   }, [activeStep, goTo]);
 
   const skip = useCallback(() => {
     useOnboardingStore.getState().skip();
   }, []);
+
+  /** The record grows past the edges of the screen and Home appears behind it. */
+  const finish = useCallback((): Promise<FinishOnboardingResult> => {
+    const save = () => useOnboardingStore.getState().finish();
+    if (reduceMotion) return Promise.resolve(save());
+    if (leaving.current) return Promise.resolve({ ok: true });
+    leaving.current = true;
+    return new Promise((resolve) => {
+      Animated.timing(motion.leave, {
+        toValue: 1,
+        duration: 950,
+        easing: Easing.inOut(Easing.cubic),
+        useNativeDriver: true,
+      }).start(() => {
+        const result = save();
+        if (!result.ok) {
+          leaving.current = false;
+          motion.leave.setValue(0);
+        }
+        resolve(result);
+      });
+    });
+  }, [motion, reduceMotion]);
 
   // Android hardware back walks the flow backwards instead of leaving the app.
   useEffect(() => {
@@ -112,68 +194,139 @@ export function OnboardingFlow() {
     return () => subscription.remove();
   }, [activeStep, goBack]);
 
+  const context = useMemo(
+    () => ({ stage, reduceMotion, turn: motion.turn, scrollY: motion.scrollY }),
+    [motion, reduceMotion, stage]
+  );
+  const lastGenre = draft.genres[draft.genres.length - 1];
+  const tint = lastGenre && recordStep !== 'welcome' ? genreColor(lastGenre) : colors.accent;
+  const tints = draft.genres.length > 0 ? draft.genres.map(genreColor) : [colors.accent];
+  const avatar = useMemo(
+    () => (recordStep === 'welcome' ? null : { id: draft.avatarId, uri: draft.customAvatarUri }),
+    [draft.avatarId, draft.customAvatarUri, recordStep]
+  );
+
   const renderStep = () => {
     switch (activeStep) {
       case 'welcome':
         return <WelcomeStep onStart={() => goTo('identity', 1)} onSkip={skip} />;
       case 'identity':
-        return <IdentityStep reduceMotion={reduceMotion} onNext={goNext} />;
+        return <IdentityStep onNext={goNext} />;
       case 'genres':
-        return <GenresStep reduceMotion={reduceMotion} onNext={goNext} />;
+        return <GenresStep onNext={goNext} />;
       case 'artists':
         return <ArtistsStep onNext={goNext} />;
       case 'finish':
-        return <FinishStep reduceMotion={reduceMotion} />;
+        return <FinishStep onFinish={finish} />;
     }
   };
 
+  const contentLeave = motion.leave.interpolate({
+    inputRange: [0, 0.35],
+    outputRange: [1, 0],
+    extrapolate: 'clamp',
+  });
+
   return (
-    <View style={{ flex: 1, backgroundColor: colors.background }}>
-      <OnboardingBackdrop reduceMotion={reduceMotion} />
-      <View
+    <RecordContext.Provider value={context}>
+      <Animated.View
         style={{
           flex: 1,
-          paddingTop: insets.top,
-          paddingBottom: insets.bottom,
+          overflow: 'hidden',
+          opacity: motion.leave.interpolate({ inputRange: [0, 0.7, 1], outputRange: [1, 1, 0] }),
         }}
       >
-        {activeStep !== 'welcome' ? (
-          <View
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: spacing.md,
-              paddingHorizontal: spacing.lg,
-              paddingTop: spacing.xs,
-              paddingBottom: spacing.sm,
-            }}
-          >
-            <IconButton
-              icon="chevron-back"
-              label="Go back"
-              size={38}
-              background={colors.card}
-              onPress={goBack}
-            />
-            <StepProgress step={activeStep} />
-            {activeStep === 'identity' ? (
-              <TextButton label="Skip" onPress={skip} color={colors.textMuted} />
-            ) : (
-              <View style={{ width: 38 }} />
-            )}
-          </View>
-        ) : null}
+        <OnboardingBackdrop
+          tint={tint}
+          centre={recordStep === 'welcome' ? stage.places.identity : place}
+          radius={frame.width * 0.95}
+          reduceMotion={reduceMotion}
+        />
+        <CoverWall
+          visible={recordStep === 'welcome'}
+          width={frame.width}
+          height={frame.height * 0.72}
+          reduceMotion={reduceMotion}
+        />
 
         <Animated.View
+          pointerEvents="none"
           style={{
-            flex: 1,
-            opacity,
-            transform: [{ translateX }],
+            position: 'absolute',
+            left: -stage.baseDiameter / 2,
+            top: -stage.baseDiameter / 2,
+            width: stage.baseDiameter,
+            height: stage.baseDiameter,
+            transform: [
+              { translateX: motion.x },
+              { translateY: Animated.subtract(motion.y, motion.scrollY) },
+              { scale: Animated.multiply(motion.scale, motion.bump) },
+              { scale: motion.leave.interpolate({ inputRange: [0, 1], outputRange: [1, 6] }) },
+            ],
           }}
         >
-          {renderStep()}
+          <NoteBurst trigger={burst} tints={tints} />
+          <Vinyl
+            size={stage.baseDiameter}
+            genres={recordStep === 'welcome' ? EMPTY_DRAFT.genres : draft.genres}
+            avatar={avatar}
+            turn={motion.turn}
+            reduceMotion={reduceMotion}
+          />
         </Animated.View>
-      </View>
-    </View>
+
+        <Animated.View
+          pointerEvents="box-none"
+          style={{
+            flex: 1,
+            paddingTop: insets.top,
+            paddingBottom: insets.bottom,
+            opacity: contentLeave,
+          }}
+        >
+          <View style={styles.header} pointerEvents="box-none">
+            {activeStep !== 'welcome' ? (
+              <>
+                <IconButton
+                  icon="chevron-back"
+                  label="Go back"
+                  size={40}
+                  background="rgba(255,255,255,0.10)"
+                  onPress={goBack}
+                />
+                <StepProgress step={activeStep} reduceMotion={reduceMotion} />
+                <View style={{ minWidth: 40, alignItems: 'flex-end' }}>
+                  {activeStep === 'identity' ? (
+                    <TextButton label="Skip" onPress={skip} color={colors.textSecondary} />
+                  ) : null}
+                </View>
+              </>
+            ) : null}
+          </View>
+
+          <Animated.View
+            key={activeStep}
+            pointerEvents="box-none"
+            style={{
+              flex: 1,
+              opacity: motion.content,
+              transform: [{ translateX: motion.slide }],
+            }}
+          >
+            {renderStep()}
+          </Animated.View>
+        </Animated.View>
+      </Animated.View>
+    </RecordContext.Provider>
   );
 }
+
+const styles = StyleSheet.create({
+  header: {
+    height: HEADER_HEIGHT,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    paddingHorizontal: spacing.lg,
+  },
+});

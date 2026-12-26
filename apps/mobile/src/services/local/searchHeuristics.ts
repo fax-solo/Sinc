@@ -7,8 +7,11 @@
 import {
   fallbackQueryFor,
   isSuccessStatus,
+  normalizeText,
   rankTracksForQuery,
+  scoreEntityName,
   trackTextIdentity,
+  type CanonicalArtist,
   type CanonicalTrack,
   type CorrectionCandidate,
   type MusicProviderId,
@@ -156,7 +159,8 @@ export function rankTracks(
   correctedQuery?: string,
   popularityWeight?: number,
   correctionConfidence?: number,
-  providerPositionOf?: (track: CanonicalTrack) => number | undefined
+  providerPositionOf?: (track: CanonicalTrack) => number | undefined,
+  tasteOf?: (artistName: string) => number
 ): RankedTrack[] {
   // The shared pipeline owns dedupe, typo re-scoring and the bounded
   // popularity lift; provider order only breaks remaining ties.
@@ -166,8 +170,65 @@ export function rankTracks(
       popularityWeight,
       correctionConfidence,
       providerPositionOf,
+      tasteOf,
     })
   );
+}
+
+/** Position of an album or artist in its provider's own order. */
+export function entityPositionOf<T extends { providerIds: Record<string, string | undefined> }>(
+  outcomes: ReadonlyArray<ProviderOutcome<T[]>>
+): (item: T) => number | undefined {
+  const positions = new Map<string, number>();
+  for (const outcome of outcomes) {
+    if (!isSuccessStatus(outcome.status)) continue;
+    outcome.data.forEach((item, index) => {
+      const key = `${outcome.provider}:${item.providerIds[outcome.provider] ?? ''}`;
+      if (!positions.has(key)) positions.set(key, index);
+    });
+  }
+  return (item) => {
+    let best: number | undefined;
+    for (const [provider, id] of Object.entries(item.providerIds)) {
+      const position = positions.get(`${provider}:${id ?? ''}`);
+      if (position !== undefined && (best === undefined || position < best)) best = position;
+    }
+    return best;
+  };
+}
+
+/** How well the title or artist of a song fits the query, 0..1. */
+export function trackRelevance(row: RankedTrack): number {
+  const typedStart = row.matchReasons.includes('title_starts_with') ? 0.9 : 0;
+  return Math.min(1, Math.max(typedStart, row.baseScore / 130));
+}
+
+/** How well an artist's name fits the query, 0..1. */
+export function artistRelevance(row: { baseScore: number }): number {
+  return row.baseScore >= 85 && row.baseScore < 90 ? 0.9 : Math.min(1, row.baseScore / 100);
+}
+
+/**
+ * The artists to rank: what the artist search found, plus singers of the songs
+ * that were found and the listener's own artists. Providers often miss a small
+ * artist by name while returning their songs.
+ */
+export function artistCandidates(
+  found: CanonicalArtist[],
+  query: string,
+  songs: CanonicalTrack[],
+  own: Iterable<CanonicalArtist>
+): CanonicalArtist[] {
+  const extra: CanonicalArtist[] = [];
+  const seen = new Set(found.map((artist) => normalizeText(artist.name)));
+  for (const artist of [...songs.map((song) => song.artists[0]), ...own]) {
+    if (!artist) continue;
+    const name = normalizeText(artist.name);
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    if (scoreEntityName(query, artist.name) >= 75) extra.push(artist);
+  }
+  return [...found, ...extra];
 }
 
 /** Keeps the first occurrence of each id, preserving provider order. */

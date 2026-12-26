@@ -277,6 +277,7 @@ export function classifyDownloadFailure(err: unknown): DownloadFailureCategory {
   if (code === 'DOWNLOAD_NOT_PERMITTED' || lower.includes('not permitted')) {
     return 'DOWNLOAD_NOT_PERMITTED';
   }
+  if (code === 'SOURCE_REJECTED') return 'DURATION_MISMATCH';
   if (code === 'WRONG_ARTIST') return 'WRONG_ARTIST';
   if (
     code === 'WRONG_VARIANT' ||
@@ -374,6 +375,14 @@ export function isRetryableFailureCategory(category: DownloadFailureCategory): b
 }
 
 /** Preview fetch/decode or full-file decode failed; this is not a mismatch. */
+/**
+ * The finished audio was refused (wrong recording or wrong length), so a
+ * different upload may still be right.
+ */
+export function isRejectedSourceError(err: unknown): boolean {
+  return isAudioMismatchError(err) || errorCode(err) === 'SOURCE_REJECTED';
+}
+
 export function isVerificationInfraError(err: unknown): boolean {
   return errorMatches(err, VERIFICATION_INFRA_CODES);
 }
@@ -450,9 +459,9 @@ export function downloadFailureMessage(err: unknown, category: DownloadFailureCa
     case 'SOURCE_UNAVAILABLE':
       return 'The source is no longer available.';
     case 'NETWORK_INTERRUPTED':
-      return 'The connection was interrupted. Waiting to retry…';
+      return 'The connection kept failing. Check your internet and retry.';
     case 'HTTP_RATE_LIMITED':
-      return 'The server is rate limiting downloads. Waiting before retrying…';
+      return 'The server is limiting downloads right now. Retry in a few minutes.';
     case 'INVALID_AUDIO_CONTAINER':
       return 'The downloaded audio container is invalid.';
     case 'UNSUPPORTED_AUDIO_CODEC':
@@ -470,7 +479,7 @@ export function downloadFailureMessage(err: unknown, category: DownloadFailureCa
         return 'No matching version was available from the download sources.';
       }
       if (lower.includes('network was unreachable')) {
-        return 'The connection was interrupted. Waiting to retry…';
+        return 'The connection kept failing. Check your internet and retry.';
       }
       return message || 'Download failed';
     }

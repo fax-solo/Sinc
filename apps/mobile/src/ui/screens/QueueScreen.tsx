@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { FlatList, Pressable, View } from 'react-native';
+import { FlatList, Pressable, Switch, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -16,6 +16,7 @@ import { colors, radii, spacing } from '../theme';
 import { selectCurrentTrack, usePlayerStore } from '../../services/player/playerStore';
 import { playerService } from '../../services/player/PlayerService';
 import { useLibraryStore } from '../../services/library/libraryStore';
+import { useProfileStore } from '../../features/profile/profileStore';
 import { openSongMenu } from '../songMenu/songMenuStore';
 import type { RootStackParamList } from '../../app/navigation/types';
 
@@ -28,6 +29,8 @@ export function QueueScreen() {
   const shuffle = usePlayerStore((state) => state.shuffle);
   const current = usePlayerStore(selectCurrentTrack);
   const addPlaylist = useLibraryStore((state) => state.addPlaylist);
+  const autoplaySimilar = useProfileStore((state) => state.autoplaySimilar);
+  const setAutoplaySimilar = useProfileStore((state) => state.setAutoplaySimilar);
 
   const [saveOpen, setSaveOpen] = useState(false);
   const [name, setName] = useState('');
@@ -47,7 +50,14 @@ export function QueueScreen() {
 
   const header = (
     <View>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingTop: spacing.xs }}>
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: spacing.sm,
+          paddingTop: spacing.xs,
+        }}
+      >
         <IconButton
           icon="chevron-down"
           label="Close queue"
@@ -86,6 +96,31 @@ export function QueueScreen() {
           color={queue.length === 0 ? colors.textMuted : colors.error}
           disabled={queue.length === 0}
           onPress={() => setClearOpen(true)}
+        />
+      </View>
+
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: spacing.md,
+          marginTop: spacing.lg,
+          padding: spacing.sm,
+          paddingLeft: spacing.md,
+          borderRadius: radii.md,
+          backgroundColor: colors.card,
+        }}
+      >
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text variant="bodyStrong">Keep the music going</Text>
+          <Text variant="caption">Similar songs play when your queue ends.</Text>
+        </View>
+        <Switch
+          value={autoplaySimilar}
+          onValueChange={setAutoplaySimilar}
+          accessibilityLabel="Play similar songs when the queue ends"
+          trackColor={{ false: colors.input, true: colors.accent }}
+          thumbColor={colors.white}
         />
       </View>
 
@@ -159,12 +194,17 @@ export function QueueScreen() {
             <Pressable
               onPress={() => playerService.setShuffle(shuffle !== 'on')}
               accessibilityRole="button"
-              accessibilityLabel={shuffle === 'on' ? 'Turn shuffle off' : 'Turn shuffle on for upcoming songs'}
+              accessibilityLabel={
+                shuffle === 'on' ? 'Turn shuffle off' : 'Turn shuffle on for upcoming songs'
+              }
               style={{ paddingVertical: 4 }}
             >
               <Text
                 variant="caption"
-                style={{ color: shuffle === 'on' ? colors.accent : colors.textMuted, fontWeight: '700' }}
+                style={{
+                  color: shuffle === 'on' ? colors.accent : colors.textMuted,
+                  fontWeight: '700',
+                }}
               >
                 {shuffle === 'on' ? 'Shuffle on' : 'Shuffle'}
               </Text>
@@ -223,8 +263,7 @@ export function QueueScreen() {
                         (candidate, candidateIndex) =>
                           candidateIndex > live.currentIndex && candidate.id === item.id
                       );
-                      const removed =
-                        index >= 0 ? playerService.removeFromQueue(index) : false;
+                      const removed = index >= 0 ? playerService.removeFromQueue(index) : false;
                       toast(
                         removed ? 'Removed from queue' : 'That song is no longer in the queue',
                         removed ? 'success' : 'default'
@@ -238,7 +277,7 @@ export function QueueScreen() {
                       absoluteIndex < queue.length - 1
                         ? () => playerService.reorderQueue(absoluteIndex, absoluteIndex + 1)
                         : undefined,
-                  })
+                  });
                 }}
                 hitSlop={8}
                 accessibilityRole="button"
@@ -270,29 +309,30 @@ export function QueueScreen() {
               <Text variant="micro" style={{ marginBottom: spacing.xs }}>
                 PLAYED
               </Text>
-              {played.slice(-5).reverse().map((track, index) => (
-                <Pressable
-                  key={`played-${track.id}-${index}`}
-                  onPress={() => void playerService.jumpToQueueIndex(currentIndex - 1 - index)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Play ${track.title} again`}
-                  style={({ pressed }) => ({
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: spacing.sm,
-                    paddingVertical: 6,
-                    opacity: pressed ? 0.55 : 0.5,
-                  })}
-                >
-                  <Ionicons name="time-outline" size={16} color={colors.textMuted} />
-                  <Text variant="small" numberOfLines={1} style={{ flex: 1 }}>
-                    {track.title}
-                  </Text>
-                  <Text variant="caption">
-                    {track.artists[0]?.name ?? ''}
-                  </Text>
-                </Pressable>
-              ))}
+              {played
+                .slice(-5)
+                .reverse()
+                .map((track, index) => (
+                  <Pressable
+                    key={`played-${track.id}-${index}`}
+                    onPress={() => void playerService.jumpToQueueIndex(currentIndex - 1 - index)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Play ${track.title} again`}
+                    style={({ pressed }) => ({
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: spacing.sm,
+                      paddingVertical: 6,
+                      opacity: pressed ? 0.55 : 0.5,
+                    })}
+                  >
+                    <Ionicons name="time-outline" size={16} color={colors.textMuted} />
+                    <Text variant="small" numberOfLines={1} style={{ flex: 1 }}>
+                      {track.title}
+                    </Text>
+                    <Text variant="caption">{track.artists[0]?.name ?? ''}</Text>
+                  </Pressable>
+                ))}
             </View>
           ) : null
         }

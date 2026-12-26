@@ -9,6 +9,7 @@ import type {
   CanonicalPlaylist,
   CanonicalTrack,
 } from '@sinc/shared';
+import { normalizeText, scoreEntityName } from '@sinc/shared';
 import { ProviderError, providerFetchJson } from './http';
 import { createRateLimiter } from './rateLimit';
 
@@ -61,6 +62,7 @@ interface DeezerAlbum {
   release_date?: string;
   nb_tracks?: number;
   record_type?: string;
+  genre_id?: number;
   fans?: number;
   artist?: DeezerArtist;
 }
@@ -237,6 +239,72 @@ async function fetchDeezerAlbums(artistId: string): Promise<DeezerAlbum[]> {
   return fetchPaged<DeezerAlbum>(`/artist/${encodeURIComponent(artistId)}/albums?limit=25`);
 }
 
+/** The same name, give or take spelling, a leading "The" or a known alias. */
+const SAME_ARTIST_NAME_SCORE = 97;
+const ARTIST_CACHE_MS = 10 * 60 * 1000;
+const MAX_CACHED_LOOKUPS = 200;
+const lookups = new Map<string, { at: number; value: Promise<unknown> }>();
+
+/**
+ * Home asks for the same artist's songs, albums and similar songs from several
+ * rails at once. They share one request, and a failed one is not remembered.
+ */
+function remembered<T>(key: string, load: () => Promise<T>): Promise<T> {
+  const cached = lookups.get(key);
+  if (cached && Date.now() - cached.at < ARTIST_CACHE_MS) return cached.value as Promise<T>;
+  lookups.delete(key);
+  if (lookups.size >= MAX_CACHED_LOOKUPS) {
+    const oldest = lookups.keys().next().value;
+    if (oldest !== undefined) lookups.delete(oldest);
+  }
+  const value = load();
+  lookups.set(key, { at: Date.now(), value });
+  value.catch(() => {
+    if (lookups.get(key)?.value === value) lookups.delete(key);
+  });
+  return value;
+}
+
+/** Clears remembered artist lookups; used by tests. */
+export function resetDeezerArtistLookups(): void {
+  lookups.clear();
+}
+
+/**
+ * Finds the artist a name belongs to. Deezer does not support the
+ * `artist:"name"` search syntax: it matches the word "artist" instead and
+ * returns unrelated songs, so everything by-artist goes through this id.
+ */
+function resolveArtist(name: string): Promise<DeezerArtist | null> {
+  const key = normalizeText(name);
+  if (!key) return Promise.resolve(null);
+  return remembered(`artist:${key}`, async () => {
+    const found = await fetchPaged<DeezerArtist>(
+      `/search/artist?q=${encodeURIComponent(name)}&limit=15`
+    );
+    let best: { artist: DeezerArtist; score: number } | null = null;
+    for (const artist of found) {
+      if (!artist.id || !artist.name) continue;
+      const score = scoreEntityName(name, artist.name);
+      // "The Weeknd & ROSALÍA" may stand for The Weeknd, but "Abu" is not "Abu Ali".
+      const leadsTheName = key.startsWith(`${normalizeText(artist.name)} `);
+      if (score < SAME_ARTIST_NAME_SCORE && !leadsTheName) continue;
+      const better =
+        !best ||
+        score > best.score ||
+        (score === best.score && (artist.nb_fan ?? 0) > (best.artist.nb_fan ?? 0));
+      if (better) best = { artist, score };
+    }
+    return best?.artist ?? null;
+  });
+}
+
+function albumsOf(artist: DeezerArtist): Promise<DeezerAlbum[]> {
+  return remembered(`albums:${artist.id}`, () =>
+    fetchPaged<DeezerAlbum>(`/artist/${artist.id}/albums?limit=50`)
+  );
+}
+
 export const deezer = {
   async searchTracks(
     query: string,
@@ -330,18 +398,63 @@ export const deezer = {
     return tracks.map(toTrack);
   },
 
-  /** Best-effort genre id for an artist via their most popular track. */
+  /** The genre most of an artist's albums are filed under. */
   async genreForArtist(name: string): Promise<number | null> {
     try {
-      const json = await deezerFetchJson<Paged<DeezerTrack & { genre_id?: number }> & ErrorPayload>(
-        `${BASE_URL}/search/track?q=${encodeURIComponent(`artist:"${name}"`)}&limit=1`
-      );
-      if (json.error) throw deezerError(json.error);
-      const track = json.data?.[0];
-      return track?.genre_id ?? null;
+      const artist = await resolveArtist(name);
+      if (!artist) return null;
+      const counts = new Map<number, number>();
+      for (const album of await albumsOf(artist)) {
+        const genre = album.genre_id;
+        if (genre && genre > 0) counts.set(genre, (counts.get(genre) ?? 0) + 1);
+      }
+      let best: number | null = null;
+      for (const [genre, count] of counts) {
+        if (best === null || count > (counts.get(best) ?? 0)) best = genre;
+      }
+      return best;
     } catch {
       return null;
     }
+  },
+
+  /** An artist's most played songs, most popular first. */
+  async artistTopTracks(name: string, limit = 25): Promise<CanonicalTrack[]> {
+    const artist = await resolveArtist(name);
+    if (!artist) return [];
+    const top = await remembered(`top:${artist.id}`, () => fetchDeezerTop(String(artist.id)));
+    return top.slice(0, clamp(1, limit, 50)).map(toTrack);
+  },
+
+  /** Songs by this artist and by similar ones, as Deezer's artist radio mixes them. */
+  async artistRadio(name: string, limit = 40): Promise<CanonicalTrack[]> {
+    const artist = await resolveArtist(name);
+    if (!artist) return [];
+    const radio = await remembered(`radio:${artist.id}`, () =>
+      fetchPaged<DeezerTrack>(`/artist/${artist.id}/radio?limit=40`)
+    );
+    return radio.slice(0, clamp(1, limit, 40)).map(toTrack);
+  },
+
+  /** Artists that listeners of this one also play. */
+  async relatedArtists(name: string, limit = 20): Promise<CanonicalArtist[]> {
+    const artist = await resolveArtist(name);
+    if (!artist) return [];
+    const related = await remembered(`related:${artist.id}`, () =>
+      fetchPaged<DeezerArtist>(`/artist/${artist.id}/related?limit=20`)
+    );
+    return related.slice(0, clamp(1, limit, 20)).map(toArtist);
+  },
+
+  /** An artist's albums and singles, newest first. */
+  async artistReleases(name: string, limit = 25): Promise<CanonicalAlbum[]> {
+    const artist = await resolveArtist(name);
+    if (!artist) return [];
+    // This endpoint leaves the artist out because it is implied by the request.
+    return (await albumsOf(artist))
+      .map((album) => toAlbum({ ...album, artist: album.artist ?? artist }))
+      .sort((a, b) => (b.releaseDate ?? '').localeCompare(a.releaseDate ?? ''))
+      .slice(0, clamp(1, limit, 50));
   },
 
   async searchAlbums(

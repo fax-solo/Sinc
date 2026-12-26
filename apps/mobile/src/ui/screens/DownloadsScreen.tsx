@@ -20,6 +20,7 @@ import { ConfirmDialog, toast } from '../components/Overlays';
 import { EmptyState, Pill } from '../components/State';
 import { colors, radii, spacing } from '../theme';
 import {
+  downloadFileName,
   isDownloadInProgress,
   recordAllowsEngine,
   recordRequestType,
@@ -667,7 +668,7 @@ function DownloadAssetsPanel({
   const canvas = record.canvasAsset;
   const lyricsPending = isPendingAsset(lyrics?.state);
   const canvasPending = isPendingAsset(canvas?.state);
-  const extension = record.localUri?.split('?')[0]?.split('.').pop()?.toUpperCase();
+  const extension = downloadFileName(record)?.split('.').pop()?.toUpperCase();
   const audioInfo: OptionalAssetInfo = {
     state:
       record.phase === 'completed' && record.localUri

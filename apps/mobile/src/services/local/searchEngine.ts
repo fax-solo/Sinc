@@ -19,6 +19,11 @@ import type {
   CanonicalPlaylist,
   CanonicalTrack,
   ProviderOutcome,
+  RankedArtist,
+  RankedNamedEntity,
+  RankedTrack,
+  SearchIntent,
+  TopResult,
   TopResultCandidate,
 } from '@sinc/shared';
 import {
@@ -34,6 +39,7 @@ import {
   isSuccessStatus,
   normalizeText,
   planSearch,
+  rankArtistsForQuery,
   rankNamedEntities,
   scorePlaylist,
   selectTopResult,
@@ -47,19 +53,25 @@ import { deduplicateArtists } from './artistIdentity';
 import type { SearchResults, SearchType } from './searchTypes';
 import { callList, resetSearchProviderInFlight, summarizeOutcomes } from './searchProviders';
 import {
+  artistCandidates,
+  artistRelevance,
   correctionCandidates,
+  entityPositionOf,
   hasMoreFor,
   metaFor,
   poolFromOutcomes,
   rankTracks,
   respondedEmpty,
   trackProviderPositionOf,
+  trackRelevance,
   uniqueById,
 } from './searchHeuristics';
 
 const DEFAULT_LIMIT = 25;
 const MIN_FETCH_LIMIT = 25;
 const PROVIDER_TIMEOUT_MS = 4500;
+/** Popularity assumed when nothing is known, as for albums and playlists. */
+const UNKNOWN_PROMINENCE = 0.2;
 
 /**
  * Category-specific relevance floors. Rows below them are not "results":
@@ -102,6 +114,13 @@ function matchesCorrection(correction: QueryCorrection | null, texts: string[]):
   return texts.some((text) => normalizeText(text) === target);
 }
 
+export interface SearchTaste {
+  /** 0..1: how much the listener plays this artist. */
+  of: (artistName: string) => number;
+  /** The listener's artists, offered even when no provider returns them. */
+  artists: CanonicalArtist[];
+}
+
 export interface SearchEngineOptions {
   page?: number;
   limit?: number;
@@ -118,6 +137,8 @@ export interface SearchEngineOptions {
   vocabulary?: () => Iterable<string>;
   /** How much popularity may lift a relevant result (default 0.35). */
   popularityWeight?: number;
+  /** What the listener plays; omitted when personalization is off. */
+  taste?: SearchTaste;
   /**
    * Progressive results: called with a ranked partial each time a provider
    * group settles. Only useful on page 1; the final result follows.
@@ -127,6 +148,68 @@ export interface SearchEngineOptions {
 
 export * from './searchProviders';
 export * from './searchHeuristics';
+
+/** The one entity shown on top, chosen among the best row of every category. */
+function pickTop(
+  intent: SearchIntent,
+  tasteOf: SearchTaste['of'] | undefined,
+  leaders: {
+    track?: RankedTrack;
+    artist?: RankedArtist;
+    album?: RankedNamedEntity<CanonicalAlbum>;
+    playlist?: RankedNamedEntity<CanonicalPlaylist>;
+  }
+): TopResult | null {
+  const topCandidates: TopResultCandidate[] = [];
+  const trackLeader = leaders.track;
+  if (trackLeader) {
+    topCandidates.push({
+      type: 'track' as const,
+      id: trackLeader.track.id,
+      title: trackLeader.track.title,
+      subtitle: trackLeader.track.artists[0]?.name,
+      score: trackLeader.baseScore,
+      relevance: trackRelevance(trackLeader),
+      prominence:
+        (trackLeader.hitLevel ?? UNKNOWN_PROMINENCE) +
+        0.3 * (tasteOf?.(trackLeader.track.artists[0]?.name ?? '') ?? 0),
+    });
+  }
+  const artistLeader = leaders.artist;
+  if (artistLeader) {
+    topCandidates.push({
+      type: 'artist' as const,
+      id: artistLeader.item.id,
+      title: artistLeader.item.name,
+      score: artistLeader.baseScore,
+      relevance: artistRelevance(artistLeader),
+      prominence: artistLeader.prominence,
+    });
+  }
+  const albumLeader = leaders.album;
+  if (albumLeader) {
+    topCandidates.push({
+      type: 'album' as const,
+      id: albumLeader.item.id,
+      title: albumLeader.item.title,
+      subtitle: albumLeader.item.artist?.name,
+      score: albumLeader.baseScore,
+      prominence: UNKNOWN_PROMINENCE,
+    });
+  }
+  const playlistLeader = leaders.playlist;
+  if (playlistLeader) {
+    topCandidates.push({
+      type: 'playlist' as const,
+      id: playlistLeader.item.id,
+      title: playlistLeader.item.name,
+      subtitle: playlistLeader.item.owner?.name,
+      score: playlistLeader.baseScore,
+      prominence: UNKNOWN_PROMINENCE,
+    });
+  }
+  return selectTopResult(topCandidates, intent);
+}
 
 export async function searchCatalog(
   query: string,
@@ -166,10 +249,10 @@ export async function searchCatalog(
     plan.queries.find((entry) => entry.kind === kind)?.query ?? null;
 
   const needTracks = type === 'all' || type === 'tracks';
-  // While typing, only the selected category is fetched. The All tab starts
-  // with tracks and adds an artist/album request only when the retrieved
-  // evidence clearly points there. A specific tab always gets its category.
-  let needArtists = type === 'artists' || (full && type === 'all');
+  // While typing, the All tab asks for songs and artists, because a few letters
+  // are as likely the start of a name as of a title. Albums are added only when
+  // the songs point there. A specific tab always gets its category.
+  const needArtists = type === 'artists' || type === 'all';
   let needAlbums = type === 'albums' || (full && type === 'all');
   const needPlaylists = type === 'playlists' || (full && type === 'all');
 
@@ -220,14 +303,18 @@ export async function searchCatalog(
         `artists:${suffix}`,
         () => deezer.searchArtists(trimmed, fetchLimit, providerOptions),
         signal
-      ),
-      callList(
-        'audius',
-        `artists:${suffix}`,
-        () => audius.searchArtists(trimmed, fetchLimit, providerOptions),
-        signal
       )
     );
+    if (full || type === 'artists') {
+      artistTasks.push(
+        callList(
+          'audius',
+          `artists:${suffix}`,
+          () => audius.searchArtists(trimmed, fetchLimit, providerOptions),
+          signal
+        )
+      );
+    }
   }
 
   if (needAlbums) {
@@ -268,6 +355,13 @@ export async function searchCatalog(
     );
   }
 
+  const tasteOf = options?.taste?.of;
+  const artistPoolFor = (found: CanonicalArtist[], songs: CanonicalTrack[]): CanonicalArtist[] =>
+    deduplicateArtists(
+      // Suggestions belong on the first page only, or paging repeats them.
+      page === 1 ? artistCandidates(found, trimmed, songs, options?.taste?.artists ?? []) : found
+    );
+
   // Progressive results: every provider group that settles emits a ranked
   // partial, so the UI can paint before the slowest provider answers.
   const partialTracks: ProviderOutcome<CanonicalTrack[]>[] = [];
@@ -282,31 +376,41 @@ export async function searchCatalog(
     const result: SearchResults = {
       providers: summarizeOutcomes(settled),
       partial: hasPartialFailure(settled),
+      interim: true,
     };
+    const leaders: Parameters<typeof pickTop>[2] = {};
     if (needTracks) {
       const ranking = pickRelevant(
-        rankTracks(poolFromOutcomes(partialTracks, nonLatin), trimmed),
+        rankTracks(
+          poolFromOutcomes(partialTracks, nonLatin),
+          trimmed,
+          undefined,
+          options?.popularityWeight,
+          undefined,
+          trackProviderPositionOf(partialTracks),
+          tasteOf
+        ),
         RELEVANCE_FLOOR.tracks,
         hasTextMatch
       );
       if (ranking.weak) result.lowConfidence = true;
       const ranked = ranking.rows.slice(0, limit);
+      leaders.track = ranking.rows[0];
       result.tracks = {
         data: ranked,
         meta: metaFor(page, limit, ranked.length, hasMoreFor(partialTracks, fetchLimit)),
       };
     }
     if (needArtists) {
-      const pool = deduplicateArtists(poolFromOutcomes(partialArtists, nonLatin));
+      const songs = poolFromOutcomes(partialTracks, nonLatin);
+      const pool = artistPoolFor(poolFromOutcomes(partialArtists, nonLatin), songs);
       const ranking = pickRelevant(
-        rankNamedEntities(pool, trimmed, {
-          namesOf: (artist) => [artist.name, ...artist.genres],
-          popularityOf: buildPopularityNormalizer(pool, artistPopularitySignals),
-        }),
+        rankArtistsForQuery(pool, trimmed, { songs, tasteOf }),
         RELEVANCE_FLOOR.artists
       );
       if (ranking.weak) result.lowConfidence = true;
       const ranked = ranking.rows.map((entry) => entry.item).slice(0, limit);
+      leaders.artist = ranking.rows[0];
       result.artists = {
         data: ranked,
         meta: metaFor(page, limit, ranked.length, hasMoreFor(partialArtists, fetchLimit)),
@@ -317,11 +421,13 @@ export async function searchCatalog(
       const ranking = pickRelevant(
         rankNamedEntities(deduplicateAlbums(pool), trimmed, {
           namesOf: (album) => [album.title, album.artist?.name],
+          positionOf: entityPositionOf(partialAlbums),
         }),
         RELEVANCE_FLOOR.albums
       );
       if (ranking.weak) result.lowConfidence = true;
       const ranked = ranking.rows.map((entry) => entry.item).slice(0, limit);
+      leaders.album = ranking.rows[0];
       result.albums = {
         data: ranked,
         meta: metaFor(page, limit, ranked.length, hasMoreFor(partialAlbums, fetchLimit)),
@@ -338,6 +444,7 @@ export async function searchCatalog(
       );
       if (ranking.weak) result.lowConfidence = true;
       const ranked = ranking.rows.map((entry) => entry.item).slice(0, limit);
+      leaders.playlist = ranking.rows[0];
       result.playlists = {
         data: ranked,
         meta: metaFor(page, limit, ranked.length, hasMoreFor(partialPlaylists, fetchLimit)),
@@ -349,6 +456,17 @@ export async function searchCatalog(
       (result.albums?.data.length ?? 0) +
       (result.playlists?.data.length ?? 0);
     if (total === 0) return;
+    // Deezer knows how popular everything is. Before it has answered, any pick
+    // would be a guess that jumps away a moment later.
+    const deezerAnswered = (outcomes: ReadonlyArray<ProviderOutcome<unknown>>): boolean =>
+      outcomes.some((outcome) => outcome.provider === 'deezer');
+    if (
+      (!needTracks || deezerAnswered(partialTracks)) &&
+      (!needArtists || deezerAnswered(partialArtists))
+    ) {
+      const top = pickTop(plan.intent, tasteOf, leaders);
+      if (top) result.topResult = top;
+    }
     onPartial(result);
   };
 
@@ -418,7 +536,8 @@ export async function searchCatalog(
         undefined,
         options?.popularityWeight,
         undefined,
-        stage1ProviderPositionOf
+        stage1ProviderPositionOf,
+        tasteOf
       )
     : [];
   const trackExact = literalTrackRanking.filter(
@@ -431,9 +550,8 @@ export async function searchCatalog(
     hasProviderFailure: categoryFailed(trackOutcomes),
   });
 
-  // Live All tab: when retrieved tracks point at an artist/album rather than
-  // a song title, ask one provider for that entity instead of every provider
-  // for every keystroke.
+  // Live All tab: when the songs point at an album rather than a title, ask
+  // one provider for albums instead of every provider for every keystroke.
   if (!full && type === 'all' && needTracks) {
     const leader = literalTrackRanking[0];
     const evidence = {
@@ -446,19 +564,7 @@ export async function searchCatalog(
       albumScore: leader?.features.albumMatch ? 1 : 0,
     };
     const liveIntent = inferLiveEntityIntent(plan, evidence);
-    if (liveIntent === 'artist' && !needArtists) {
-      needArtists = true;
-      const extra = await callList(
-        'deezer',
-        `artists:${suffix}`,
-        () => deezer.searchArtists(trimmed, fetchLimit, providerOptions),
-        signal
-      );
-      artistOutcomes.push(extra);
-      partialArtists.push(extra);
-      artistPool.push(...poolFromOutcomes([extra], nonLatin));
-      emitPartial();
-    } else if (liveIntent === 'album' && !needAlbums) {
+    if (liveIntent === 'album' && !needAlbums) {
       needAlbums = true;
       const extra = await callList(
         'deezer',
@@ -500,15 +606,12 @@ export async function searchCatalog(
       )
     : null;
 
-  const dedupedArtistPool = deduplicateArtists(artistPool);
+  const dedupedArtistPool = artistPoolFor(artistPool, trackPool);
   const dedupedAlbumPool = deduplicateAlbums(albumPool);
   const dedupedPlaylistPool = uniqueById(playlistPool);
 
   const literalArtistRanking = needArtists
-    ? rankNamedEntities(dedupedArtistPool, trimmed, {
-        namesOf: (artist) => [artist.name, ...artist.genres],
-        popularityOf: buildPopularityNormalizer(dedupedArtistPool, artistPopularitySignals),
-      })
+    ? rankArtistsForQuery(dedupedArtistPool, trimmed, { songs: trackPool, tasteOf })
     : [];
   const artistQuality = assessCandidateQuality({
     scores: literalArtistRanking.slice(0, 10).map((row) => row.baseScore),
@@ -520,6 +623,7 @@ export async function searchCatalog(
   const literalAlbumRanking = needAlbums
     ? rankNamedEntities(dedupedAlbumPool, trimmed, {
         namesOf: (album) => [album.title, album.artist?.name],
+        positionOf: entityPositionOf(albumOutcomes),
       })
     : [];
   const albumQuality = assessCandidateQuality({
@@ -587,17 +691,21 @@ export async function searchCatalog(
         )
       )
     : null;
-  const fallbackArtistQuery = needArtists
-    ? usableFallback(
-        fallbackFor(
-          artistQuality,
-          artistCorrection,
-          artistPool.map((a) => a.name),
-          artistOutcomes,
-          categoryFailed(artistOutcomes)
+  // While typing, "after dark" must not turn into a search for artists called
+  // "After": only a supported spelling correction is worth a second request.
+  const isTypingInAll = !full && type === 'all';
+  const fallbackArtistQuery =
+    needArtists && !(isTypingInAll && !artistCorrection)
+      ? usableFallback(
+          fallbackFor(
+            artistQuality,
+            artistCorrection,
+            artistPool.map((a) => a.name),
+            artistOutcomes,
+            categoryFailed(artistOutcomes)
+          )
         )
-      )
-    : null;
+      : null;
   const fallbackAlbumQuery = needAlbums
     ? usableFallback(
         fallbackFor(
@@ -664,12 +772,16 @@ export async function searchCatalog(
             () => deezer.searchArtists(fallbackArtistQuery, fetchLimit, providerOptions),
             signal
           ),
-          callList(
-            'audius',
-            `artists:${tasksFor(fallbackArtistQuery)}`,
-            () => audius.searchArtists(fallbackArtistQuery, fetchLimit, providerOptions),
-            signal
-          ),
+          ...(isTypingInAll
+            ? []
+            : [
+                callList(
+                  'audius',
+                  `artists:${tasksFor(fallbackArtistQuery)}`,
+                  () => audius.searchArtists(fallbackArtistQuery, fetchLimit, providerOptions),
+                  signal
+                ),
+              ]),
         ]
       : [];
     const fallbackAlbumTasks = fallbackAlbumQuery
@@ -746,21 +858,22 @@ export async function searchCatalog(
           trackCorrection?.corrected,
           options?.popularityWeight,
           trackCorrection?.confidence,
-          providerPositionOf
+          providerPositionOf,
+          tasteOf
         ),
     RELEVANCE_FLOOR.tracks,
     hasTextMatch
   );
   const rankedTracks = needTracks ? trackRanking.rows.slice(0, limit) : [];
 
-  const finalArtistPool = deduplicateArtists(artistPool);
+  const finalArtistPool = artistPoolFor(artistPool, trackPool);
   const artistRanking = pickRelevant(
     !fallbackArtistQuery && !artistCorrection
       ? literalArtistRanking
-      : rankNamedEntities(finalArtistPool, trimmed, {
-          namesOf: (artist) => [artist.name, ...artist.genres],
+      : rankArtistsForQuery(finalArtistPool, trimmed, {
           correctedQuery: artistCorrection?.corrected,
-          popularityOf: buildPopularityNormalizer(finalArtistPool, artistPopularitySignals),
+          songs: trackPool,
+          tasteOf,
         }),
     RELEVANCE_FLOOR.artists
   );
@@ -775,6 +888,7 @@ export async function searchCatalog(
       : rankNamedEntities(finalAlbumPool, trimmed, {
           namesOf: (album) => [album.title, album.artist?.name],
           correctedQuery: albumCorrection?.corrected,
+          positionOf: entityPositionOf(albumOutcomes),
         }),
     RELEVANCE_FLOOR.albums
   );
@@ -816,47 +930,12 @@ export async function searchCatalog(
     };
   }
 
-  const topCandidates: TopResultCandidate[] = [];
-  const trackLeader = trackRanking.rows[0];
-  if (needTracks && trackLeader) {
-    topCandidates.push({
-      type: 'track' as const,
-      id: trackLeader.track.id,
-      title: trackLeader.track.title,
-      subtitle: trackLeader.track.artists[0]?.name,
-      score: trackLeader.baseScore,
-    });
-  }
-  const artistLeader = artistRanking.rows[0];
-  if (needArtists && artistLeader) {
-    topCandidates.push({
-      type: 'artist' as const,
-      id: artistLeader.item.id,
-      title: artistLeader.item.name,
-      score: artistLeader.baseScore,
-    });
-  }
-  const albumLeader = albumRanking.rows[0];
-  if (needAlbums && albumLeader) {
-    topCandidates.push({
-      type: 'album' as const,
-      id: albumLeader.item.id,
-      title: albumLeader.item.title,
-      subtitle: albumLeader.item.artist?.name,
-      score: albumLeader.baseScore,
-    });
-  }
-  const playlistLeader = playlistRanking.rows[0];
-  if (needPlaylists && playlistLeader) {
-    topCandidates.push({
-      type: 'playlist' as const,
-      id: playlistLeader.item.id,
-      title: playlistLeader.item.name,
-      subtitle: playlistLeader.item.owner?.name,
-      score: playlistLeader.baseScore,
-    });
-  }
-  const topResult = selectTopResult(topCandidates, plan.intent);
+  const topResult = pickTop(plan.intent, tasteOf, {
+    track: needTracks ? trackRanking.rows[0] : undefined,
+    artist: needArtists ? artistRanking.rows[0] : undefined,
+    album: needAlbums ? albumRanking.rows[0] : undefined,
+    playlist: needPlaylists ? playlistRanking.rows[0] : undefined,
+  });
   if (topResult) results.topResult = topResult;
 
   if (needTracks) {

@@ -5,7 +5,7 @@
  * exactly as an unlinked module does on device.
  */
 import type { CanonicalTrack } from '@sinc/shared';
-import type { NativeBridge, NativeHttpModule, NativeYtModule } from './types';
+import type { NativeBridge, NativeHttpModule, NativeHttpResult, NativeYtModule } from './types';
 import { createWebPlayer } from './webPlayer';
 
 function unavailable(method: string): () => Promise<never> {
@@ -14,27 +14,33 @@ function unavailable(method: string): () => Promise<never> {
   };
 }
 
-/** Provider GETs go through the Vite dev server, which has no CORS limits. */
+/** Provider requests go through the Vite dev server, which has no CORS limits. */
+async function viaDevServer(request: Record<string, unknown>): Promise<NativeHttpResult> {
+  const response = await fetch('/__sinc/http', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+  });
+  if (!response.ok) throw new Error(await response.text());
+  return response.json();
+}
+
 const http: NativeHttpModule = {
   available: () => true,
-  get: async (url, userAgent, accept, timeoutMs, headers) => {
-    const response = await fetch('/__sinc/http', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url, userAgent, accept, timeoutMs, headers }),
-    });
-    if (!response.ok) throw new Error(await response.text());
-    return response.json();
-  },
+  get: (url, userAgent, accept, timeoutMs, headers) =>
+    viaDevServer({ url, userAgent, accept, timeoutMs, headers }),
+  post: (url, userAgent, accept, timeoutMs, headers, body) =>
+    viaDevServer({ url, userAgent, accept, timeoutMs, headers, body }),
 };
 
 /**
- * yt-dlp cannot run here, so playback resolves to the catalog's 30-second
- * preview. The duration is reported as 0 (unknown) because the resolver
+ * yt-dlp cannot run here, so when the quick lookup finds no full song, playback
+ * falls back to the catalog's 30-second preview. The duration is reported as 0 (unknown) because the resolver
  * rejects sources it knows are short.
  */
 const yt: NativeYtModule = {
   available: () => true,
+  previewOnly: true,
   resolveByQuery: async (artist, title, durationMs) => {
     // Lazy: the provider layer itself imports this bridge.
     const { resolvePreviewUrl } = await import('../providers/preview');

@@ -20,6 +20,13 @@ export interface TopResultCandidate {
   subtitle?: string;
   /** Raw score from this category's own ranking (not comparable across types). */
   score: number;
+  /**
+   * 0..1 worldwide popularity (or the listener's own taste). When known, it
+   * decides between equally good name matches: "bad b" is Bad Bunny.
+   */
+  prominence?: number;
+  /** 0..1 name match, when the category's raw score does not express it. */
+  relevance?: number;
 }
 
 export interface TopResult {
@@ -74,7 +81,13 @@ export function selectTopResult(
   const scored = candidates
     .filter((candidate) => candidate.score > 0 && candidate.id)
     .map((candidate) => {
-      const normalized = clamp01(candidate.score / CATEGORY_EXCELLENCE[candidate.type]);
+      const match = clamp01(
+        candidate.relevance ?? candidate.score / CATEGORY_EXCELLENCE[candidate.type]
+      );
+      const normalized =
+        candidate.prominence === undefined
+          ? match
+          : 0.5 * match + 0.5 * clamp01(candidate.prominence);
       return {
         ...candidate,
         normalized,
@@ -92,7 +105,9 @@ export function selectTopResult(
   const first = scored[0];
   if (!first || first.adjusted < MIN_CONFIDENCE) return null;
   const second = scored[1];
-  if (second && first.adjusted < second.adjusted * LEAD_RATIO) return null;
+  // Without popularity two close names are a coin toss, so neither is promoted.
+  const isDecided = first.prominence !== undefined && second?.prominence !== undefined;
+  if (second && !isDecided && first.adjusted < second.adjusted * LEAD_RATIO) return null;
   return {
     type: first.type,
     id: first.id,

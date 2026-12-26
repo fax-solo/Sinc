@@ -1,7 +1,7 @@
 /**
  * Flattens infinite-query pages into one SearchResults, keeping ids unique.
  *
- * Query-level metadata (`correction`, `lowConfidence`) is owned by the query,
+ * Query-level metadata (`correction`, `lowConfidence`, `topResult`) is owned by the query,
  * so the first page's values are preserved and later pages can never erase
  * them. Provider statuses, partial flags and failure flags are aggregated.
  */
@@ -62,5 +62,8 @@ export function mergeSearchPages(pages: SearchResults[]): SearchResults | undefi
     // First page wins: these describe the query itself.
     ...(first.correction ? { correction: first.correction } : {}),
     ...(first.lowConfidence ? { lowConfidence: true } : {}),
+    ...(first.intent ? { intent: first.intent } : {}),
+    ...(first.topResult ? { topResult: first.topResult } : {}),
+    ...(first.interim ? { interim: true } : {}),
   };
 }

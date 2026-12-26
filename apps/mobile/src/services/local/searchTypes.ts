@@ -68,6 +68,8 @@ export interface SearchResults {
     subtitle?: string;
     confidence: number;
   };
+  /** Providers are still answering; the final result follows. */
+  interim?: boolean;
   /** At least one provider succeeded and at least one failed. */
   partial?: boolean;
   /** Every provider failed: the UI must show an error, not an empty state. */

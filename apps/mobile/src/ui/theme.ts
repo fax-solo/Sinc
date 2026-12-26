@@ -140,4 +140,4 @@ export const pageGutter = 20;
 /** Height of the tab bar, excluding the device safe-area inset. */
 export const tabBarHeight = 58;
 /** Height of the mini player, excluding the tab bar. */
-export const miniPlayerHeight = 58;
+export const miniPlayerHeight = 64;

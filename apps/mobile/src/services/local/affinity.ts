@@ -50,6 +50,11 @@ export interface AffinityEvidence {
   seedArtistNames?: string[];
   /** tracks from the session's recent plays (fresh, recency-dated evidence). */
   recentTracks?: CanonicalTrack[];
+  /**
+   * Dated plays and skips per artist. Totals alone cannot tell this week from
+   * last year, so an old favourite would lead forever.
+   */
+  recentEvents?: ReadonlyArray<{ artistName?: string; eventType: string; timestamp: number }>;
   /** track objects seen on device, for resolving thumb targets. */
   knownTracks: Map<string, CanonicalTrack>;
   nowMs: number;
@@ -67,6 +72,7 @@ export interface ArtistAffinity {
 }
 
 interface ArtistBucket {
+  name: string;
   evidence: number;
   lastAtMs: number;
   familiar: boolean;
@@ -81,7 +87,10 @@ function bump(
 ): void {
   const trimmed = name.trim();
   if (!trimmed) return;
-  const bucket = artists.get(trimmed) ?? {
+  // "SZA" and "Sza" are one artist; the first spelling seen is the one shown.
+  const key = trimmed.toLowerCase();
+  const bucket = artists.get(key) ?? {
+    name: trimmed,
     evidence: 0,
     lastAtMs: 0,
     familiar: false,
@@ -89,13 +98,36 @@ function bump(
   bucket.evidence += delta;
   if (lastAtMs > bucket.lastAtMs) bucket.lastAtMs = lastAtMs;
   bucket.familiar = bucket.familiar || familiar;
-  artists.set(trimmed, bucket);
+  artists.set(key, bucket);
 }
 
 function recencyFor(lastAtMs: number, nowMs: number): number {
   if (!lastAtMs) return NEUTRAL_RECENCY;
   const ageDays = Math.max(0, (nowMs - lastAtMs) / (24 * 60 * 60 * 1000));
   return Math.pow(0.5, ageDays / RECENCY_HALF_LIFE_DAYS);
+}
+
+/** What each dated event says about the artist. Everything else is neutral. */
+const RECENT_EVENT_WEIGHTS: Record<string, number> = {
+  track_completed: 1,
+  track_replayed: 0.5,
+  track_liked: 2,
+  playlist_add: 1,
+  track_skipped: -0.7,
+};
+/** How much the last few weeks count next to the all-time totals. */
+const RECENT_SHARE = 1.2;
+
+function recentListening(evidence: AffinityEvidence): Map<string, number> {
+  const recent = new Map<string, number>();
+  for (const event of evidence.recentEvents ?? []) {
+    const weight = RECENT_EVENT_WEIGHTS[event.eventType];
+    const key = event.artistName?.trim().toLowerCase();
+    if (!weight || !key) continue;
+    const decayed = weight * recencyFor(event.timestamp, evidence.nowMs);
+    recent.set(key, (recent.get(key) ?? 0) + decayed);
+  }
+  return recent;
 }
 
 export function computeArtistAffinity(
@@ -158,12 +190,19 @@ export function computeArtistAffinity(
 
   // 7) Rank and shape.
   const hiddenLower = new Set((signals?.hiddenArtistNames ?? []).map((h) => h.toLowerCase()));
+  const recent = recentListening(evidence);
   const result: ArtistAffinity[] = [];
-  for (const [name, bucket] of buckets) {
+  for (const [key, bucket] of buckets) {
+    const name = bucket.name;
     if (hiddenLower.has(name.toLowerCase())) continue;
     const recency = recencyFor(bucket.lastAtMs, nowMs);
     const adjusted = Math.max(0, bucket.evidence) * (0.4 + 0.6 * recency);
-    const score = Math.log1p(adjusted);
+    const lately = recent.get(key) ?? 0;
+    // Mostly skipped lately pulls an artist down as strongly as playing lifts.
+    const score = Math.max(
+      0,
+      Math.log1p(adjusted) + RECENT_SHARE * Math.sign(lately) * Math.log1p(Math.abs(lately))
+    );
     result.push({
       name,
       score,

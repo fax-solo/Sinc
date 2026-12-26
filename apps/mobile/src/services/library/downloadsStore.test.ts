@@ -19,6 +19,7 @@ import {
   resetDirectSourceMissCache,
   resetDownloadQueueForTests,
   normalizePersistedDownloads,
+  handleConnectionChange,
 } from './downloadsStore';
 import { useDownloadPreferences } from './downloadPreferences';
 
@@ -359,6 +360,143 @@ describe('downloadsStore (local)', () => {
     await first;
     const full = useDownloadsStore.getState().downloads;
     expect(full.filter((d) => d.track.id === 'itunes:9')).toHaveLength(1);
+  });
+
+  describe('sources, connection and recovery', () => {
+    const rejected = (code: string) => Object.assign(new Error('refused'), { code });
+    const row = (id: string) => useDownloadsStore.getState().getDownload(id);
+
+    it('tries up to two more uploads after a refused one', async () => {
+      ytMock.download
+        .mockRejectedValueOnce(rejected('AUDIO_MISMATCH'))
+        .mockRejectedValueOnce(rejected('SOURCE_REJECTED'));
+      await useDownloadsStore.getState().downloadTrack(track('itunes:third'));
+      expect(ytMock.download).toHaveBeenCalledTimes(3);
+      expect(row('itunes:third')?.phase).toBe('completed');
+    });
+
+    it('stops after three refused uploads', async () => {
+      for (let i = 0; i < 3; i += 1) {
+        ytMock.download.mockRejectedValueOnce(rejected('SOURCE_REJECTED'));
+      }
+      await useDownloadsStore.getState().downloadTrack(track('itunes:none'));
+      expect(ytMock.download).toHaveBeenCalledTimes(3);
+      expect(row('itunes:none')).toMatchObject({
+        phase: 'failed',
+        failureCategory: 'DURATION_MISMATCH',
+      });
+    });
+
+    it('downloads without the preview when its provider is down, and says so', async () => {
+      previewMock.mockRejectedValue(rejected('PREVIEW_FETCH_FAILED'));
+      await useDownloadsStore.getState().downloadTrack(track('itunes:no-preview'));
+      expect(previewMock).toHaveBeenCalledTimes(2);
+      expect(row('itunes:no-preview')).toMatchObject({
+        phase: 'completed',
+        verificationStatus: 'unverified',
+        verificationReason: expect.stringContaining('could not be reached'),
+      });
+    });
+
+    it('gives up on unreachable lookups while the device is online', async () => {
+      const id = 'itunes:unreachable';
+      for (let i = 0; i < 6; i += 1) {
+        ytMock.download.mockRejectedValueOnce(
+          new Error('Network was unreachable during the source lookup')
+        );
+      }
+      await useDownloadsStore.getState().downloadTrack(track(id));
+      for (let i = 0; i < 5; i += 1) {
+        expect(row(id)).toMatchObject({ phase: 'source', networkWaits: i + 1 });
+        await useDownloadsStore.getState().resumeWaiting();
+      }
+      expect(row(id)?.phase).toBe('failed');
+      expect(row(id)?.error).toMatch(/check your internet/i);
+      expect(ytMock.download).toHaveBeenCalledTimes(6);
+
+      // A tap starts over instead of failing on the spent count.
+      await useDownloadsStore.getState().retryDownload(row(id)!.jobId);
+      expect(row(id)?.phase).toBe('completed');
+    });
+
+    it('resumes a download paused by lost Wi-Fi, also after a restart', async () => {
+      const id = 'itunes:wifi';
+      findArchive.mockResolvedValue({
+        url: 'https://archive.org/download/x/wifi.mp3',
+        provider: 'archive',
+        mimeType: 'audio/mpeg',
+      });
+      const gates = holdDirectDownloads();
+      const first = useDownloadsStore.getState().downloadTrack(track(id));
+      await vi.waitFor(() => expect(downloaderMock.download).toHaveBeenCalledTimes(1));
+      const { jobId } = row(id)!;
+      try {
+        await handleConnectionChange({ isConnected: false });
+        expect(useDownloadsStore.getState().pausedIds.has(jobId)).toBe(true);
+        expect(row(id)?.pausedForPolicy).toBe(true);
+        gates.get(jobId)!.reject(rejected('DOWNLOAD_CANCELLED'));
+        await first;
+
+        // Restart: only what was persisted survives.
+        const saved = normalizePersistedDownloads(
+          JSON.parse(JSON.stringify(useDownloadsStore.getState().downloads))
+        );
+        resetDownloadQueueForTests();
+        useDownloadsStore.setState({ downloads: saved, pausedIds: new Set([jobId]) });
+        await useDownloadsStore.getState().resumeInFlight();
+        expect(downloaderMock.download).toHaveBeenCalledTimes(1);
+
+        const resumed = handleConnectionChange({ isConnected: true, type: 'wifi' });
+        await vi.waitFor(() => expect(downloaderMock.download).toHaveBeenCalledTimes(2));
+        // The old partial file cannot be trusted after a restart.
+        expect(downloaderMock.download.mock.calls[1]?.[5]).toBe(false);
+        completeDownload(gates, jobId);
+        await resumed;
+        expect(row(id)?.phase).toBe('completed');
+        expect(row(id)?.pausedForPolicy).toBeUndefined();
+      } finally {
+        await handleConnectionChange({ isConnected: true, type: 'wifi' });
+      }
+    });
+
+    it('never resumes a download the user paused', async () => {
+      const t = track('itunes:user-pause');
+      const jobId = jobIdForTrack(t);
+      useDownloadsStore.setState({
+        downloads: [{ jobId, track: t, phase: 'transfer', progress: 5, createdAt: 1 }],
+        pausedIds: new Set([jobId]),
+      });
+      await handleConnectionChange({ isConnected: false });
+      await handleConnectionChange({ isConnected: true, type: 'wifi' });
+      await useDownloadsStore.getState().resumeInFlight();
+      expect(useDownloadsStore.getState().pausedIds.has(jobId)).toBe(true);
+      expect(ytMock.download).not.toHaveBeenCalled();
+    });
+
+    it('saves lyrics and Canvas for a download recovered after a crash', async () => {
+      const t = track('itunes:recovered');
+      useDownloadsStore.setState({
+        downloads: [
+          {
+            jobId: jobIdForTrack(t),
+            track: t,
+            phase: 'publishing',
+            progress: 99,
+            createdAt: 1,
+            requestedAssets: { lyrics: true, canvas: true },
+            lyricsAsset: { state: 'waiting' },
+            canvasAsset: { state: 'waiting' },
+          },
+        ],
+      });
+      downloaderMock.recover.mockResolvedValueOnce({ localUri: 'file:///x.mp3', sizeBytes: 1 });
+      await useDownloadsStore.getState().resumeInFlight();
+      await vi.waitFor(() => {
+        expect(row(t.id)?.lyricsAsset?.state).toBe('failed');
+        expect(row(t.id)?.canvasAsset?.state).toBe('unavailable');
+      });
+      expect(row(t.id)?.phase).toBe('completed');
+    });
   });
 
   it('caps concurrent transfers at two and marks overflow as queued', async () => {

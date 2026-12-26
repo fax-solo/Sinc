@@ -31,8 +31,6 @@ export function BottomDock({
     <View
       style={{
         backgroundColor: colors.background,
-        borderTopWidth: 1,
-        borderTopColor: colors.borderSoft,
       }}
     >
       <MiniPlayer />

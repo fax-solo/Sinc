@@ -73,6 +73,7 @@ import {
   errorCode,
   httpStatusFromError,
   isAudioMismatchError,
+  isRejectedSourceError,
   isCancelledDownloadError,
   isTransientDownloadError,
   isTransientHttpStatus,
@@ -172,6 +173,13 @@ export interface DownloadRecord {
   attempts?: number;
   /** Epoch ms before which an automatic retry must not start. */
   retryAt?: number;
+  /**
+   * Paused by the app because the network policy forbade it, not by the user.
+   * Persisted so the download still resumes by itself after a restart.
+   */
+  pausedForPolicy?: boolean;
+  /** Times this job waited for a connection although the device was online. */
+  networkWaits?: number;
   /** Whether this task may fall back to the on-device yt-dlp engine. */
   allowEngine?: boolean;
   /**
@@ -190,6 +198,13 @@ export interface DownloadRecord {
   publishedName?: string;
   /** Actual MediaStore URI; preferred over name-based cleanup. */
   publishedUri?: string;
+  /**
+   * App-storage copy still to be deleted: the song already plays from the
+   * identical public copy in `localUri` (see storedCopies.ts).
+   */
+  privateCopy?: string;
+  /** The two copies are not interchangeable, so both are kept. */
+  copiesDiffer?: boolean;
   /**
    * Monotonic attempt counter for this job. A report from a superseded
    * attempt is identifiable instead of being mistaken for the latest one.
@@ -280,6 +295,18 @@ const RETRY_DELAYS_MS = [2_000, 5_000, 15_000] as const;
  * second failure is reported (as unverified/failed) instead of looping.
  */
 const VERIFICATION_RETRY_DELAY_MS = 3_000;
+
+/**
+ * How many other uploads to try after a finished one was refused. Each try is a
+ * full transfer, so this stays small.
+ */
+const MAX_SOURCE_SWITCHES = 2;
+
+/**
+ * Waits (about a minute each) granted to a job whose lookups cannot reach the
+ * network while the device says it is online. After that it fails honestly.
+ */
+const MAX_NETWORK_WAITS = 5;
 
 /**
  * Two transfers at a time matches the native yt-dlp pool. More than that
@@ -470,18 +497,22 @@ function ackNativeJob(jobId: string): void {
 }
 
 async function removeNativeArtifacts(record: DownloadRecord): Promise<void> {
-  const fileName = record.localUri?.split('/').pop() ?? safeFileName(record.track);
+  // Once a song only exists as its public copy, the URI holds no file name.
+  // The app-storage name is derived from the track, as when it was downloaded.
+  const publicOnly = record.localUri?.startsWith('content://') ?? false;
+  const privateUri = record.privateCopy ?? (publicOnly ? undefined : record.localUri);
+  const fileName = privateUri?.split('/').pop() ?? safeFileName(record.track);
   // Never invent a public name: a cancelled job that never published would
   // otherwise delete an unrelated song that happens to share the title.
   const published = record.publishedName;
   const engineSource =
-    record.localUri?.includes('/sinc_yt/') ||
+    privateUri?.includes('/sinc_yt/') ||
     record.provider === 'youtube' ||
     record.provider === 'soundcloud';
   try {
     if (engineSource) {
       await nativeBridge.yt.remove?.(fileName, published, record.publishedUri);
-    } else if (record.localUri) {
+    } else if (privateUri) {
       await nativeBridge.downloader.remove(record.jobId, fileName, published, record.publishedUri);
     } else {
       // The job was cancelled before it recorded a provider. Try both
@@ -502,7 +533,7 @@ async function removeNativeArtifacts(record: DownloadRecord): Promise<void> {
  */
 const pendingCleanup = new Map<string, Promise<void>>();
 
-function queueCleanupTask(jobId: string, task: () => Promise<void>): Promise<void> {
+export function queueCleanupTask(jobId: string, task: () => Promise<void>): Promise<void> {
   const previous = pendingCleanup.get(jobId) ?? Promise.resolve();
   const current = previous
     .catch(() => undefined)
@@ -525,6 +556,20 @@ function shortHash(input: string): string {
     hash = (hash * 31 + input.charCodeAt(i)) >>> 0;
   }
   return hash.toString(36).padStart(6, '0').slice(-6);
+}
+
+/** True for a finished file in one of the app's own download folders. */
+export function isPrivateDownloadUri(uri: string): boolean {
+  return uri.startsWith('file://') && /\/(sinc_downloads|sinc_yt)\/[^/]+$/.test(uri);
+}
+
+/** A name with the real extension; a content:// URI does not carry one. */
+export function downloadFileName(
+  record: Pick<DownloadRecord, 'localUri' | 'publishedName'>
+): string | undefined {
+  return record.localUri?.startsWith('content://')
+    ? record.publishedName
+    : record.localUri?.split('?')[0];
 }
 
 export function mimeForLocalUri(uri: string): string {
@@ -564,7 +609,7 @@ function idsOf(items: Array<{ id?: string; track?: { id: string } }>): Set<strin
   return new Set(items.map((i) => i.track?.id ?? i.id).filter((id): id is string => Boolean(id)));
 }
 
-function deriveDownloadedIds(downloads: DownloadRecord[]): Set<string> {
+export function deriveDownloadedIds(downloads: DownloadRecord[]): Set<string> {
   // A completed row with no file is not a usable download. It must remain
   // visible as needing repair instead of being hidden behind the "downloaded"
   // shortcut in every collection screen. A rejected verification is never a
@@ -1003,6 +1048,21 @@ export async function isDeviceOnline(): Promise<boolean> {
   return deviceOnline;
 }
 
+/** Reacts to a network change; exported so the policy can be tested. */
+export async function handleConnectionChange(state: NetInfoStateLike): Promise<void> {
+  const wasReady = connectionParkReason() === null;
+  applyConnectionState(state);
+  const ready = connectionParkReason() === null;
+  if (ready && !wasReady) {
+    await Promise.allSettled([
+      resumePausedForPolicy(),
+      useDownloadsStore.getState().resumeWaiting(),
+    ]);
+  } else if (!ready && wasReady) {
+    await pauseActiveForPolicy();
+  }
+}
+
 function ensureNetListener(): void {
   if (netListenerInstalled) return;
   netListenerInstalled = true;
@@ -1013,24 +1073,30 @@ function ensureNetListener(): void {
       .fetch()
       .then(applyConnectionState)
       .catch(() => undefined);
-    netInfo.addEventListener((state) => {
-      const wasReady = connectionParkReason() === null;
-      applyConnectionState(state);
-      const ready = connectionParkReason() === null;
-      if (ready && !wasReady) {
-        void resumePausedForPolicy();
-        void useDownloadsStore.getState().resumeWaiting();
-      } else if (!ready && wasReady) {
-        void pauseActiveForPolicy();
-      }
-    });
+    netInfo.addEventListener((state) => void handleConnectionChange(state));
   } catch {
     // Connectivity monitoring is best-effort; downloads still work.
   }
 }
 
-/** Jobs paused only because the network policy changed; auto-resumed later. */
-const pausedForPolicy = new Set<string>();
+/** Rows paused only because the network policy changed; auto-resumed later. */
+function policyPausedRecords(): DownloadRecord[] {
+  const { downloads, pausedIds } = useDownloadsStore.getState();
+  return downloads.filter(
+    (record) =>
+      record.pausedForPolicy === true &&
+      pausedIds.has(record.jobId) &&
+      isDownloadInProgress(record.phase)
+  );
+}
+
+function markPausedForPolicy(jobId: string, value: boolean): void {
+  useDownloadsStore.setState((state) => ({
+    downloads: state.downloads.map((record) =>
+      record.jobId === jobId ? { ...record, pausedForPolicy: value || undefined } : record
+    ),
+  }));
+}
 
 /** Stops running transfers when Wi-Fi-only is active and Wi-Fi went away. */
 async function pauseActiveForPolicy(): Promise<void> {
@@ -1044,32 +1110,27 @@ async function pauseActiveForPolicy(): Promise<void> {
       !waitingForConnection.has(record.jobId)
   );
   for (const record of targets) {
-    pausedForPolicy.add(record.jobId);
     try {
-      await store.pauseDownload(record.jobId);
+      const pausing = store.pauseDownload(record.jobId);
+      // pauseDownload records the pause synchronously. Mark it right away: the
+      // process may die before the native side confirms.
+      markPausedForPolicy(record.jobId, true);
+      await pausing;
     } catch {
-      pausedForPolicy.delete(record.jobId);
+      markPausedForPolicy(record.jobId, false);
     }
   }
+  if (policyPausedRecords().length > 0) ensureParkPoller();
 }
 
 /** Resumes only the transfers that this policy paused. */
 async function resumePausedForPolicy(): Promise<void> {
   if (connectionParkReason() !== null) return;
-  const ids = [...pausedForPolicy];
-  pausedForPolicy.clear();
-  for (const jobId of ids) {
-    const store = useDownloadsStore.getState();
-    // A manual resume already happened, or the row finished meanwhile.
-    if (!store.pausedIds.has(jobId)) continue;
-    const record = store.downloads.find((entry) => entry.jobId === jobId);
-    if (!record || record.phase === 'completed' || record.phase === 'failed') continue;
-    try {
-      await store.resumeDownload(jobId);
-    } catch {
-      // Left paused; the user can resume it manually.
-    }
-  }
+  // resumeDownload settles when the transfer does, so waiting for each one
+  // would hold back all the others. The queue already caps how many run.
+  await Promise.allSettled(
+    policyPausedRecords().map((record) => useDownloadsStore.getState().resumeDownload(record.jobId))
+  );
 }
 
 /** Preflight free-space guard. Storage stats are best-effort: when the native
@@ -1138,8 +1199,10 @@ function ensureAppStateResume(): void {
   if (!appState) return;
   try {
     appState.addEventListener('change', (state) => {
-      if (state === 'active' && waitingForConnection.size > 0) {
-        void useDownloadsStore.getState().resumeWaiting();
+      if (state !== 'active') return;
+      if (waitingForConnection.size > 0) void useDownloadsStore.getState().resumeWaiting();
+      if (policyPausedRecords().length > 0) {
+        void refreshConnection().then(() => resumePausedForPolicy());
       }
     });
   } catch {
@@ -1153,14 +1216,16 @@ function ensureParkPoller(): void {
   if (parkPoller != null) return;
   const timer = setInterval(() => {
     // The poller outlives the parked set; disband when everything resumed.
-    if (waitingForConnection.size === 0) {
+    if (waitingForConnection.size === 0 && policyPausedRecords().length === 0) {
       const current = parkPoller;
       parkPoller = null;
       if (current != null) clearInterval(current);
       return;
     }
     void refreshConnection().then((reason) => {
-      if (reason === null) void useDownloadsStore.getState().resumeWaiting();
+      if (reason !== null) return;
+      void useDownloadsStore.getState().resumeWaiting();
+      void resumePausedForPolicy();
     });
   }, 60_000) as unknown as { unref?: () => void };
   // Vitest/Node timers keep the process alive; never let the poller block a test run.
@@ -1207,11 +1272,21 @@ export const useDownloadsStore = create<DownloadsState>()(
           retryAt: undefined,
           error: undefined,
           failureCategory: undefined,
+          // A new file: nothing recorded about earlier copies applies to it.
+          privateCopy: undefined,
+          copiesDiffer: undefined,
           ...patch,
         });
         useDownloadProgressStore.getState().clearProgress(jobId);
         rejectedDirectUrls.delete(jobId);
         ackNativeJob(jobId);
+        // Every way of finishing passes here, including recovery after a crash,
+        // so lyrics and Canvas can no longer stay "waiting". They never hold the
+        // audio queue slot: a slow lookup must not delay the next song.
+        const finished = get().downloads.find((d) => d.jobId === jobId);
+        if (finished?.localUri) {
+          void processOptionalAssets(jobId, finished.track).catch(() => undefined);
+        }
       };
 
       /** Parks a job when the connection or Wi-Fi policy forbids starting it. */
@@ -1445,6 +1520,8 @@ export const useDownloadsStore = create<DownloadsState>()(
               createdAt: Date.now(),
               attempts: carriedAttempts,
               retryAt: undefined,
+              // Only an automatic resume continues the count; a tap starts over.
+              networkWaits: priority === 'resume' ? existing?.networkWaits : undefined,
               allowEngine,
               requestType,
               attemptGeneration: (existing?.attemptGeneration ?? 0) + 1,
@@ -1478,18 +1555,35 @@ export const useDownloadsStore = create<DownloadsState>()(
           let previewUrl: string | null = null;
           let previewResolved = false;
           let forcePreviewRefresh = false;
+          let previewLookupFailed = false;
 
           const ensurePreview = async (): Promise<void> => {
             if (previewResolved) return;
-            try {
-              previewUrl = await resolvePreviewUrl(track, { force: forcePreviewRefresh });
-              previewResolved = true;
-              forcePreviewRefresh = false;
-            } catch (previewErr) {
-              previewUrl = null;
-              throw previewErr;
+            // The preview only verifies the finished file. When its provider is
+            // down the song is still downloaded and labelled as not verified;
+            // a second lookup covers a single dropped request.
+            for (let lookup = 0; lookup < 2; lookup += 1) {
+              try {
+                previewUrl = await resolvePreviewUrl(track, { force: forcePreviewRefresh });
+                previewResolved = true;
+                forcePreviewRefresh = false;
+                previewLookupFailed = false;
+                return;
+              } catch {
+                previewUrl = null;
+                previewLookupFailed = true;
+              }
             }
           };
+
+          /** Says why a file was not verified when the preview was unreachable. */
+          const verificationReasonOf = (
+            status: DownloadVerificationStatus | undefined,
+            reason: string | undefined
+          ): string | undefined =>
+            previewLookupFailed && status !== 'verified'
+              ? 'The preview used to check this song could not be reached'
+              : reason;
 
           /** Runs one full attempt: direct tier first, then yt-dlp. */
           const attempt = async (): Promise<void> => {
@@ -1703,11 +1797,13 @@ export const useDownloadsStore = create<DownloadsState>()(
                     sizeBytes: result.sizeBytes,
                     provider: direct.provider,
                     verificationStatus: result.verificationStatus ?? 'unverified',
-                    verificationReason:
+                    verificationReason: verificationReasonOf(
+                      result.verificationStatus,
                       result.verificationReason ??
-                      (durationValidation.status === 'validation_unverified'
-                        ? durationValidation.message
-                        : undefined),
+                        (durationValidation.status === 'validation_unverified'
+                          ? durationValidation.message
+                          : undefined)
+                    ),
                     publishedName: result.publishedName ?? publicName,
                     publishedUri: result.publishedUri,
                     permission: direct.permission,
@@ -1788,7 +1884,10 @@ export const useDownloadsStore = create<DownloadsState>()(
               sizeBytes: result.sizeBytes ?? 0,
               provider: recordByJobId(jobId)?.provider ?? 'youtube',
               verificationStatus: result.verificationStatus ?? 'unverified',
-              verificationReason: result.verificationReason,
+              verificationReason: verificationReasonOf(
+                result.verificationStatus,
+                result.verificationReason
+              ),
               publishedName: result.publishedName ?? publicFileName(track),
               publishedUri: result.publishedUri,
               permission: enginePermission,
@@ -1803,15 +1902,13 @@ export const useDownloadsStore = create<DownloadsState>()(
             if (stopped()) return;
             if (await parkForConnection(jobId)) return;
             upsert(jobId, { phase: 'source', progress: 0, error: undefined });
+            let sourceSwitches = 0;
             for (let attemptIndex = carriedAttempts; ; attemptIndex += 1) {
               try {
                 await attempt();
                 trackAnalytics('download:complete', track.id, {
                   provider: get().getDownload(track.id)?.provider ?? 'unknown',
                 });
-                // Extras never hold the audio queue slot: a slow lyrics lookup
-                // or Canvas transfer must not delay the next song's download.
-                void processOptionalAssets(jobId, track).catch(() => undefined);
                 return;
               } catch (err) {
                 // A pause/cancel kills the engine process; the newer launch
@@ -1850,11 +1947,14 @@ export const useDownloadsStore = create<DownloadsState>()(
                 }
                 // The source downloaded successfully but its bytes are not
                 // the selected recording. The direct tier already fell through
-                // to the engine; give the engine one fresh candidate, skipping
-                // the rejected direct source entirely. Preview/decode failures
-                // take the retry path below instead: they say nothing about
-                // whether this recording is the right one.
-                if (attemptIndex < 1 && isAudioMismatchError(err)) {
+                // to the engine, which remembers refused uploads and moves on
+                // to its next match. Preview/decode failures take the retry
+                // path below instead: they say nothing about whether this
+                // recording is the right one.
+                if (sourceSwitches < MAX_SOURCE_SWITCHES && isRejectedSourceError(err)) {
+                  sourceSwitches += 1;
+                  // Another upload is not a failed transfer: keep that budget.
+                  attemptIndex -= 1;
                   skipDirectAfterFingerprint = true;
                   directSourceRejected = true;
                   resumeNext = false;
@@ -1906,12 +2006,18 @@ export const useDownloadsStore = create<DownloadsState>()(
                 // auto-resumes when the link is back (reconnect event, the
                 // park poller, next launch via resumeInFlight).
                 const parkReason = await refreshConnection();
-                if (parkReason || isUnreachableNetworkError(err)) {
+                const unreachable = isUnreachableNetworkError(err);
+                const networkWaits = recordByJobId(jobId)?.networkWaits ?? 0;
+                // Really offline: wait as long as it takes. Online but the
+                // lookup cannot get through: only a few times, or one song
+                // would search again every minute forever.
+                if (parkReason || (unreachable && networkWaits < MAX_NETWORK_WAITS)) {
                   waitingForConnection.add(jobId);
                   upsert(jobId, {
                     phase: 'source',
                     error: parkReason ?? 'Waiting for connection…',
                     retryAt: undefined,
+                    networkWaits: parkReason ? undefined : networkWaits + 1,
                   });
                   useDownloadProgressStore.getState().setSpeed(jobId, null);
                   ensureParkPoller();
@@ -1922,6 +2028,7 @@ export const useDownloadsStore = create<DownloadsState>()(
                 // The attempt count and retry deadline are persisted, so a
                 // process death during the wait does not reset or skip it.
                 if (
+                  !unreachable &&
                   attemptIndex < RETRY_DELAYS_MS.length &&
                   (failureCategory === 'DOWNLOAD_FAILED' ||
                     failureCategory === 'NETWORK_INTERRUPTED' ||
@@ -1990,6 +2097,7 @@ export const useDownloadsStore = create<DownloadsState>()(
             const pausedIds = new Set(get().pausedIds);
             pausedIds.add(jobId);
             set({ pausedIds });
+            if (record.pausedForPolicy) upsert(jobId, { pausedForPolicy: undefined });
           }
           if (wasQueued) return;
           try {
@@ -2015,7 +2123,9 @@ export const useDownloadsStore = create<DownloadsState>()(
           if (interrupted) await interrupted;
           if (get().pausedIds.has(jobId)) return;
           await get().downloadTrack(record.track, {
-            resumePart: true,
+            // After a restart the source of the partial file is unknown, and
+            // continuing it from another upload would mix two recordings.
+            resumePart: sessionAttemptedJobs.has(jobId),
             priority: 'resume',
             allowEngine: recordAllowsEngine(record),
             requestType: recordRequestType(record),
@@ -2220,6 +2330,14 @@ export const useDownloadsStore = create<DownloadsState>()(
                 requestType: recordRequestType(record),
               })
             );
+          }
+          // Downloads the app paused for lack of Wi-Fi before the restart. This
+          // also runs while the store itself is still being created, so let that
+          // finish before reading it from outside.
+          await Promise.resolve();
+          if (policyPausedRecords().length > 0) {
+            ensureParkPoller();
+            if ((await refreshConnection()) === null) pendingResumes.push(resumePausedForPolicy());
           }
           await Promise.allSettled(pendingResumes);
         },

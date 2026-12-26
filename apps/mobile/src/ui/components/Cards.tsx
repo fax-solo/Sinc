@@ -1,30 +1,48 @@
 import { memo, type ComponentProps, type ReactNode } from 'react';
-import { Image, Pressable, ScrollView, View, type StyleProp, type ViewStyle } from 'react-native';
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  View,
+  type StyleProp,
+  type ViewStyle,
+} from 'react-native';
 import { LinearGradient } from 'react-native-linear-gradient';
 import Ionicons from '@react-native-vector-icons/ionicons';
-import { artworkUrl } from '../../api/artwork';
 import { colors, radii, spacing } from '../theme';
 import { Text } from './Text';
 import { Artwork } from './Artwork';
-import { RoundPlayButton } from './Buttons';
+import { Springy } from './Motion';
+import { RecordDisc } from './Record';
 
 export function SectionRail({
   children,
   contentContainerStyle,
+  bleed = 0,
 }: {
   children: ReactNode;
   contentContainerStyle?: StyleProp<ViewStyle>;
+  /** Page gutter to scroll through, so cards leave at the screen's edge. */
+  bleed?: number;
 }) {
   return (
     <ScrollView
       horizontal
       showsHorizontalScrollIndicator={false}
-      contentContainerStyle={[{ gap: spacing.sm, paddingRight: spacing.lg }, contentContainerStyle]}
+      style={{ marginHorizontal: -bleed }}
+      contentContainerStyle={[
+        { gap: spacing.sm, paddingLeft: bleed, paddingRight: spacing.lg },
+        contentContainerStyle,
+      ]}
     >
       {children}
     </ScrollView>
   );
 }
+
+/** How much of the record shows beside a sleeve in a rail. */
+const PEEK_RATIO = 0.13;
+const PEEK_GROOVES = [0.94, 0.87, 0.8];
 
 interface CardShellProps {
   onPress: () => void;
@@ -35,18 +53,9 @@ interface CardShellProps {
 
 function CardShell({ onPress, accessibilityLabel, children, width }: CardShellProps) {
   return (
-    <Pressable
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel}
-      style={({ pressed }) => ({
-        width,
-        opacity: pressed ? 0.74 : 1,
-        transform: [{ scale: pressed ? 0.985 : 1 }],
-      })}
-    >
+    <Springy onPress={onPress} label={accessibilityLabel} give={0.95} style={{ width }}>
       {children}
-    </Pressable>
+    </Springy>
   );
 }
 
@@ -74,6 +83,8 @@ export const MediaCard = memo(function MediaCard({
   size = 150,
   radius = radii.md,
   circular = false,
+  kind,
+  current = false,
 }: {
   title: string;
   subtitle?: string;
@@ -83,16 +94,40 @@ export const MediaCard = memo(function MediaCard({
   size?: number;
   radius?: number;
   circular?: boolean;
+  /** `record` opens a collection, `song` plays at once. */
+  kind?: 'record' | 'song';
+  /** This is the song that is on right now. */
+  current?: boolean;
 }) {
+  const peek = kind === 'record' ? Math.round(size * PEEK_RATIO) : 0;
   return (
-    <CardShell onPress={onPress} accessibilityLabel={title} width={width}>
-      <Artwork
-        uri={artworkUri}
-        size={size}
-        radius={circular ? size / 2 : radius}
-        accessibilityLabel={`${title} artwork`}
-      />
-      <Caption title={title} subtitle={subtitle} />
+    <CardShell onPress={onPress} accessibilityLabel={title} width={width + peek}>
+      {peek > 0 ? (
+        <View style={{ position: 'absolute', left: peek + size * 0.06, top: size * 0.03 }}>
+          <RecordDisc size={size * 0.94} grooves={PEEK_GROOVES} />
+        </View>
+      ) : null}
+      <View style={{ width: size, height: size }}>
+        <Artwork
+          uri={artworkUri}
+          size={size}
+          radius={circular ? size / 2 : kind === 'record' ? radii.xs : radius}
+          accessibilityLabel={`${title} artwork`}
+        />
+        {kind === 'song' ? (
+          <View style={[styles.playBadge, current && { backgroundColor: colors.accent }]}>
+            <Ionicons
+              name={current ? 'volume-high' : 'play'}
+              size={16}
+              color={current ? colors.onAccent : colors.white}
+              style={current ? undefined : { marginLeft: 2 }}
+            />
+          </View>
+        ) : null}
+      </View>
+      <View style={{ width }}>
+        <Caption title={title} subtitle={subtitle} />
+      </View>
     </CardShell>
   );
 });
@@ -116,97 +151,6 @@ export const ArtistCard = memo(function ArtistCard({
     </CardShell>
   );
 });
-
-export function FeaturedCard({
-  eyebrow = 'MADE FOR YOU',
-  title,
-  description,
-  artworkUri,
-  onPress,
-  onPlay,
-  playing,
-  loading,
-}: {
-  eyebrow?: string;
-  title: string;
-  description?: string;
-  artworkUri?: string | null;
-  onPress: () => void;
-  onPlay: () => void;
-  playing?: boolean;
-  loading?: boolean;
-}) {
-  const image = artworkUrl(artworkUri);
-  return (
-    <Pressable
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={`${title}. ${description ?? ''}`}
-      style={({ pressed }) => ({
-        minHeight: 190,
-        borderRadius: radii.xl,
-        overflow: 'hidden',
-        backgroundColor: colors.card,
-        opacity: pressed ? 0.92 : 1,
-      })}
-    >
-      {image ? (
-        <Image
-          source={{ uri: image }}
-          style={{ position: 'absolute', width: '100%', height: '100%' }}
-          resizeMode="cover"
-          resizeMethod="resize"
-          fadeDuration={0}
-        />
-      ) : (
-        <LinearGradient
-          colors={['#1D3D2A', '#111816']}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={{ position: 'absolute', width: '100%', height: '100%' }}
-        />
-      )}
-      <LinearGradient
-        colors={['rgba(5, 10, 8, 0.18)', 'rgba(5, 10, 8, 0.94)']}
-        start={{ x: 0.2, y: 0 }}
-        end={{ x: 0.6, y: 1 }}
-        style={{ flex: 1, justifyContent: 'flex-end', padding: spacing.lg }}
-      >
-        <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: spacing.md }}>
-          <View style={{ flex: 1 }}>
-            <Text variant="micro" style={{ color: colors.accentBright, marginBottom: 6 }}>
-              {eyebrow}
-            </Text>
-            <Text variant="title" numberOfLines={2}>
-              {title}
-            </Text>
-            {description ? (
-              <Text
-                variant="small"
-                color="textSecondary"
-                numberOfLines={2}
-                style={{ marginTop: 4 }}
-              >
-                {description}
-              </Text>
-            ) : null}
-          </View>
-          <RoundPlayButton
-            playing={Boolean(playing)}
-            loading={loading}
-            onPress={(event) => {
-              // Do not let the card's "open collection" handler also fire.
-              event.stopPropagation();
-              onPlay();
-            }}
-            size={48}
-            label={`Play ${title}`}
-          />
-        </View>
-      </LinearGradient>
-    </Pressable>
-  );
-}
 
 export function CategoryTile({
   title,
@@ -309,3 +253,17 @@ export function IconDisc({
     </Pressable>
   );
 }
+
+const styles = StyleSheet.create({
+  playBadge: {
+    position: 'absolute',
+    right: 8,
+    bottom: 8,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(11,15,14,0.72)',
+  },
+});

@@ -167,10 +167,15 @@ object SincPlaybackEngine {
    */
   fun preload(context: Context, uri: String, mimeType: String?, maxBytes: Long): Boolean {
     val exo = PlaybackService.playerOrNull()
-    if (exo != null) {
+    // A paused, idle or finished player needs no network, and a song that is
+    // already loaded to its end needs no more.
+    val streaming = exo != null && exo.playWhenReady &&
+      (exo.playbackState == Player.STATE_BUFFERING || exo.playbackState == Player.STATE_READY)
+    if (exo != null && streaming) {
       if (exo.playbackState == Player.STATE_BUFFERING) return false
+      val fullyLoaded = exo.duration > 0 && exo.bufferedPosition >= exo.duration
       val bufferAheadMs = exo.bufferedPosition - exo.currentPosition
-      if (bufferAheadMs < MIN_BUFFER_AHEAD_FOR_WARM_MS) return false
+      if (!fullyLoaded && bufferAheadMs < MIN_BUFFER_AHEAD_FOR_WARM_MS) return false
     }
     return StreamPreloader.preload(context, uri, mimeType, maxBytes)
   }

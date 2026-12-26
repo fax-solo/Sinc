@@ -222,6 +222,7 @@ export function pickProfileFields(profile: UserProfileData): UserProfileData {
     downloadOnWifiOnly: profile.downloadOnWifiOnly,
     autoDownload: profile.autoDownload,
     downloadFolder: profile.downloadFolder,
+    autoplaySimilar: profile.autoplaySimilar,
   };
 }
 
@@ -276,6 +277,7 @@ function normalizeProfile(raw: unknown): BackupProfile {
     downloadOnWifiOnly: pickBoolean(source.downloadOnWifiOnly, defaults.downloadOnWifiOnly),
     autoDownload: pickBoolean(source.autoDownload, defaults.autoDownload),
     downloadFolder: pickString(source.downloadFolder, defaults.downloadFolder),
+    autoplaySimilar: pickBoolean(source.autoplaySimilar, defaults.autoplaySimilar),
   };
 }
 

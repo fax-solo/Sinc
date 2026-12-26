@@ -1,106 +1,86 @@
-import { useEffect, useState } from 'react';
-import { Animated, Easing, StyleSheet, View } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
+import { useEffect, useRef, useState } from 'react';
+import { Animated, StyleSheet, View } from 'react-native';
 import { colors } from '../theme';
 
+/** Thin stacked circles fade out evenly, where one flat circle shows its edge. */
+const LAYERS = 36;
+
 /**
- * Music-inspired backdrop for the onboarding flow: a deep green-black
- * gradient, a slow breathing glow and quiet concentric rings echoing the
- * brand mark. One Animated.Value drives everything with the native driver, so
- * the decoration costs a single animation thread on low-end devices.
+ * A dark room lit by the record. The light takes the colour of the last sound
+ * that was picked and cross-fades to the next one.
  */
-export function OnboardingBackdrop({ reduceMotion = false }: { reduceMotion?: boolean }) {
-  const [pulse] = useState(() => new Animated.Value(0));
+export function OnboardingBackdrop({
+  tint,
+  centre,
+  radius,
+  reduceMotion,
+}: {
+  tint: string;
+  centre: { x: number; y: number };
+  radius: number;
+  reduceMotion: boolean;
+}) {
+  const [previous, setPrevious] = useState(tint);
+  const [fade] = useState(() => new Animated.Value(1));
+  const shown = useRef(tint);
 
   useEffect(() => {
+    if (shown.current === tint) return;
+    setPrevious(shown.current);
+    shown.current = tint;
     if (reduceMotion) {
-      pulse.setValue(0.45);
+      fade.setValue(1);
       return;
     }
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulse, {
-          toValue: 1,
-          duration: 3600,
-          easing: Easing.inOut(Easing.quad),
-          useNativeDriver: true,
-        }),
-        Animated.timing(pulse, {
-          toValue: 0,
-          duration: 3600,
-          easing: Easing.inOut(Easing.quad),
-          useNativeDriver: true,
-        }),
-      ])
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [pulse, reduceMotion]);
-
-  const glowOpacity = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.16, 0.38] });
-  const glowScale = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1.06] });
-  const ringOpacity = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.2, 0.06] });
-  const ringScale = pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.14] });
+    fade.setValue(0);
+    Animated.timing(fade, { toValue: 1, duration: 700, useNativeDriver: true }).start();
+  }, [fade, reduceMotion, tint]);
 
   return (
-    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-      <LinearGradient
-        colors={['#06130C', colors.background, '#040706']}
-        locations={[0, 0.55, 1]}
-        style={StyleSheet.absoluteFill}
-      />
-      <Animated.View
-        style={[styles.glow, { opacity: glowOpacity, transform: [{ scale: glowScale }] }]}
-      />
-      <Animated.View
-        style={[styles.pulseRing, { opacity: ringOpacity, transform: [{ scale: ringScale }] }]}
-      />
-      {[240, 360, 480].map((size) => (
-        <View
-          key={size}
-          style={[
-            styles.staticRing,
-            { width: size, height: size, borderRadius: size / 2, top: -size / 2.6 },
-          ]}
-        />
-      ))}
-      <View style={styles.bottomFade} />
+    <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.room]}>
+      <Animated.View style={{ opacity: Animated.subtract(1, fade) }}>
+        <Glow tint={previous} centre={centre} radius={radius} />
+      </Animated.View>
+      <Animated.View style={{ opacity: fade }}>
+        <Glow tint={tint} centre={centre} radius={radius} />
+      </Animated.View>
     </View>
   );
 }
 
+function Glow({
+  tint,
+  centre,
+  radius,
+}: {
+  tint: string;
+  centre: { x: number; y: number };
+  radius: number;
+}) {
+  return (
+    <>
+      {Array.from({ length: LAYERS }, (_, index) => {
+        const size = radius * 2 * ((index + 1) / LAYERS);
+        return (
+          <View
+            key={index}
+            style={{
+              position: 'absolute',
+              width: size,
+              height: size,
+              borderRadius: size / 2,
+              left: centre.x - size / 2,
+              top: centre.y - size / 2,
+              backgroundColor: tint,
+              opacity: 0.007,
+            }}
+          />
+        );
+      })}
+    </>
+  );
+}
+
 const styles = StyleSheet.create({
-  glow: {
-    position: 'absolute',
-    top: -140,
-    left: -80,
-    width: 420,
-    height: 420,
-    borderRadius: 210,
-    backgroundColor: 'rgba(30, 215, 96, 0.20)',
-  },
-  pulseRing: {
-    position: 'absolute',
-    top: -120,
-    right: -110,
-    width: 320,
-    height: 320,
-    borderRadius: 160,
-    borderWidth: 1,
-    borderColor: 'rgba(30, 215, 96, 0.5)',
-  },
-  staticRing: {
-    position: 'absolute',
-    right: -120,
-    borderWidth: 1,
-    borderColor: 'rgba(30, 215, 96, 0.08)',
-  },
-  bottomFade: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
-    height: 160,
-    backgroundColor: 'rgba(3, 6, 5, 0.55)',
-  },
+  room: { backgroundColor: colors.background, overflow: 'hidden' },
 });

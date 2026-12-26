@@ -90,7 +90,9 @@ export const STORAGE_KEYS = {
   LOCK: 'sinc.lock',
   ANALYTICS: 'sinc.analytics',
   UPDATES: 'sinc.updates',
-  STREAM_CACHE: 'sinc.streamCache',
+  /** v2: older entries may hold a 30-second preview or another recording. */
+  STREAM_CACHE: 'sinc.streamCache.v2',
+  LEGACY_STREAM_CACHE: 'sinc.streamCache',
   NOTIFICATIONS: 'sinc.notifications',
   UI_PREFS: 'sinc.uiPrefs',
   PROFILE: 'sinc.profile',

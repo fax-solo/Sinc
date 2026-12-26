@@ -202,6 +202,25 @@ export interface NativeDownloaderModule {
    * Resolves null when there is nothing recoverable.
    */
   republish?(jobId: string): Promise<NativeDownloadResult | null>;
+  /**
+   * Compares a song's app copy with its public copy byte by byte. The returned
+   * uri is the public copy that was compared. Changes nothing.
+   */
+  comparePublicCopy?(
+    localUri: string,
+    publishedUri?: string,
+    publishedName?: string
+  ): Promise<{
+    status: 'identical' | 'different' | 'missing' | 'unavailable';
+    uri?: string | null;
+  }>;
+  /** Deletes the app copy, only while the public copy is still identical. */
+  releasePrivateCopy?(
+    privateUri: string,
+    publicUri: string
+  ): Promise<'removed' | 'different' | 'missing' | 'unavailable'>;
+  /** False only when the public file is certainly gone; null when unknown. */
+  publicCopyExists?(publicUri: string): Promise<boolean | null>;
   addProgressListener(listener: (event: NativeDownloadProgress) => void): () => void;
 }
 
@@ -241,6 +260,12 @@ export interface NativeYtModule {
   resolveStream(url: string): Promise<NativeYtStream>;
   /** Finds the best match url for "artist - title" via site search. */
   resolveByQuery(artist: string, title: string, durationMs: number | null): Promise<string | null>;
+  /** Stops a resolveByQuery that is still running; its promise rejects or resolves null. */
+  cancelResolve?(artist: string, title: string, durationMs: number | null): Promise<void>;
+  /** True in the browser build, where only short catalog previews are available. */
+  previewOnly?: boolean;
+  /** Gets the tool ready ahead of the first lookup; cheap when already done. */
+  warmEngine?(): Promise<boolean>;
   /** Warms the resolve caches for an upcoming track; true when it is cached now. */
   prefetch(artist: string, title: string, durationMs: number | null): Promise<boolean>;
   /** Drops a dead/revoked stream url from the native resolve caches (stale retry). */
@@ -340,6 +365,15 @@ export interface NativeHttpModule {
     timeoutMs?: number,
     /** Every other request header, e.g. Authorization or Accept-Language. */
     headers?: Record<string, string>
+  ): Promise<NativeHttpResult>;
+  /** JSON POST; missing on builds that predate it. */
+  post?(
+    url: string,
+    userAgent: string,
+    accept: string | null | undefined,
+    timeoutMs: number,
+    headers: Record<string, string> | undefined,
+    body: string
   ): Promise<NativeHttpResult>;
 }
 

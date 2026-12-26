@@ -21,7 +21,13 @@ import { storage, STORAGE_KEYS } from '../../utils/storage';
 import { nativeBridge } from '../native';
 import { useLibraryStore } from '../library/libraryStore';
 import { recordPlay } from '../library/sync';
-import { isDeviceOnline, useDownloadsStore, mimeForLocalUri } from '../library/downloadsStore';
+import {
+  downloadFileName,
+  isDeviceOnline,
+  mimeForLocalUri,
+  useDownloadsStore,
+} from '../library/downloadsStore';
+import { recheckDownloadedFile } from '../library/storedCopies';
 import { useProfileStore } from '../../features/profile/profileStore';
 import { track } from '../analytics/analytics';
 import type {
@@ -29,6 +35,7 @@ import type {
   NativePlaybackState,
   NativeProgressEvent,
 } from '../native/types';
+import { similarSongsFor } from './autoplay';
 import { selectCurrentTrack, usePlayerStore } from './playerStore';
 import { usePlayerProgressStore } from './playerProgressStore';
 import { usePersonalizationStore } from '../local/personalizationStore';
@@ -72,6 +79,29 @@ function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** Settles with [promise], or with null as soon as the load is superseded. */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | null> {
+  if (signal.aborted) return Promise.resolve(null);
+  return new Promise((resolve, reject) => {
+    const onAbort = (): void => resolve(null);
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
+type ResolvedSource = Pick<
+  Awaited<ReturnType<typeof musicApi.resolvePlaybackForTrack>>,
+  'uri' | 'mimeType' | 'preview'
+>;
+
+/** A lookup for a song that is not the current one yet. */
+interface SharedResolution {
+  promise: Promise<ResolvedSource | null>;
+  controller: AbortController;
+  /** Only the quick lookup was tried, so null does not mean "no source". */
+  speculative: boolean;
+}
+
 interface CachedStream {
   uri: string;
   mimeType?: string;
@@ -113,8 +143,18 @@ class PlayerService {
   private initialized = false;
   /** Track id currently playing from a cached URL (enables one fresh retry). */
   private staleTrackId: string | null = null;
+  /** Current track when it plays from a fresh quick lookup (enables a retry with the tool). */
+  private quickTrackId: string | null = null;
+  /** Song whose quick address failed once; a second failure goes to the tool. */
+  private quickRetriedTrackId: string | null = null;
+  /** First song of the list on screen; worth warming although it is not queued. */
+  private openedTrackId: string | null = null;
   /** True once the native player actually started playing the current load. */
   private hasStarted = false;
+  /** The downloaded file handed to the player; null while streaming. */
+  private loadedFile: { trackId: string; uri: string } | null = null;
+  /** Downloaded files that failed to play; those songs stream instead. */
+  private unplayableFiles = new Set<string>();
   /** Id of the track already recorded as "recently played" for the current load. */
   private recordedTrackId: string | null = null;
   /** Id of the track already credited for most played (>= 50% duration reached). */
@@ -131,7 +171,7 @@ class PlayerService {
   /** Track id already queued as the native next item (avoids duplicate prepares). */
   private preparedNextTrackId: string | null = null;
   /** Dedupes URL resolutions shared by prefetch and next-track preparation. */
-  private sourceResolutions = new Map<string, Promise<{ uri: string; mimeType?: string } | null>>();
+  private sourceResolutions = new Map<string, SharedResolution>();
   /** URI currently warming in the native disk cache, keyed by track id. */
   private warmRequests = new Map<string, string>();
   /** Last latency/rebuffer metrics reported by native (diagnostics and tests). */
@@ -153,6 +193,8 @@ class PlayerService {
   private nativeTrackId: string | null = null;
   /** Songs that failed since one last played or the user last chose one. */
   private consecutiveFailures = 0;
+  /** Songs autoplay added; songs the listener queues go before them. */
+  private autoplayIds = new Set<string>();
   private trackSkippedListeners = new Set<(track: CanonicalTrack) => void>();
 
   /** Notified when a song that cannot be played is skipped automatically. */
@@ -171,6 +213,7 @@ class PlayerService {
   initialize(): void {
     if (this.initialized) return;
     this.initialized = true;
+    storage.remove(STORAGE_KEYS.LEGACY_STREAM_CACHE);
 
     const player = nativeBridge.player;
     player.addProgressListener((event) => this.onProgress(event));
@@ -230,6 +273,7 @@ class PlayerService {
     const before = selectCurrentTrack(usePlayerStore.getState());
     const added = usePlayerStore.getState().addToQueue(track);
     if (!added) return Promise.resolve(false);
+    this.moveBeforeAutoplay(1);
     return before
       ? Promise.resolve(true)
       : this.enqueue(() => this.loadAndPlayCurrent()).then(() => true);
@@ -241,6 +285,7 @@ class PlayerService {
     const before = selectCurrentTrack(usePlayerStore.getState());
     const added = usePlayerStore.getState().addTracksToQueue(tracks);
     if (added === 0) return Promise.resolve(0);
+    this.moveBeforeAutoplay(added);
     if (before) return Promise.resolve(added);
     return this.enqueue(() => this.loadAndPlayCurrent()).then(() => added);
   }
@@ -380,7 +425,7 @@ class PlayerService {
       const progress = usePlayerProgressStore.getState();
       store.next();
       // Snapshot caveat: re-read after the mutation (see handleCompletion).
-      if (usePlayerStore.getState().status === 'ended') {
+      if (usePlayerStore.getState().status === 'ended' && !(await this.continueWithSimilar())) {
         this.recordSkipped(store, progress);
         // Exhausted queue: silence the audio but keep the media session so the
         // notification and lockscreen controls stay available (resume/replay).
@@ -513,6 +558,7 @@ class PlayerService {
     this.consecutiveFailures = 0;
     this.hasStarted = false;
     this.staleTrackId = null;
+    this.quickTrackId = null;
     this.recordedFiftyPercentTrackId = null;
     // Wakes a resolve that is still waiting on a provider or a retry delay.
     this.loadAbort?.abort();
@@ -700,6 +746,38 @@ class PlayerService {
       void this.enqueue(() => this.loadAndPlayCurrent());
       return;
     }
+    // The quick lookup's address did not play at all. A new one usually does;
+    // if that fails too, let the tool find one.
+    const quickTrackId = this.quickTrackId;
+    this.quickTrackId = null;
+    const neverPlayed = !this.hasStarted || usePlayerProgressStore.getState().positionMs === 0;
+    if (quickTrackId && neverPlayed) {
+      clearCachedStream(quickTrackId);
+      if (this.quickRetriedTrackId === quickTrackId) musicApi.rejectQuickSource(quickTrackId);
+      this.quickRetriedTrackId = quickTrackId;
+      console.warn('Sinc quick source failed, resolving again:', message);
+      const generation = this.generation;
+      void this.enqueue(async () => {
+        if (generation !== this.generation) return;
+        await this.loadAndPlayCurrent();
+      });
+      return;
+    }
+    // The downloaded file may have been deleted or damaged outside the app:
+    // play another copy, or stream the song, instead of giving up on it.
+    const file = this.loadedFile;
+    if (file && failed && file.trackId === failed.id) {
+      this.loadedFile = null;
+      this.unplayableFiles.add(file.uri);
+      console.warn('Sinc downloaded file failed, trying another source:', message);
+      const generation = this.generation;
+      void this.enqueue(async () => {
+        await recheckDownloadedFile(failed.id);
+        if (generation !== this.generation) return;
+        await this.loadAndPlayCurrent();
+      });
+      return;
+    }
     console.warn('Sinc player native error:', message);
     try {
       playbackTracker.onFailureOrInterruption();
@@ -819,10 +897,61 @@ class PlayerService {
     // moved to 'ended' (repeat off, queue exhausted). Keep the media session
     // alive on the last track so the notification/lockscreen controls remain:
     // the native routing player rewinds to 0 when play is pressed from ENDED.
-    if (usePlayerStore.getState().status === 'ended') {
+    if (usePlayerStore.getState().status === 'ended' && !(await this.continueWithSimilar())) {
       return;
     }
     await this.loadAndPlayCurrent();
+  }
+
+  /** The queue is over: continues with similar songs. False when there are none. */
+  private async continueWithSimilar(): Promise<boolean> {
+    const generation = this.generation;
+    const before = usePlayerStore.getState().queue.length;
+    await this.appendSimilar();
+    // The listener may have chosen something else in the meantime.
+    if (generation !== this.generation) return false;
+    // Counting the queue also covers songs that extendQueueBeforeItEnds, still
+    // waiting for the same answer, added first.
+    const { status, queue } = usePlayerStore.getState();
+    if (status !== 'ended' || queue.length <= before) return false;
+    usePlayerStore.getState().next();
+    return usePlayerStore.getState().status !== 'ended';
+  }
+
+  /**
+   * Adds similar songs behind the last one. Done while that song still plays,
+   * so the next can be prepared and starts without a pause.
+   */
+  private async extendQueueBeforeItEnds(): Promise<void> {
+    const { queue, currentIndex, shuffle, repeat } = usePlayerStore.getState();
+    if (repeat !== 'off' || shuffle === 'on' || currentIndex !== queue.length - 1) return;
+    if (await this.appendSimilar()) this.prefetchUpcoming();
+  }
+
+  private async appendSimilar(): Promise<boolean> {
+    const { queue, currentIndex, repeat } = usePlayerStore.getState();
+    const current = queue[currentIndex];
+    if (!current || repeat !== 'off') return false;
+    const similar = await similarSongsFor(current, queue);
+    const latest = usePlayerStore.getState();
+    // A changed queue has its own next song, or none because it was cleared.
+    if (similar.length === 0 || latest.queue !== queue || latest.repeat !== 'off') return false;
+    if (latest.currentIndex !== currentIndex) return false;
+    latest.addTracksToQueue(similar);
+    for (const song of similar) this.autoplayIds.add(song.id);
+    return true;
+  }
+
+  /** Moves the last [count] songs in front of the ones autoplay had added. */
+  private moveBeforeAutoplay(count: number): void {
+    const { queue, currentIndex, reorderQueue } = usePlayerStore.getState();
+    const firstAdded = queue.length - count;
+    const target = queue.findIndex(
+      (song, index) => index > currentIndex && index < firstAdded && this.autoplayIds.has(song.id)
+    );
+    if (target < 0) return;
+    for (let i = 0; i < count; i += 1) reorderQueue(firstAdded + i, target + i);
+    this.refreshNextPreparation();
   }
 
   /** Best-effort stop that never rejects on the fire-and-forget paths. */
@@ -851,8 +980,13 @@ class PlayerService {
     this.recordedTrackId = null;
     this.recordedFiftyPercentTrackId = null;
     this.staleTrackId = null;
+    this.quickTrackId = null;
+    this.loadedFile = null;
+    if (this.openedTrackId === track.id) this.openedTrackId = null;
+    this.abortUnneededResolutions(track.id);
     store.setStatus('loading');
     store.setError(null);
+    store.setPreviewTrack(null);
     // Drop the previous track's position/length immediately so the seek bar,
     // durations and lyrics highlight never show stale data for the new song.
     // The known catalog length seeds the bar until the player reports real values.
@@ -865,15 +999,17 @@ class PlayerService {
       const download = useDownloadsStore.getState().getDownload(track.id);
       let uri: string;
       let mimeType: string | undefined;
-      if (download?.localUri) {
-        uri = download.localUri;
-        mimeType = mimeForLocalUri(download.localUri);
-      } else if (download?.publishedName) {
+      let fileUri = download?.localUri;
+      if (!fileUri && download?.publishedName) {
         // Restored rows know the published name but not a live URI: rebuild
         // the path from the current download folder setting.
         const folder = useProfileStore.getState().downloadFolder || 'Music/Sinc';
-        uri = `file:///storage/emulated/0/${folder}/${download.publishedName}`;
-        mimeType = mimeForLocalUri(uri);
+        fileUri = `file:///storage/emulated/0/${folder}/${download.publishedName}`;
+      }
+      if (fileUri && !this.unplayableFiles.has(fileUri)) {
+        uri = fileUri;
+        mimeType = mimeForLocalUri((download && downloadFileName(download)) ?? fileUri);
+        this.loadedFile = { trackId: track.id, uri };
       } else {
         // A fresh cached URL (< 5h) plays instantly; otherwise resolve (with
         // retries for flaky mobile networks) and remember the URL for next time.
@@ -884,12 +1020,18 @@ class PlayerService {
           this.staleTrackId = track.id;
         } else {
           await this.pausePreviousAudio(track.id);
-          let resolved: Awaited<ReturnType<typeof musicApi.resolvePlaybackForTrack>> | null = null;
+          // A lookup that is already under way for this song has a head start.
+          const shared = this.sourceResolutions.get(track.id);
+          let resolved: ResolvedSource | null = shared
+            ? await untilAborted(shared.promise, signal)
+            : null;
           let resolveError: unknown = null;
-          for (let attempt = 0; attempt < 3; attempt += 1) {
+          for (let attempt = 0; !resolved && attempt < 3; attempt += 1) {
             if (generation !== this.generation || signal.aborted) return;
             try {
-              resolved = await musicApi.resolvePlaybackForTrack(track, signal);
+              const found = await musicApi.resolvePlaybackForTrack(track, signal);
+              resolved = found;
+              this.rememberSource(track.id, found);
               resolveError = null;
               break;
             } catch (err) {
@@ -910,11 +1052,14 @@ class PlayerService {
           }
           uri = resolved.uri;
           mimeType = resolved.mimeType;
-          putCachedStream(track.id, uri, mimeType);
+          if (resolved.preview) store.setPreviewTrack(track.id);
+          if (this.quickSources.has(track.id)) this.quickTrackId = track.id;
         }
       }
       if (generation !== this.generation) return;
       this.nativeTrackId = track.id;
+      // The player fetches these bytes itself from here on.
+      this.cancelWarmRequest(track.id);
       await nativeBridge.player.load(track.id, uri, mimeType, undefined, {
         title: track.title,
         artist: track.artists.map((a) => a.name).join(', '),
@@ -936,6 +1081,7 @@ class PlayerService {
       if (generation !== this.generation) return;
       store.setStatus('playing');
       this.prefetchUpcoming();
+      void this.extendQueueBeforeItEnds();
     } catch (err) {
       if (generation !== this.generation) return;
       try {
@@ -1001,8 +1147,11 @@ class PlayerService {
   private static readonly WARM_COOLDOWN_MS = 4 * 60 * 1000;
   private warmedAt = new Map<string, number>();
 
-  /** Fire-and-forget URL warm (plus byte preload when useful) for one track. */
-  private warmTrack(track: CanonicalTrack): void {
+  /**
+   * Fire-and-forget URL warm (plus byte preload when useful) for one track.
+   * [speculative] keeps it to the quick lookup: the song may never be played.
+   */
+  private warmTrack(track: CanonicalTrack, speculative = false): void {
     if (!nativeBridge.yt.available?.()) return;
     // Locally downloaded tracks play straight from disk; nothing to resolve.
     if (useDownloadsStore.getState().getDownload(track.id)?.localUri) return;
@@ -1018,7 +1167,7 @@ class PlayerService {
     // Resolve fully (not just the native query cache) and remember the URL in
     // the JS cache: skipping then goes straight to ExoPlayer with no resolve
     // round-trips at all.
-    void this.resolveSource(track).then((source) => {
+    void this.resolveSource(track, speculative).then((source) => {
       // The queue may have moved while resolving: never start a stale warm.
       if (source && this.isWarmCandidate(track.id)) {
         this.preloadBytes(track.id, source.uri, source.mimeType);
@@ -1027,7 +1176,8 @@ class PlayerService {
   }
 
   /**
-   * True when a track is worth warming: still ahead in the queue, not the
+   * True when a track is worth warming: still ahead in the queue or heading the
+   * list on screen, not the
    * current track (the player is already streaming it) and not the native next
    * item (Media3's preload pool owns that one, warming it twice would double
    * the transfer).
@@ -1035,30 +1185,66 @@ class PlayerService {
   private isWarmCandidate(trackId: string): boolean {
     const { queue, currentIndex, shuffle } = usePlayerStore.getState();
     const index = queue.findIndex((t) => t.id === trackId);
-    if (index < 0 || index === currentIndex) return false;
+    if (index >= 0 && index === currentIndex) return false;
     if (this.peekNextTrack()?.id === trackId) return false;
+    if (trackId === this.openedTrackId) return true;
+    if (index < 0) return false;
     return shuffle === 'on' || index > currentIndex;
   }
 
   /** Shared, de-duplicated URL resolution used by prefetch and next-prepare. */
-  private resolveSource(track: CanonicalTrack): Promise<{ uri: string; mimeType?: string } | null> {
+  private resolveSource(
+    track: CanonicalTrack,
+    speculative = false
+  ): Promise<ResolvedSource | null> {
     const cached = getCachedStream(track.id);
     if (cached) return Promise.resolve({ uri: cached.uri, mimeType: cached.mimeType });
     const existing = this.sourceResolutions.get(track.id);
-    if (existing) return existing;
-    const pending = musicApi
-      .resolvePlaybackForTrack(track)
+    if (existing) {
+      if (speculative || !existing.speculative) return existing.promise;
+      return existing.promise.then((source) => source ?? this.resolveSource(track));
+    }
+    const controller = new AbortController();
+    const promise = musicApi
+      .resolvePlaybackForTrack(track, controller.signal, { speculative })
       .then((source) => {
         if (!source?.uri) return null;
-        putCachedStream(track.id, source.uri, source.mimeType);
-        return { uri: source.uri, mimeType: source.mimeType };
+        this.rememberSource(track.id, source);
+        return { uri: source.uri, mimeType: source.mimeType, preview: source.preview };
       })
       .catch(() => null)
       .finally(() => {
-        this.sourceResolutions.delete(track.id);
+        if (this.sourceResolutions.get(track.id)?.controller === controller) {
+          this.sourceResolutions.delete(track.id);
+        }
       });
-    this.sourceResolutions.set(track.id, pending);
-    return pending;
+    this.sourceResolutions.set(track.id, { promise, controller, speculative });
+    return promise;
+  }
+
+  /** Songs whose remembered address came from the quick lookup this session. */
+  private quickSources = new Set<string>();
+
+  private rememberSource(
+    trackId: string,
+    source: Awaited<ReturnType<typeof musicApi.resolvePlaybackForTrack>>
+  ): void {
+    if (source.provider === 'youtube-music') this.quickSources.add(trackId);
+    else this.quickSources.delete(trackId);
+    if (source.uri && !source.preview) {
+      putCachedStream(trackId, source.uri, source.mimeType);
+    }
+  }
+
+  /** Stops lookups for songs that are neither playing nor coming up any more. */
+  private abortUnneededResolutions(currentId: string): void {
+    for (const [trackId, { controller }] of [...this.sourceResolutions]) {
+      if (trackId === currentId || this.peekNextTrack()?.id === trackId) continue;
+      if (this.isWarmCandidate(trackId)) continue;
+      this.sourceResolutions.delete(trackId);
+      this.warmedAt.delete(trackId);
+      controller.abort();
+    }
   }
 
   /** Warms the first bytes of a resolved stream into the shared disk cache. */
@@ -1177,11 +1363,19 @@ class PlayerService {
     this.loadAbort?.abort();
     this.loadAbort = null;
     this.preparedNextTrackId = null;
+    for (const { controller } of this.sourceResolutions.values()) controller.abort();
     this.sourceResolutions.clear();
+    this.quickSources.clear();
+    this.quickTrackId = null;
+    this.quickRetriedTrackId = null;
+    this.openedTrackId = null;
     this.warmRequests.clear();
     this.warmedAt.clear();
     this.lastPlaybackMetrics = null;
     this.nativeTrackId = null;
+    this.loadedFile = null;
+    this.unplayableFiles.clear();
+    this.autoplayIds.clear();
     this.consecutiveFailures = 0;
   }
 
@@ -1192,7 +1386,19 @@ class PlayerService {
    */
   warmUpcoming(tracks: CanonicalTrack[]): void {
     const head = tracks[0];
-    if (head) this.warmTrack(head);
+    if (!head || head.id === this.openedTrackId) return;
+    this.openedTrackId = head.id;
+    this.pruneWarmRequests();
+    this.warmTrack(head, true);
+  }
+
+  /** Gets the bundled tool ready before a song needs it. Safe to call anytime. */
+  async warmEngine(): Promise<void> {
+    try {
+      await nativeBridge.yt.warmEngine?.();
+    } catch {
+      // The first lookup prepares it instead.
+    }
   }
 }
 

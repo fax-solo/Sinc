@@ -15,6 +15,7 @@ import { itunes } from '../../services/providers/itunes';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import { useDownloadsStore } from '../../services/library/downloadsStore';
 import { usePersonalizationStore } from './personalizationStore';
+import { listeningJournal } from '../../services/history/listeningJournal';
 import {
   blacklistedTrackIds,
   hashString,
@@ -254,17 +255,26 @@ const GENRE_IDS: Record<string, number> = {
   reggae: 144,
   latin: 197,
   'latin pop': 197,
-  worldwide: 197,
+  arabic: 12,
+  african: 2,
+  afrobeats: 2,
+  blues: 153,
+  brazilian: 75,
+  indian: 81,
+  bollywood: 81,
   // Deezer's "Asian Music" chart, which is mostly K-Pop.
   'k-pop': 16,
   kpop: 16,
 };
 
-/** Human labels for Deezer ids returned by genreForArtist() when Apple can't
- *  map the artist. Kept close to the chart names used elsewhere in this file. */
+/** Human labels for the Deezer ids returned by genreForArtist(). Kept close to the chart names used elsewhere in this file. */
 const GENRE_LABELS: Record<number, string> = {
   0: 'Trending',
+  2: 'African',
+  12: 'Arabic',
   16: 'K-Pop',
+  75: 'Brazilian',
+  81: 'Indian',
   84: 'Country',
   85: 'Alternative',
   98: 'Classical',
@@ -275,8 +285,10 @@ const GENRE_LABELS: Record<number, string> = {
   132: 'Pop',
   144: 'Reggae',
   152: 'Rock',
+  153: 'Blues',
   165: 'R&B',
   169: 'Soul & Funk',
+  173: 'Soundtracks',
   197: 'Latin',
   464: 'Metal',
   466: 'Folk',
@@ -352,6 +364,7 @@ export function buildLocalEvidence(nowMs: number): LocalEvidence {
     // the starter mixes when there is no listening history yet.
     seedArtistNames: personalization.initialFavoriteArtists,
     seedGenres: personalization.initialFavoriteGenres,
+    recentEvents: listeningJournal.exportRecords().map((record) => record.event),
     nowMs,
   };
 }
@@ -377,19 +390,17 @@ async function artistGenre(name: string): Promise<{ label: string; id: number } 
 
   let mapped: { label: string; id: number } | null = null;
   try {
-    const artist = await itunes.findArtist(name);
-    if (artist?.genres[0]) mapped = genreLabelFor(artist.genres[0]);
+    // Deezer files Arabic, African or Indian music under its own genres where
+    // Apple only says "Worldwide", and it does not use up slow iTunes slots.
+    const genreId = await deezer.genreForArtist(name);
+    if (genreId != null) mapped = { label: GENRE_LABELS[genreId] ?? 'Mix', id: genreId };
   } catch {
     mapped = null;
   }
   if (!mapped) {
-    // Apple's genre vocabulary is narrower than Deezer's catalog. Ask Deezer
-    // directly before dropping the artist from mix generation.
     try {
-      const genreId = await deezer.genreForArtist(name);
-      if (genreId != null) {
-        mapped = { label: GENRE_LABELS[genreId] ?? 'Mix', id: genreId };
-      }
+      const artist = await itunes.findArtist(name);
+      if (artist?.genres[0]) mapped = genreLabelFor(artist.genres[0]);
     } catch {
       mapped = null;
     }
@@ -429,6 +440,49 @@ async function buildGenreClusters(affinity: ArtistAffinity[]): Promise<GenreClus
 
 function mixArtwork(tracks: CanonicalTrack[]): string | undefined {
   return tracks.find((track) => Boolean(track.artworkUrl))?.artworkUrl;
+}
+
+/** Songs like the ones by these artists, taking turns between the artists. */
+async function similarSongs(artists: ArtistAffinity[]): Promise<CanonicalTrack[]> {
+  const pools = await Promise.all(
+    artists.map((artist) => deezer.artistRadio(artist.name).catch(() => [] as CanonicalTrack[]))
+  );
+  const mixed: CanonicalTrack[] = [];
+  const longest = Math.max(0, ...pools.map((pool) => pool.length));
+  for (let i = 0; i < longest; i += 1) {
+    for (const pool of pools) if (pool[i]) mixed.push(pool[i]);
+  }
+  return dedupePool(mixed);
+}
+
+/** How long an album or single counts as new. */
+const NEW_RELEASE_DAYS = 120;
+
+/** What the listener's artists released lately, newest first. */
+async function newReleases(artists: ArtistAffinity[], nowMs: number): Promise<CanonicalAlbum[]> {
+  const today = localDayKey(nowMs);
+  const oldest = localDayKey(nowMs - NEW_RELEASE_DAYS * 24 * 60 * 60 * 1000);
+  const perArtist = await Promise.all(
+    artists.map((artist) =>
+      deezer.artistReleases(artist.name, 10).catch(() => [] as CanonicalAlbum[])
+    )
+  );
+  const seen = new Set<string>();
+  return perArtist
+    .flatMap((albums) =>
+      albums
+        // Deezer also lists albums that are only announced.
+        .filter((album) => !!album.releaseDate && album.releaseDate <= today)
+        .filter((album) => album.releaseDate! >= oldest)
+        .slice(0, 3)
+    )
+    .filter((album) => {
+      const key = `${album.title.toLowerCase()}|${album.artist?.name.toLowerCase()}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .sort((a, b) => b.releaseDate!.localeCompare(a.releaseDate!));
 }
 
 function leadArtistName(track: CanonicalTrack): string {
@@ -542,13 +596,21 @@ async function buildMixesFromSignals(
     const dailyCount = mixes.filter((mix) => mix.kind === 'daily').length;
     if (mixes.length >= MAX_MIXES || dailyCount >= MAX_DAILY_MIXES) break;
     try {
-      const [chart, ...extras] = await Promise.all([
-        deezer.genreChartTracks(info.id, 50).catch(() => [] as CanonicalTrack[]),
-        ...info.artists.map((artistName) =>
-          deezer.searchTracks(`artist:"${artistName}"`, 15).catch(() => [] as CanonicalTrack[])
-        ),
-      ]);
-      const pool = dedupePool([...chart, ...extras.flat()]).filter(usable);
+      // Similar songs to the listener's own artists in this genre. The genre's
+      // chart only says what is popular, so it is a filler, not the source.
+      const pools = await Promise.all(
+        info.artists.flatMap((artistName) => [
+          deezer.artistTopTracks(artistName, 15).catch(() => [] as CanonicalTrack[]),
+          deezer.artistRadio(artistName).catch(() => [] as CanonicalTrack[]),
+        ])
+      );
+      let pool = dedupePool(pools.flat()).filter(usable);
+      if (pool.length < MIX_SIZE) {
+        const chart = await deezer
+          .genreChartTracks(info.id, 50)
+          .catch(() => [] as CanonicalTrack[]);
+        pool = dedupePool([...pool, ...chart.filter(usable)]);
+      }
       if (pool.length < MIN_MIX_SIZE) continue;
       const tracks = selectFreshAwareMixTracks(shuffled(pool, rand), MIX_SIZE, {
         freshRatio,
@@ -583,9 +645,9 @@ async function buildMixesFromSignals(
       if (artistCount >= MAX_ARTIST_MIXES || mixes.length >= MAX_MIXES) break;
       try {
         const seedLower = seed.name.toLowerCase();
-        const [ownPool, genre] = await Promise.all([
-          deezer.searchTracks(`artist:"${seed.name}"`, 15).catch(() => [] as CanonicalTrack[]),
-          artistGenre(seed.name),
+        const [ownPool, radio] = await Promise.all([
+          deezer.artistTopTracks(seed.name, 30).catch(() => [] as CanonicalTrack[]),
+          deezer.artistRadio(seed.name).catch(() => [] as CanonicalTrack[]),
         ]);
         // A handful of tracks by the artist is the core of an artist mix, so
         // the per-artist diversity cap does not apply to these tracks.
@@ -599,10 +661,7 @@ async function buildMixesFromSignals(
         );
         if (ownTracks.length < 3) continue;
 
-        const fillPool = genre
-          ? await deezer.genreChartTracks(genre.id, 50).catch(() => [] as CanonicalTrack[])
-          : await deezer.searchTracks(seed.name, 25).catch(() => [] as CanonicalTrack[]);
-        const fillCandidates = dedupePool(fillPool).filter(
+        const fillCandidates = dedupePool(radio).filter(
           (track) => usable(track) && leadArtistName(track).toLowerCase() !== seedLower
         );
         const fill = selectFreshAwareMixTracks(
@@ -634,11 +693,13 @@ async function buildMixesFromSignals(
   //    taste slider, so it stays out of the way when the listener wants
   //    familiar music.
   if (mixes.length < MAX_MIXES && discovery >= 0.35) {
-    const chart = await deezer.chartTracks(50).catch(() => [] as CanonicalTrack[]);
-    const freshPool = dedupePool(chart).filter((track) => {
-      if (!usable(track)) return false;
-      return !knownArtists.has(leadArtistName(track).toLowerCase());
-    });
+    const unfamiliar = (track: CanonicalTrack): boolean =>
+      usable(track) && !knownArtists.has(leadArtistName(track).toLowerCase());
+    let freshPool = (await similarSongs(recommendableAffinity.slice(0, 4))).filter(unfamiliar);
+    if (freshPool.length < MIN_MIX_SIZE) {
+      const chart = await deezer.chartTracks(50).catch(() => [] as CanonicalTrack[]);
+      freshPool = dedupePool([...freshPool, ...chart.filter(unfamiliar)]);
+    }
     if (freshPool.length >= MIN_MIX_SIZE) {
       const tracks = selectMixTracks(shuffled(freshPool, rand), MIX_SIZE, scoreOf);
       if (tracks.length >= MIN_MIX_SIZE) {
@@ -647,7 +708,7 @@ async function buildMixesFromSignals(
           name: 'Discover mix',
           kind: 'discovery' as MixKind,
           genre: 'Fresh picks',
-          description: 'New artists outside your usual orbit.',
+          description: 'New artists close to the ones you love.',
           artworkUrl: mixArtwork(tracks),
           trackCount: tracks.length,
           tracks,
@@ -771,10 +832,12 @@ export async function buildPersonalizedSections(
   for (const a of recommendableAffinity.slice(0, 2)) {
     try {
       const [tracks, albums] = await Promise.all([
-        deezer.searchTracks(`artist:"${a.name}"`, 15).catch(() => [] as CanonicalTrack[]),
-        itunes.searchAlbums(a.name, 4).catch(() => [] as CanonicalAlbum[]),
+        deezer.artistRadio(a.name).catch(() => [] as CanonicalTrack[]),
+        deezer.artistReleases(a.name, 10).catch(() => [] as CanonicalAlbum[]),
       ]);
-      const usableTracks = tracks.filter((t) => usable(t) && !seenIds.has(t.id)).slice(0, 12);
+      const usableTracks = dedupePool(tracks)
+        .filter((t) => usable(t) && !seenIds.has(t.id))
+        .slice(0, 12);
       if (usableTracks.length > 0) {
         for (const t of usableTracks) seenIds.add(t.id);
         sections.push({
@@ -801,9 +864,7 @@ export async function buildPersonalizedSections(
     const topArtist = recommendableAffinity[0];
     try {
       const extraTracks = (
-        await deezer
-          .searchTracks(`artist:"${topArtist.name}"`, 25)
-          .catch(() => [] as CanonicalTrack[])
+        await deezer.artistTopTracks(topArtist.name, 40).catch(() => [] as CanonicalTrack[])
       )
         .filter((t) => usable(t) && !seenIds.has(t.id))
         .slice(0, 10);
@@ -821,25 +882,30 @@ export async function buildPersonalizedSections(
     }
   }
 
-  // 6) Hidden gems — less-discovered tracks related to taste
+  // 6) Hidden gems — the smaller names among similar artists.
   if (recommendableAffinity.length > 0) {
     const top = recommendableAffinity[0];
     try {
-      const gemCandidates = (
-        await deezer.searchTracks(top.name, 35).catch(() => [] as CanonicalTrack[])
-      )
-        .filter((t) => {
-          if (!usable(t) || seenIds.has(t.id)) return false;
-          const lead = leadArtistName(t).toLowerCase();
-          return lead !== top.name.toLowerCase();
-        })
-        .slice(0, 10);
+      const related = (await deezer.relatedArtists(top.name)).filter(
+        (artist) =>
+          !knownArtistNames.has(artist.name.toLowerCase()) &&
+          !hiddenLower.has(artist.name.toLowerCase())
+      );
+      const fansOf = (artist: CanonicalArtist): number =>
+        Number(artist.providerMetadata?.deezerFans ?? 0);
+      const smaller = [...related].sort((a, b) => fansOf(a) - fansOf(b)).slice(0, 5);
+      const songs = await Promise.all(
+        smaller.map((artist) =>
+          deezer.artistTopTracks(artist.name, 2).catch(() => [] as CanonicalTrack[])
+        )
+      );
+      const gemCandidates = dedupePool(songs.flat()).filter((t) => usable(t) && !seenIds.has(t.id));
       if (gemCandidates.length >= 3) {
         for (const t of gemCandidates) seenIds.add(t.id);
         sections.push({
           kind: 'tracks',
           title: 'Hidden gems for you',
-          explanation: `Under-the-radar songs aligned with your taste`,
+          explanation: `Smaller artists similar to ${top.name}`,
           tracks: gemCandidates,
         });
       }
@@ -849,37 +915,34 @@ export async function buildPersonalizedSections(
   }
 
   // 7) New releases for you
-  if (recommendableAffinity.length > 0) {
-    try {
-      const albums = (
-        await itunes
-          .searchAlbums(recommendableAffinity[0].name, 6)
-          .catch(() => [] as CanonicalAlbum[])
-      )
-        .filter((a) => !hiddenLower.has((a.artist?.name ?? '').toLowerCase()))
-        .slice(0, 6);
-      if (albums.length >= 2) {
-        sections.push({
-          kind: 'albums',
-          title: 'New releases for you',
-          explanation: `Releases from artists you listen to`,
-          albums,
-        });
-      }
-    } catch {
-      // ignore
-    }
+  const releases = (await newReleases(recommendableAffinity.slice(0, 6), local.nowMs)).slice(0, 10);
+  if (releases.length > 0) {
+    sections.push({
+      kind: 'albums',
+      title: 'New releases for you',
+      explanation: `Releases from artists you listen to`,
+      albums: releases,
+    });
   }
 
   // 8) Fresh finds / Outside your comfort zone — taste slider
   if (discovery >= 0.4) {
     try {
-      const fresh = (await deezer.chartTracks(40).catch(() => [] as CanonicalTrack[]))
-        .filter((t) => {
-          if (!usable(t) || seenIds.has(t.id)) return false;
-          return !knownArtistNames.has((t.artists[0]?.name ?? '').toLowerCase());
-        })
-        .slice(0, 12);
+      const unfamiliar = (t: CanonicalTrack): boolean =>
+        usable(t) &&
+        !seenIds.has(t.id) &&
+        !knownArtistNames.has((t.artists[0]?.name ?? '').toLowerCase());
+      // The adventurous end of the slider leaves the listener's circle on
+      // purpose; everyone else gets new artists close to their own.
+      const nearby =
+        discovery >= 0.65
+          ? []
+          : (await similarSongs(recommendableAffinity.slice(0, 4))).filter(unfamiliar);
+      const chart =
+        nearby.length >= 4
+          ? []
+          : (await deezer.chartTracks(40).catch(() => [] as CanonicalTrack[])).filter(unfamiliar);
+      const fresh = dedupePool([...nearby, ...chart]).slice(0, 12);
       if (fresh.length >= 4) {
         for (const t of fresh) seenIds.add(t.id);
         const isExploration = discovery >= 0.65;
@@ -888,7 +951,7 @@ export async function buildPersonalizedSections(
           title: isExploration ? 'Outside your comfort zone' : 'Fresh finds',
           explanation: isExploration
             ? 'Adventurous sounds curated beyond your usual listening'
-            : 'Artists outside your usual orbit',
+            : 'New artists close to the ones you love',
           tracks: fresh,
         });
       }

@@ -49,9 +49,8 @@ function abortError(): Error {
 }
 
 /**
- * Races a native resolve with the load's signal so skipping settles at once.
- * The native work keeps running (it fills the native caches), but the player
- * command chain is freed immediately.
+ * Races a native resolve with the load's signal so skipping settles at once
+ * and the player command chain is freed immediately.
  */
 function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise;
@@ -106,7 +105,18 @@ export async function resolveByQuery(
   signal?: AbortSignal
 ): Promise<PlaybackSource> {
   const yt = ensureYt();
-  const url = await abortable(yt.resolveByQuery(artist, title, durationMs), signal);
+  if (signal?.aborted) throw abortError();
+  // The tool is a whole process: a skipped song must not keep one busy.
+  const stopLookup = (): void => {
+    void yt.cancelResolve?.(artist, title, durationMs).catch(() => undefined);
+  };
+  signal?.addEventListener('abort', stopLookup, { once: true });
+  let url: string | null;
+  try {
+    url = await abortable(yt.resolveByQuery(artist, title, durationMs), signal);
+  } finally {
+    signal?.removeEventListener('abort', stopLookup);
+  }
   if (!url) throw new Error('No playable source found');
   const stream = await abortable(yt.resolveStream(url), signal);
   if (stream.durationMs > 0 && stream.durationMs < MIN_FULL_LENGTH_MS) {

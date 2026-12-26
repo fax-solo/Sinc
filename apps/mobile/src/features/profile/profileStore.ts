@@ -180,6 +180,8 @@ export interface UserProfileData {
   downloadOnWifiOnly: boolean;
   autoDownload: boolean;
   downloadFolder: string;
+  /** Keep playing similar songs when the queue runs out. */
+  autoplaySimilar: boolean;
 }
 
 export interface ProfileStore extends UserProfileData {
@@ -198,6 +200,7 @@ export interface ProfileStore extends UserProfileData {
   setDownloadOnWifiOnly: (wifiOnly: boolean) => void;
   setAutoDownload: (autoDownload: boolean) => void;
   setDownloadFolder: (folder: string) => void;
+  setAutoplaySimilar: (autoplaySimilar: boolean) => void;
   updateProfile: (patch: Partial<UserProfileData>) => void;
   /** Maps an authenticated account onto the local profile without erasing local data. */
   applyAccountProfile: (user: CanonicalUser) => void;
@@ -227,6 +230,7 @@ export const DEFAULT_PROFILE: UserProfileData = {
   downloadOnWifiOnly: true,
   autoDownload: false,
   downloadFolder: 'Music/Sinc',
+  autoplaySimilar: true,
 };
 
 const persisted = storage.getObject<UserProfileData>(STORAGE_KEYS.PROFILE) ?? {};
@@ -254,6 +258,7 @@ function persistProfile(profile: UserProfileData): void {
     downloadOnWifiOnly: profile.downloadOnWifiOnly,
     autoDownload: profile.autoDownload,
     downloadFolder: profile.downloadFolder,
+    autoplaySimilar: profile.autoplaySimilar,
   });
 }
 
@@ -286,6 +291,7 @@ export const useProfileStore = create<ProfileStore>((set, get) => ({
   setDownloadOnWifiOnly: (downloadOnWifiOnly) => get().updateProfile({ downloadOnWifiOnly }),
   setAutoDownload: (autoDownload) => get().updateProfile({ autoDownload }),
   setDownloadFolder: (downloadFolder) => get().updateProfile({ downloadFolder }),
+  setAutoplaySimilar: (autoplaySimilar) => get().updateProfile({ autoplaySimilar }),
 
   updateProfile: (patch) => {
     const safePatch = { ...patch };

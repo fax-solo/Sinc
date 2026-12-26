@@ -8,6 +8,7 @@ import {
 } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import { colors, radii, spacing } from '../theme';
+import { Springy } from './Motion';
 import { Text } from './Text';
 
 type IconName = ComponentProps<typeof Ionicons>['name'];
@@ -58,6 +59,44 @@ export function IconButton({
     >
       <Ionicons name={icon} size={iconSize ?? Math.round(size * 0.52)} color={color} />
     </Pressable>
+  );
+}
+
+/** A round icon on a pane of glass, for screens lit by a cover. */
+export function GlassButton({
+  icon,
+  onPress,
+  label,
+  size = 44,
+  color = colors.text,
+  children,
+}: {
+  icon: IconName;
+  onPress: () => void;
+  label: string;
+  size?: number;
+  color?: string;
+  /** Anything that sits on top of the button, like a badge. */
+  children?: ReactNode;
+}) {
+  return (
+    <Springy
+      onPress={onPress}
+      label={label}
+      hitSlop={6}
+      give={0.86}
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: 'rgba(255,255,255,0.1)',
+      }}
+    >
+      <Ionicons name={icon} size={Math.round(size * 0.5)} color={color} />
+      {children}
+    </Springy>
   );
 }
 
@@ -171,20 +210,19 @@ export function RoundPlayButton({
   label?: string;
 }) {
   return (
-    <Pressable
+    <Springy
       onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={label ?? (playing ? 'Pause' : 'Play')}
+      label={label ?? (playing ? 'Pause' : 'Play')}
       hitSlop={6}
-      style={({ pressed }) => ({
+      give={0.88}
+      style={{
         width: size,
         height: size,
         borderRadius: size / 2,
         backgroundColor: colors.accent,
         alignItems: 'center',
         justifyContent: 'center',
-        opacity: pressed ? 0.8 : 1,
-      })}
+      }}
     >
       {loading ? (
         <ActivityIndicator color={colors.onAccent} />
@@ -196,7 +234,7 @@ export function RoundPlayButton({
           style={playing ? undefined : { marginLeft: Math.round(size * 0.04) }}
         />
       )}
-    </Pressable>
+    </Springy>
   );
 }
 

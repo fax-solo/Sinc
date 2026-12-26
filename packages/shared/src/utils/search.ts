@@ -352,14 +352,37 @@ function entityNameVariants(name: string, max: number): string[] {
   return variants.length > 0 ? variants : [name];
 }
 
+/**
+ * True when the query is a misspelled beginning of the name: "arlena" for
+ * "Arlene MC". The first letters have to be right, because typos rarely hit the
+ * start of a word and other words resemble each other all the time.
+ */
+function isMisspelledStart(q: string, n: string): boolean {
+  if (q.slice(0, 2) !== n.slice(0, 2)) return false;
+  const minSimilarity = q[2] === n[2] ? 0.7 : 0.8;
+  const nameTokens = n.split(' ');
+  const queryTokens = q.split(' ');
+  return (
+    queryTokens.length <= nameTokens.length &&
+    queryTokens.every((token, index) => tokenSimilarity(token, nameTokens[index]!) >= minSimilarity)
+  );
+}
+
 function scoreNamePair(query: string, name: string): number {
   const q = normalizeText(query);
   const n = normalizeText(name);
   if (!q || !n) return 0;
+  // Nobody types the article: "week" means "The Weeknd".
+  if (n.startsWith('the ') && n.length > 6 && !'the '.startsWith(q) && !q.startsWith('the ')) {
+    const bare = n.slice(4);
+    if (bare === q) return 97;
+    if (bare.startsWith(q)) return 85;
+  }
   if (n === q) return 100;
   if (n.startsWith(q)) return 85;
   if (q.startsWith(n) && n.length >= 3) return 78;
   if (n.includes(q)) return 65;
+  if (isMisspelledStart(q, n)) return 75;
 
   const nameTokens = n.split(' ').filter(Boolean);
   const queryTokens = q.split(' ').filter((token) => isMeaningfulToken(token));
@@ -408,6 +431,8 @@ export interface NamedEntityRankingOptions<T> {
   correctedQuery?: string;
   popularityOf?: (item: T) => number;
   popularityWeight?: number;
+  /** Place in the provider's own order, the only popularity albums have. */
+  positionOf?: (item: T) => number | undefined;
 }
 
 export interface RankedNamedEntity<T> {
@@ -417,6 +442,9 @@ export interface RankedNamedEntity<T> {
   popularity: number;
   matchType: 'literal' | 'corrected' | 'unrelated';
 }
+
+/** Points for a provider's own first album, fading over the next ones. */
+const ENTITY_POSITION_POINTS = 30;
 
 /**
  * One ranking pipeline for artists, albums and playlists. Mirrors the track
@@ -430,6 +458,8 @@ export function rankNamedEntities<T>(
   options: NamedEntityRankingOptions<T>
 ): RankedNamedEntity<T>[] {
   const weight = options.popularityWeight ?? 0.1;
+  const positionPoints = (position: number | undefined): number =>
+    position === undefined ? 0 : ENTITY_POSITION_POINTS * Math.exp(-position / 5);
   const relevance = (item: T, value: string): number => {
     if (options.baseScoreOf) return options.baseScoreOf(item, value);
     const names = options.namesOf(item).filter((name): name is string => Boolean(name));
@@ -454,7 +484,10 @@ export function rankNamedEntities<T>(
               : ('corrected' as const),
         popularity,
         baseScore,
-        score: baseScore > 0 ? baseScore * (1 + weight * popularity) : 0,
+        score:
+          baseScore > 0
+            ? baseScore * (1 + weight * popularity) + positionPoints(options.positionOf?.(item))
+            : 0,
       };
     })
     .sort((a, b) => b.score - a.score || b.baseScore - a.baseScore || a.index - b.index)
@@ -465,6 +498,98 @@ export function rankNamedEntities<T>(
       popularity,
       matchType,
     }));
+}
+
+/** Deezer's most followed artists have around twenty million fans. */
+const ARTIST_FANS_LOG_MAX = 7.3;
+/** Audius is a small network, so its stars are not worldwide stars. */
+const AUDIUS_ARTIST_POPULARITY_MAX = 0.6;
+/** Popularity assumed for an artist nobody published a number for. */
+const UNKNOWN_ARTIST_POPULARITY = 0.15;
+
+/** Popularity of an artist on one worldwide 0..1 scale. */
+export function worldwideArtistPopularity(artist: CanonicalArtist): number {
+  let best: number | null = null;
+  for (const { provider, value } of artistPopularitySignals(artist)) {
+    const scaled = Math.min(1, Math.log10(1 + value) / ARTIST_FANS_LOG_MAX);
+    const comparable = provider === 'deezer' ? scaled : scaled * AUDIUS_ARTIST_POPULARITY_MAX;
+    best = best === null ? comparable : Math.max(best, comparable);
+  }
+  return best ?? UNKNOWN_ARTIST_POPULARITY;
+}
+
+/**
+ * How big a hit a song is, 0..1. Deezer gives even forgotten songs a few
+ * hundred thousand points, so only what lies above that counts.
+ */
+function hitLevel(popularity: number): number {
+  return Math.max(0, (popularity - 0.3) / 0.7) * 0.95;
+}
+
+export interface ArtistRankingOptions {
+  correctedQuery?: string;
+  /** Songs found for the same query; a current hit lifts a small artist. */
+  songs?: CanonicalTrack[];
+  /** 0..1: how much the listener plays this artist. */
+  tasteOf?: (artistName: string) => number;
+}
+
+export interface RankedArtist extends RankedNamedEntity<CanonicalArtist> {
+  /** 0..1: how likely this artist is the one meant, whatever was typed. */
+  prominence: number;
+}
+
+/** Points a worldwide star gets over an unknown artist with a similar name. */
+const ARTIST_POPULARITY_POINTS = 100;
+/** One hit lifts a small artist, but it does not make them a star. */
+const SONG_LIFT_MAX = 0.8;
+const ARTIST_TASTE_POINTS = 60;
+const TASTE_PROMINENCE = 0.3;
+
+/**
+ * Ranks artists the way people search: a few letters are typed and the famous
+ * artist (or the listener's own) is expected, not the unknown one whose whole
+ * name happens to be those letters.
+ */
+export function rankArtistsForQuery(
+  artists: CanonicalArtist[],
+  query: string,
+  options?: ArtistRankingOptions
+): RankedArtist[] {
+  const hitBySinger = new Map<string, number>();
+  for (const song of options?.songs ?? []) {
+    const singer = normalizeText(song.artists[0]?.name ?? '');
+    const popularity = globalTrackPopularity(song);
+    const hit = popularity === null ? null : hitLevel(popularity);
+    if (singer && hit !== null)
+      hitBySinger.set(singer, Math.max(hitBySinger.get(singer) ?? 0, hit));
+  }
+  return rankNamedEntities(artists, query, {
+    namesOf: (artist) => [artist.name, ...artist.genres],
+    correctedQuery: options?.correctedQuery,
+  })
+    .map((row, index) => {
+      const popularity = Math.max(
+        worldwideArtistPopularity(row.item),
+        Math.min(SONG_LIFT_MAX, hitBySinger.get(normalizeText(row.item.name)) ?? 0)
+      );
+      const taste = options?.tasteOf?.(row.item.name) ?? 0;
+      // A name that hardly fits must not win on fame alone.
+      const fit = Math.min(1, row.baseScore / 80);
+      return {
+        ...row,
+        index,
+        popularity,
+        prominence: Math.min(1, popularity + TASTE_PROMINENCE * taste),
+        score:
+          row.baseScore > 0
+            ? row.baseScore +
+              fit * (ARTIST_POPULARITY_POINTS * popularity + ARTIST_TASTE_POINTS * taste)
+            : 0,
+      };
+    })
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map(({ index: _index, ...row }) => row);
 }
 
 /**
@@ -665,6 +790,8 @@ export interface TrackRankingOptions {
   providerPositionOf?: (track: CanonicalTrack) => number | undefined;
   /** Skip deduplication when the caller already merged the pool. */
   dedupe?: boolean;
+  /** 0..1: how much the listener plays this artist. */
+  tasteOf?: (artistName: string) => number;
 }
 
 /** Explicit, explainable evidence behind a ranked track. */
@@ -694,6 +821,8 @@ export interface RankedTrack extends ScoredTrack {
   baseScore: number;
   /** Worldwide popularity in [0,1]; 0.5 is neutral. */
   popularity: number;
+  /** 0..1: how big a hit the song is; null when nobody published a number. */
+  hitLevel: number | null;
   features: RankingFeatures;
   /** The correction that was applied to this track, if any. */
   correction?: string;
@@ -708,6 +837,18 @@ const PROVIDER_POSITION_WEIGHT = 30;
  * unrelated songs that merely have that name as their title.
  */
 const ARTIST_QUERY_BONUS = 45;
+/**
+ * Points a worldwide hit gets when only the beginning of its title or artist
+ * was typed: enough to pass a forgotten song simply called "Blind".
+ */
+const UNFINISHED_HIT_POINTS = 110;
+/** The same for a complete title, which already scores higher by itself. */
+const FULL_TITLE_HIT_POINTS = 50;
+/** Share of the points when the query ends at a word of a longer title. */
+const WHOLE_WORD_SHARE = 0.8;
+/** Popularity from which a song counts as a hit. */
+const HIT_THRESHOLD = 0.4;
+const SONG_TASTE_POINTS = 40;
 
 function isExactArtistMatch(matchReasons: string[]): boolean {
   return matchReasons.includes('exact_artist') || matchReasons.includes('exact_artist_alias');
@@ -764,6 +905,18 @@ export function rankTracksForQuery(
   const byArtist = literalScores.filter((row) => isExactArtistMatch(row.matchReasons)).length;
   const byTitle = literalScores.filter((row) => row.matchReasons.includes('exact_title')).length;
   const isArtistQuery = byArtist > byTitle;
+  // When the typed words are the whole title of a known hit, they are probably
+  // finished. Every song with that title shares the bonus, so it decides against
+  // longer titles only and not between an original and its covers.
+  const isFullTitle = (row: ScoredTrack): boolean =>
+    row.matchReasons.includes('exact_title') || row.matchReasons.includes('exact_base_title');
+  const hitShare = (value: number | undefined): number =>
+    Math.max(0, ((value ?? 0) - HIT_THRESHOLD) / (1 - HIT_THRESHOLD));
+  const fullTitleHit = literalScores.reduce(
+    (best, row) =>
+      isFullTitle(row) ? Math.max(best, hitShare(songPopularity.get(songKeyOf(row.track)))) : best,
+    0
+  );
 
   const ranked = merged.map((track, index) => {
     const literal = literalScores[index]!;
@@ -816,7 +969,26 @@ export function rankTracksForQuery(
     }
 
     // A song without any signal is neutral, never penalized.
-    const popularity = globalTrackPopularity(track) ?? songPopularity.get(songKeyOf(track)) ?? 0.5;
+    const knownPopularity = globalTrackPopularity(track) ?? songPopularity.get(songKeyOf(track));
+    const popularity = knownPopularity ?? 0.5;
+    // How big the song is does not depend on which copy of it this is: the
+    // plain "Let It Be" is as famous as the remaster everybody plays.
+    const bestCopyPopularity = songPopularity.get(songKeyOf(track));
+    const hitPoints = literal.matchReasons.includes('title_starts_with')
+      ? // Stopping inside a word ("blind" for "Blinding") shows more is coming.
+        UNFINISHED_HIT_POINTS *
+        hitShare(bestCopyPopularity) *
+        (titleNorm[parsedQuery.normalized.length] === ' ' ? WHOLE_WORD_SHARE : 1)
+      : isFullTitle(literal)
+        ? FULL_TITLE_HIT_POINTS * fullTitleHit
+        : literal.matchReasons.includes('artist_prefix_match') &&
+            artistNorms.some((name) => name.startsWith(parsedQuery.normalized))
+          ? UNFINISHED_HIT_POINTS * hitShare(bestCopyPopularity)
+          : 0;
+    const tastePoints =
+      baseScore >= 40
+        ? SONG_TASTE_POINTS * (options?.tasteOf?.(track.artists[0]?.name ?? '') ?? 0)
+        : 0;
     const albumTitle = normalizeText(track.album?.title ?? '');
     const providerRelevance = providerRelevanceOf(options?.providerPositionOf?.(track));
     const titleTokens = tokenize(track.title);
@@ -857,6 +1029,8 @@ export function rankTracksForQuery(
       baseScore > 0
         ? baseScore * (1 + weight * popularity) +
           PROVIDER_POSITION_WEIGHT * providerRelevance +
+          hitPoints +
+          tastePoints +
           (isArtistQuery && features.exactArtist ? ARTIST_QUERY_BONUS : 0)
         : 0;
     return {
@@ -864,6 +1038,7 @@ export function rankTracksForQuery(
       score,
       baseScore,
       popularity,
+      hitLevel: bestCopyPopularity === undefined ? null : hitLevel(bestCopyPopularity),
       confidence,
       matchReasons,
       features,
@@ -985,9 +1160,15 @@ export function deriveQueryCorrection(
   // The query itself was returned by a provider (or exists in the library):
   // its spelling is real, so phrase correction must never rewrite it.
   let exactPhraseSeen = false;
+  // The query is the beginning of something that was found ("bohem" of
+  // "Bohemian Rhapsody"): the word is unfinished, not misspelled.
+  let unfinishedWordSeen = false;
   const addText = (text: string, pop?: number, position?: number) => {
     const norm = normalizeText(text);
     if (!norm) return;
+    if (queryNorm.length >= 3 && norm.length > queryNorm.length && norm.startsWith(queryNorm)) {
+      if (norm[queryNorm.length] !== ' ') unfinishedWordSeen = true;
+    }
     if (norm === queryNorm) {
       exactPhraseSeen = true;
     } else {
@@ -1020,6 +1201,7 @@ export function deriveQueryCorrection(
     }
   }
   for (const entry of vocabulary ?? []) addText(entry);
+  if (unfinishedWordSeen) return null;
 
   // A provider's own order is meaningful but decays fast: #1 is strong
   // evidence, #20 barely matters.
@@ -1089,6 +1271,8 @@ export function deriveQueryCorrection(
     for (const [candidate, count] of counts) {
       if (candidate === token) continue;
       if (Math.abs(candidate.length - token.length) > 2) continue;
+      // The query exists as typed, so only a very close word may replace it.
+      if (exactPhraseSeen && candidate.slice(0, 3) !== token.slice(0, 3)) continue;
       // Partial words are not misspellings. Extensions are allowed only with
       // strong provider evidence: "مكانكك" -> "مكانك" is a typo, while
       // expanding "blind" to "blinding" just because it is a prefix is not.

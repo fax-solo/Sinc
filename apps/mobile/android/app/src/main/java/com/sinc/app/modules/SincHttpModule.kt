@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.GZIPInputStream
 
 /**
- * Plain HTTP GET for third-party provider APIs (`NativeModules.SincHttp`).
+ * Plain HTTP GET and JSON POST for third-party provider APIs (`NativeModules.SincHttp`).
  *
  * React Native's Android networking stack stamps every `fetch` with OkHttp's
  * default `User-Agent: okhttp/4.x`, and it is not overridable from JS. Several
@@ -61,6 +61,28 @@ class SincHttpModule(reactContext: ReactApplicationContext) :
     timeoutMs: Double,
     headers: ReadableMap?,
     promise: Promise,
+  ) = request(url, userAgent, accept, timeoutMs, headers, null, promise)
+
+  /** Same as [get], but sends [body] as a JSON POST. */
+  @ReactMethod
+  fun post(
+    url: String,
+    userAgent: String,
+    accept: String?,
+    timeoutMs: Double,
+    headers: ReadableMap?,
+    body: String,
+    promise: Promise,
+  ) = request(url, userAgent, accept, timeoutMs, headers, body, promise)
+
+  private fun request(
+    url: String,
+    userAgent: String,
+    accept: String?,
+    timeoutMs: Double,
+    headers: ReadableMap?,
+    body: String?,
+    promise: Promise,
   ) {
     // Copied up front: the bridge map must not be read from the worker thread.
     val extraHeaders = headers?.toHashMap().orEmpty()
@@ -87,7 +109,8 @@ class SincHttpModule(reactContext: ReactApplicationContext) :
         if (settled.get()) return@execute
         try {
           val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
+            requestMethod = if (body == null) "GET" else "POST"
+            if (body != null) setRequestProperty("Content-Type", "application/json")
             for ((name, value) in extraHeaders) {
               if (value is String) setRequestProperty(name, value)
             }
@@ -99,6 +122,12 @@ class SincHttpModule(reactContext: ReactApplicationContext) :
             if (!accept.isNullOrBlank()) setRequestProperty("Accept", accept)
           }
           connectionRef.set(connection)
+          if (body != null) {
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            connection.doOutput = true
+            connection.setFixedLengthStreamingMode(bytes.size)
+            connection.outputStream.use { it.write(bytes) }
+          }
           val status = connection.responseCode
           val contentType = connection.contentType
           // inputStream throws on >=400, so pick the stream by status code.
@@ -150,7 +179,7 @@ class SincHttpModule(reactContext: ReactApplicationContext) :
             } else {
               e.message
             }
-            Log.e(LOG_TAG, "GET failed for $url: $message", e)
+            Log.e(LOG_TAG, "Request failed for $url: $message", e)
             promise.reject(if (e is SocketTimeoutException) "HTTP_TIMEOUT" else "HTTP_ERROR", message)
           }
         } finally {

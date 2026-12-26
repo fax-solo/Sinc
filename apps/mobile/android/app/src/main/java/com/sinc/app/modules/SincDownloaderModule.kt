@@ -21,6 +21,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import okhttp3.Call
 import okhttp3.Callback
@@ -943,6 +944,52 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
       promise.resolve(null)
     }
   }
+
+  /**
+   * Compares a finished song's app copy with its public copy, byte by byte.
+   * Resolves { status, uri }; the uri is the public copy that was compared.
+   */
+  @ReactMethod
+  fun comparePublicCopy(
+    localUri: String,
+    publishedUri: String?,
+    publishedName: String?,
+    promise: Promise,
+  ) {
+    copyExecutor.execute {
+      val public = publishedUri?.takeIf { it.startsWith("content://") }?.let(Uri::parse)
+        ?: SincDownloads.findPublishedUri(reactApplicationContext, publishedName)
+      val status =
+        if (public == null) SincStoredCopies.MISSING
+        else SincStoredCopies.compare(reactApplicationContext, localUri, public)
+      promise.resolve(
+        Arguments.createMap().apply {
+          putString("status", status)
+          putString("uri", public?.toString())
+        },
+      )
+    }
+  }
+
+  /** Deletes the app copy once JS plays the song from the public one. */
+  @ReactMethod
+  fun releasePrivateCopy(privateUri: String, publicUri: String, promise: Promise) {
+    copyExecutor.execute {
+      promise.resolve(
+        SincStoredCopies.release(reactApplicationContext, privateUri, Uri.parse(publicUri)),
+      )
+    }
+  }
+
+  /** Resolves false only when the public file is certainly gone, null when unknown. */
+  @ReactMethod
+  fun publicCopyExists(publicUri: String, promise: Promise) {
+    copyExecutor.execute {
+      promise.resolve(SincStoredCopies.publicExists(reactApplicationContext, Uri.parse(publicUri)))
+    }
+  }
+
+  private val copyExecutor = Executors.newSingleThreadExecutor()
 
   /** Last (timestamp, bytes) per job, so emits can carry a live speed. */
   private val lastSpeedSample = ConcurrentHashMap<String, Pair<Long, Long>>()

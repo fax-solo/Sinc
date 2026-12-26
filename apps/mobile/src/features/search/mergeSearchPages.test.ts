@@ -59,6 +59,13 @@ describe('mergeSearchPages', () => {
     expect(merged?.lowConfidence).toBe(true);
   });
 
+  it('hands the top result to the screen, also after loading another page', () => {
+    const topResult = { type: 'artist' as const, id: 'a', title: 'Arlene MC', confidence: 0.9 };
+    expect(mergeSearchPages([{ topResult }, {}])?.topResult).toEqual(topResult);
+    expect(mergeSearchPages([{ interim: true }])?.interim).toBe(true);
+    expect(mergeSearchPages([{}])?.interim).toBeUndefined();
+  });
+
   it('aggregates provider statuses across pages', () => {
     const merged = mergeSearchPages([
       {

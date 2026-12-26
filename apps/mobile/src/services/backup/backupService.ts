@@ -661,7 +661,8 @@ function isFreshDeviceState(): boolean {
     profile.downloadQuality === DEFAULT_PROFILE.downloadQuality &&
     profile.downloadOnWifiOnly === DEFAULT_PROFILE.downloadOnWifiOnly &&
     profile.autoDownload === DEFAULT_PROFILE.autoDownload &&
-    profile.downloadFolder === DEFAULT_PROFILE.downloadFolder;
+    profile.downloadFolder === DEFAULT_PROFILE.downloadFolder &&
+    profile.autoplaySimilar === DEFAULT_PROFILE.autoplaySimilar;
 
   return (
     profileUntouched &&

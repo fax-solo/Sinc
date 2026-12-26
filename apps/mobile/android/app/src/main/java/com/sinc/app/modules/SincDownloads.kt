@@ -810,7 +810,7 @@ object SincDownloads {
    * Used only to verify a publication whose journal was not rewritten;
    * the caller must have a concrete name from a previous insert.
    */
-  private fun findPublishedUri(context: Context, displayName: String?): Uri? {
+  fun findPublishedUri(context: Context, displayName: String?): Uri? {
     if (displayName.isNullOrBlank()) return null
     val collection: Uri =
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

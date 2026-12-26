@@ -262,6 +262,26 @@ object SincDownloadRules {
     }
 
   /**
+   * Whether an Audius result may be used now. Audius mostly holds re-uploads,
+   * and it always answers first. Downloads verify the finished audio, so there
+   * the first valid result wins; playback has no such check and waits for the
+   * search, unless that takes unreasonably long.
+   */
+  fun audiusMayWin(strict: Boolean, searchSettled: Boolean, elapsedMs: Long): Boolean =
+    strict || searchSettled || elapsedMs >= AUDIUS_PATIENCE_MS
+
+  private const val AUDIUS_PATIENCE_MS = 12_000L
+
+  /**
+   * Whether a search hit's length fits the requested song. Playback uses the
+   * hit as it is, so a music video with an added intro must not pass.
+   */
+  fun isPlausibleLength(actualMs: Long, expectedMs: Long, strict: Boolean): Boolean {
+    val ratio = actualMs.toDouble() / expectedMs
+    return if (strict) ratio in 0.5..1.5 else ratio in 0.8..1.25
+  }
+
+  /**
    * Cache identity for a resolve. Strictness and duration were already part of
    * the key; the structured variant identity is too, so a variant-agnostic
    * playback/prefetch entry can never satisfy a variant-specific download
@@ -272,8 +292,48 @@ object SincDownloadRules {
     durationMs: Long?,
     strict: Boolean,
     variantKey: String = "",
+    format: String = DEFAULT_AUDIO_FORMAT,
   ): String {
     val variantPart = if (variantKey.isBlank()) "-" else variantKey
-    return "$normalizedQuery|${durationMs ?: 0L}|${if (strict) "s" else "l"}|$variantPart"
+    // Playback always uses the default format, so its keys stay unchanged. A
+    // download at another quality must not reuse a stream picked for this one.
+    val formatPart = if (format == DEFAULT_AUDIO_FORMAT) "" else "|$format"
+    return "$normalizedQuery|${durationMs ?: 0L}|${if (strict) "s" else "l"}|$variantPart$formatPart"
+  }
+
+  /** What playback asks for: AAC first, because it needs no conversion. */
+  const val DEFAULT_AUDIO_FORMAT = "bestaudio[ext=m4a]/bestaudio/best"
+
+  /**
+   * yt-dlp format expression for the user's download quality. It has to be used
+   * when the stream is RESOLVED: the resolved link already is one fixed stream,
+   * so there is nothing left to choose when it is transferred.
+   *
+   * The numbers are caps, not promises. Low takes the best stream up to 128 kbps
+   * (usually a small Opus one), the middle tiers prefer AAC, and Very High takes
+   * the best stream whatever its container. Nothing is ever transcoded up.
+   */
+  fun audioFormatFor(quality: String?): String = when (quality?.trim()?.lowercase()) {
+    "128" -> "bestaudio[abr<=128]/$DEFAULT_AUDIO_FORMAT"
+    "192", "256" -> {
+      val cap = quality.trim()
+      "bestaudio[ext=m4a][abr<=$cap]/bestaudio[abr<=$cap]/$DEFAULT_AUDIO_FORMAT"
+    }
+    "320", "lossless" -> "bestaudio/best"
+    else -> DEFAULT_AUDIO_FORMAT
+  }
+
+  private val youtubeId = Regex("(?:[?&]v=|youtu\\.be/|/shorts/|/embed/)([A-Za-z0-9_-]{11})")
+
+  /**
+   * Stable identity of an upload. Stream links change on every lookup, so a
+   * rejected upload has to be remembered by its page or video id instead.
+   */
+  fun sourceKey(url: String): String {
+    val trimmed = url.trim()
+    youtubeId.find(trimmed)?.let { return "youtube:${it.groupValues[1]}" }
+    return trimmed.substringBefore('?').substringBefore('#').trimEnd('/')
+      .replace(Regex("^https?://(?:www\\.|m\\.)?", RegexOption.IGNORE_CASE), "")
+      .lowercase()
   }
 }

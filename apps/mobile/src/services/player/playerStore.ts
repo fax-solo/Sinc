@@ -15,6 +15,8 @@ interface PlayerState {
   shuffle: ShuffleMode;
   repeat: RepeatMode;
   errorMessage: string | null;
+  /** The song that plays as a short preview because no full one was available. */
+  previewTrackId: string | null;
 
   playQueue: (tracks: CanonicalTrack[], startIndex?: number) => void;
   playTrack: (track: CanonicalTrack) => void;
@@ -32,6 +34,7 @@ interface PlayerState {
   reorderQueue: (fromIndex: number, toIndex: number) => boolean;
   setStatus: (status: PlaybackStatus) => void;
   setError: (message: string | null) => void;
+  setPreviewTrack: (trackId: string | null) => void;
   next: () => void;
   previous: () => void;
   toggleShuffle: () => void;
@@ -47,9 +50,16 @@ export function selectCurrentTrack(
   return state.queue[state.currentIndex] ?? null;
 }
 
+/** True while the current song is only a short preview of the full one. */
+export function selectIsPreview(
+  state: Pick<PlayerState, 'queue' | 'currentIndex' | 'previewTrackId'>
+): boolean {
+  return state.previewTrackId !== null && state.previewTrackId === selectCurrentTrack(state)?.id;
+}
+
 function emptyState(): Pick<
   PlayerState,
-  'status' | 'queue' | 'currentIndex' | 'shuffle' | 'repeat' | 'errorMessage'
+  'status' | 'queue' | 'currentIndex' | 'shuffle' | 'repeat' | 'errorMessage' | 'previewTrackId'
 > {
   return {
     status: 'idle',
@@ -58,6 +68,7 @@ function emptyState(): Pick<
     shuffle: 'off',
     repeat: 'off',
     errorMessage: null,
+    previewTrackId: null,
   };
 }
 
@@ -82,6 +93,7 @@ export const usePlayerStore = create<PlayerState>()(
       shuffle: 'off',
       repeat: 'off',
       errorMessage: null,
+      previewTrackId: null,
 
       playQueue: (tracks, startIndex = 0) => {
         if (tracks.length === 0) {
@@ -249,8 +261,7 @@ export const usePlayerStore = create<PlayerState>()(
               shuffleHistory = [currentIndex];
               candidates = all.filter((index) => index !== currentIndex);
             }
-            nextIndex =
-              candidates[Math.floor(Math.random() * candidates.length)] ?? currentIndex;
+            nextIndex = candidates[Math.floor(Math.random() * candidates.length)] ?? currentIndex;
             shuffleHistory.push(nextIndex);
           }
         } else {
@@ -306,6 +317,8 @@ export const usePlayerStore = create<PlayerState>()(
       },
 
       setRepeat: (repeat) => set({ repeat }),
+
+      setPreviewTrack: (previewTrackId) => set({ previewTrackId }),
 
       clearQueue: () => {
         resetShuffleHistory(-1);

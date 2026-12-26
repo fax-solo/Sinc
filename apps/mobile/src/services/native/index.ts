@@ -170,6 +170,19 @@ function createDownloader(): NativeDownloaderModule {
       typeof module.republish === 'function'
         ? (jobId: string) => module.republish(jobId)
         : undefined,
+    comparePublicCopy:
+      typeof module.comparePublicCopy === 'function'
+        ? (localUri, publishedUri, publishedName) =>
+            module.comparePublicCopy(localUri, publishedUri ?? null, publishedName ?? null)
+        : undefined,
+    releasePrivateCopy:
+      typeof module.releasePrivateCopy === 'function'
+        ? (privateUri, publicUri) => module.releasePrivateCopy(privateUri, publicUri)
+        : undefined,
+    publicCopyExists:
+      typeof module.publicCopyExists === 'function'
+        ? (publicUri) => module.publicCopyExists(publicUri)
+        : undefined,
     addProgressListener: (listener: (e: NativeDownloadProgress) => void) => {
       const sub = emitter.addListener('SincDownloadProgress', listener);
       return () => sub.remove();
@@ -196,6 +209,11 @@ function createYt(): NativeYtModule {
     resolveStream: (url) => module.resolveStream(url),
     resolveByQuery: (artist, title, durationMs) =>
       module.resolveByQuery(artist, title, durationMs ?? 0),
+    cancelResolve:
+      typeof module.cancelResolve === 'function'
+        ? (artist, title, durationMs) => module.cancelResolve(artist, title, durationMs ?? 0)
+        : undefined,
+    warmEngine: typeof module.warmEngine === 'function' ? () => module.warmEngine() : undefined,
     prefetch: (artist, title, durationMs) => module.prefetch(artist, title, durationMs ?? 0),
     download: (
       jobId: string,
@@ -323,6 +341,11 @@ function createHttp(): NativeHttpModule {
     available: () => true,
     get: (url, userAgent, accept, timeoutMs, headers) =>
       module.get(url, userAgent, accept ?? null, timeoutMs ?? 10_000, headers ?? null),
+    post:
+      typeof module.post === 'function'
+        ? (url, userAgent, accept, timeoutMs, headers, body) =>
+            module.post(url, userAgent, accept ?? null, timeoutMs, headers ?? null, body)
+        : undefined,
   };
 }
 

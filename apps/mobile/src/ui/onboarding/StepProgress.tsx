@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Animated, Easing, View } from 'react-native';
+import { Animated, View } from 'react-native';
 import { colors } from '../theme';
 import {
   ONBOARDING_STEPS,
@@ -7,48 +7,59 @@ import {
   type OnboardingStep,
 } from '../../features/onboarding/onboardingModel';
 
-/**
- * Thin progress rail for the flow. The fill is one small view animated on the
- * JS driver (width cannot run natively) - the only non-native animation in
- * onboarding, and cheap enough for low-end devices.
- */
-export function StepProgress({ step }: { step: OnboardingStep }) {
-  const [progress] = useState(() => new Animated.Value(stepIndex(step)));
+/** The welcome screen is the cover, not a step someone has to complete. */
+const COUNTED_STEPS = ONBOARDING_STEPS.slice(1);
 
-  useEffect(() => {
-    Animated.timing(progress, {
-      toValue: stepIndex(step),
-      duration: 260,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: false,
-    }).start();
-  }, [progress, step]);
-
-  const width = progress.interpolate({
-    inputRange: [0, ONBOARDING_STEPS.length - 1],
-    outputRange: ['0%', '100%'],
-  });
-
+export function StepProgress({
+  step,
+  reduceMotion,
+}: {
+  step: OnboardingStep;
+  reduceMotion: boolean;
+}) {
+  const current = stepIndex(step);
   return (
     <View
       accessible
       accessibilityRole="progressbar"
       accessibilityLabel="Setup progress"
-      accessibilityValue={{
-        min: 1,
-        max: ONBOARDING_STEPS.length,
-        now: stepIndex(step) + 1,
-      }}
+      accessibilityValue={{ min: 1, max: COUNTED_STEPS.length, now: current }}
+      style={{ flex: 1, flexDirection: 'row', gap: 6 }}
+    >
+      {COUNTED_STEPS.map((item) => (
+        <Segment key={item} filled={stepIndex(item) <= current} reduceMotion={reduceMotion} />
+      ))}
+    </View>
+  );
+}
+
+function Segment({ filled, reduceMotion }: { filled: boolean; reduceMotion: boolean }) {
+  const [fill] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    if (reduceMotion) {
+      fill.setValue(filled ? 1 : 0);
+      return;
+    }
+    Animated.spring(fill, {
+      toValue: filled ? 1 : 0,
+      friction: 9,
+      tension: 50,
+      useNativeDriver: true,
+    }).start();
+  }, [fill, filled, reduceMotion]);
+
+  return (
+    <View
       style={{
         flex: 1,
-        height: 3,
-        borderRadius: 2,
-        backgroundColor: 'rgba(255,255,255,0.10)',
+        height: 5,
+        borderRadius: 3,
         overflow: 'hidden',
+        backgroundColor: 'rgba(255,255,255,0.12)',
       }}
     >
       <Animated.View
-        style={{ width, height: '100%', borderRadius: 2, backgroundColor: colors.accent }}
+        style={{ flex: 1, borderRadius: 3, backgroundColor: colors.accent, opacity: fill }}
       />
     </View>
   );

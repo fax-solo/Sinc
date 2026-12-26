@@ -397,18 +397,24 @@ export function SearchScreen() {
     personalizationEnabled,
     type,
   ]);
-  const topResult = trackRanking.top;
+  // The catalog decides the Top Result across songs and artists. Personalization
+  // may reorder the list, but the card keeps showing the song that was picked.
+  const engineTop = data?.topResult;
+  const topResult =
+    (engineTop?.type === 'track'
+      ? trackRanking.rows.find((row) => row.track.id === engineTop.id)
+      : undefined) ?? trackRanking.top;
   const allTracks = useMemo(() => trackRanking.rows.map((row) => row.track), [trackRanking]);
   const localRankedIds = useMemo(
     () => new Set(localTracks.map((track) => track.id)),
     [localTracks]
   );
-  const rankedLocalTracks = useMemo(
+  const localRows = useMemo(
     () =>
       trackRanking.rows.filter((row) => localRankedIds.has(row.track.id)).map((row) => row.track),
     [trackRanking, localRankedIds]
   );
-  const rankedRemoteTracks = useMemo(
+  const remoteRows = useMemo(
     () =>
       trackRanking.rows.filter((row) => !localRankedIds.has(row.track.id)).map((row) => row.track),
     [trackRanking, localRankedIds]
@@ -478,7 +484,6 @@ export function SearchScreen() {
   // with that artist instead of burying them in a rail. The catalog's
   // cross-entity Top Result owns the decision whenever it has one, so the
   // header can never disagree with the ranked sections.
-  const engineTop = data?.topResult;
   const spotlightArtist = useMemo(() => {
     if (type !== 'all' && type !== 'artists') return null;
     if (engineTop) {
@@ -488,23 +493,15 @@ export function SearchScreen() {
       );
       if (found) return found;
     }
-    if (engineTop) return null;
+    // Still loading: wait for the ranked answer instead of showing a guess.
+    if (engineTop || data?.interim) return null;
     const query = normalizeText(providerQuery);
     if (query.length < MIN_QUERY_CHARS) return null;
-    const scored = [...localArtists, ...remoteArtists]
-      .map((artist) => {
-        const name = normalizeText(artist.name);
-        const score =
-          name === query ? 3 : name.startsWith(query) ? 2 : name.includes(query) ? 1 : 0;
-        return { artist, score };
-      })
-      .filter((entry) => entry.score > 0)
-      .sort(
-        (a, b) =>
-          b.score - a.score ||
-          Number(Boolean(b.artist.artworkUrl)) - Number(Boolean(a.artist.artworkUrl))
-      );
-    const best = scored[0]?.artist;
+    // Already ranked by name and popularity; sorting again by spelling alone
+    // would put an unknown exact namesake above the star.
+    const best = [...localArtists, ...remoteArtists].find((artist) =>
+      normalizeText(artist.name).includes(query)
+    );
     if (best) return best;
     // Providers may fail the artist entity while still returning their songs:
     // fall back to the lead artist of the best track when it matches the query.
@@ -512,7 +509,7 @@ export function SearchScreen() {
     if (!lead) return null;
     const leadName = normalizeText(lead.name);
     return query.startsWith(leadName) || leadName.startsWith(query) ? lead : null;
-  }, [type, providerQuery, localArtists, remoteArtists, allTracks, engineTop]);
+  }, [type, providerQuery, localArtists, remoteArtists, allTracks, engineTop, data?.interim]);
 
   const spotlightFollowed = spotlightArtist
     ? followedArtists.some(
@@ -531,7 +528,13 @@ export function SearchScreen() {
       ? remotePlaylists.find((playlist) => playlist.id === engineTop.id)
       : undefined;
   const showTrackTopResult =
-    !spotlightArtist && topTrackIsConsistent(engineTop, topResult?.track.id);
+    !spotlightArtist &&
+    (engineTop !== undefined || !data?.interim) &&
+    topTrackIsConsistent(engineTop, topResult?.track.id);
+  // The song on the Top Result card is not repeated right below it.
+  const cardTrackId = showTrackTopResult ? topResult?.track.id : undefined;
+  const rankedLocalTracks = localRows.filter((track) => track.id !== cardTrackId);
+  const rankedRemoteTracks = remoteRows.filter((track) => track.id !== cardTrackId);
 
   // "Featuring <artist>": albums and playlists already in the result set that
   // belong to the spotted artist. Real provider items only, never invented.

@@ -43,7 +43,7 @@ function sincSource() {
   };
 }
 
-/** Dev-server equivalent of SincHttpModule.kt: a plain GET without CORS. */
+/** Dev-server equivalent of SincHttpModule.kt: a GET or JSON POST without CORS. */
 function sincHttpProxy() {
   return {
     name: 'sinc-http-proxy',
@@ -57,7 +57,7 @@ function sincHttpProxy() {
         const host = req.headers.host ?? '';
         if (
           req.method !== 'POST' ||
-          !/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) ||
+          !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host) ||
           req.headers.origin !== `http://${host}`
         ) {
           return fail(403, 'Forbidden');
@@ -68,10 +68,14 @@ function sincHttpProxy() {
             raw += chunk;
             if (raw.length > MAX_BODY_BYTES) return fail(413, 'Request too large');
           }
-          const { url, userAgent, accept, timeoutMs, headers } = JSON.parse(raw);
+          const { url, userAgent, accept, timeoutMs, headers, body: requestBody } = JSON.parse(raw);
           if (!/^https?:$/.test(new URL(url).protocol)) return fail(400, 'Unsupported URL');
+          const isPost = typeof requestBody === 'string';
           const upstream = await fetch(url, {
+            method: isPost ? 'POST' : 'GET',
+            body: isPost ? requestBody : undefined,
             headers: {
+              ...(isPost ? { 'Content-Type': 'application/json' } : {}),
               ...headers,
               'User-Agent': userAgent,
               ...(accept ? { Accept: accept } : {}),
@@ -117,5 +121,12 @@ export default defineConfig({
     entries: ['index.html'],
     esbuildOptions: { resolveExtensions: webExtensions, loader: { '.js': 'jsx' } },
   },
-  server: { port: 5173, strictPort: true, host: 'localhost', cors: false },
+  server: {
+    port: 5173,
+    strictPort: true,
+    host: 'localhost',
+    cors: false,
+    // An Android build writes HTML reports there, which would reload the page.
+    watch: { ignored: ['**/android/**'] },
+  },
 });

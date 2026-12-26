@@ -53,6 +53,46 @@ describe('computeArtistAffinity', () => {
     expect(affinity.map((a) => a.name)).toContain('B');
   });
 
+  it('lets the last weeks overtake an old favourite', () => {
+    const signals = {
+      artistPlayCounts: [
+        { name: 'Old', count: 60 },
+        { name: 'New', count: 12 },
+      ],
+    } as unknown as LibrarySignals;
+    const played = (artistName: string, daysAgo: number, count: number, eventType: string) =>
+      Array.from({ length: count }, () => ({
+        artistName,
+        eventType,
+        timestamp: NOW - daysAgo * DAY,
+      }));
+
+    expect(computeArtistAffinity(signals, evidence())[0].name).toBe('Old');
+    const recentEvents = [
+      ...played('Old', 200, 60, 'track_completed'),
+      ...played('new', 2, 12, 'track_completed'),
+    ];
+    expect(computeArtistAffinity(signals, evidence({ recentEvents }))[0].name).toBe('New');
+  });
+
+  it('drops an artist who is mostly skipped lately, and counts spellings as one', () => {
+    const signals = {
+      artistPlayCounts: [
+        { name: 'SZA', count: 5 },
+        { name: 'Sza', count: 5 },
+        { name: 'Other', count: 8 },
+      ],
+    } as unknown as LibrarySignals;
+    expect(computeArtistAffinity(signals, evidence()).map((a) => a.name)).toEqual(['SZA', 'Other']);
+
+    const recentEvents = Array.from({ length: 6 }, () => ({
+      artistName: 'SZA',
+      eventType: 'track_skipped',
+      timestamp: NOW,
+    }));
+    expect(computeArtistAffinity(signals, evidence({ recentEvents }))[0].name).toBe('Other');
+  });
+
   it('decays stale evidence (recency half-life)', () => {
     const trackArtists = new Map([
       ['fresh', 'Fresh'],

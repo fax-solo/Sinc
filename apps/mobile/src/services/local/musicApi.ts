@@ -27,10 +27,16 @@ import {
   findFmaSource,
   findJamendoSource,
 } from '../../services/providers/download-source';
-import { resolveByQuery, resolveStream } from '../../services/providers/yt';
+import {
+  markDirectFailed,
+  resolvePlaybackSource,
+  resolveSpeculatively,
+} from '../../services/providers/playbackSource';
+import { resolveStream } from '../../services/providers/yt';
 import { blacklistedTrackIds, computeArtistAffinity, hasUsefulAffinity } from './affinity';
 import { usePersonalizationStore } from './personalizationStore';
 import { searchCatalog } from './searchEngine';
+import { searchTaste } from './searchTaste';
 import type { SearchResults, SearchType } from './searchTypes';
 
 export type {
@@ -47,6 +53,8 @@ export interface PlaybackSource {
   quality: 'low' | 'medium' | 'high' | 'lossless';
   provider: string;
   expiresIn?: number;
+  /** Only a short preview: shown as one, and never remembered as the song. */
+  preview?: boolean;
 }
 
 export interface HomeFeed {
@@ -175,6 +183,7 @@ export const musicApi = {
       downloadedArtistNames: local.downloadedArtistNames,
       seedArtistNames: local.seedArtistNames,
       knownTracks: local.knownTracks,
+      recentEvents: local.recentEvents,
       // Top of Recently played approximates the current session; the full
       // list is history, not fresh evidence.
       recentTracks: local.recentTracks.slice(0, 20),
@@ -224,6 +233,7 @@ export const musicApi = {
       // Library/downloads/follows power "did you mean" corrections; the
       // engine reads it lazily and only when a correction is considered.
       vocabulary: localSearchVocabulary,
+      taste: searchTaste(),
     });
   },
 
@@ -292,7 +302,11 @@ export const musicApi = {
   /** Resolves a stream for a track we already hold (avoids a lookup hop). */
   async resolvePlaybackForTrack(
     track: CanonicalTrack,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: {
+      /** Quick lookup only, for a song that may never be played. */
+      speculative?: boolean;
+    }
   ): Promise<PlaybackSource> {
     const directUrl =
       typeof track.providerIds.soundcloud === 'string' && track.providerIds.soundcloud.length > 0
@@ -300,13 +314,17 @@ export const musicApi = {
         : typeof track.providerIds.youtube === 'string' && track.providerIds.youtube.length > 0
           ? track.providerIds.youtube
           : null;
+    if (options?.speculative) {
+      if (directUrl) throw new Error('Only the tool can open this song');
+      return resolveSpeculatively(track, signal);
+    }
     if (directUrl) return resolveStream(directUrl, signal);
-    return resolveByQuery(
-      track.artists[0]?.name ?? '',
-      track.title,
-      track.durationMs > 0 ? track.durationMs : null,
-      signal
-    );
+    return resolvePlaybackSource(track, signal);
+  },
+
+  /** The player could not play the quick lookup's address: use the tool next. */
+  rejectQuickSource(trackId: string): void {
+    markDirectFailed(trackId);
   },
 
   /** Direct download sources, in server chain order. */

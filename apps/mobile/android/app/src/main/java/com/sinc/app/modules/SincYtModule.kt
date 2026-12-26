@@ -39,6 +39,9 @@ private class FingerprintRejectedException(val code: String, message: String) :
 /** MediaStore accepted the insert but the public copy is not usable. */
 private class PublicationFailedException(message: String) : Exception(message)
 
+/** The listener skipped the song while its stream was still being looked up. */
+private class LookupSupersededException : Exception("The song was skipped")
+
 /** The user paused or cancelled while the transfer/verification was running. */
 private class DownloadCancelledException(message: String) : Exception(message)
 
@@ -222,6 +225,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
               .put("u", v.uri)
               .put("x", v.ext)
               .put("d", v.durationMs)
+              .put("s", v.source)
           )
         }
       return arr
@@ -260,7 +264,12 @@ class SincYtModule(reactContext: ReactApplicationContext) :
             // playback still uses them, downloads re-search for a fresh URL.
             row.optLong("c", 0L),
             expiresAtMs,
-            StreamInfo(uri, row.optString("x", "mp4").ifBlank { "mp4" }, row.optLong("d", 0L)),
+            StreamInfo(
+              uri,
+              row.optString("x", "mp4").ifBlank { "mp4" },
+              row.optLong("d", 0L),
+              row.optString("s", ""),
+            ),
           )
         }
       }
@@ -338,7 +347,9 @@ class SincYtModule(reactContext: ReactApplicationContext) :
   private val lookupGate = Semaphore(5)
   private val downloadGate = Semaphore(2)
   private val ready = AtomicBoolean(false)
-  private val extractionFailed = AtomicBoolean(false)
+  /** When unpacking last failed; 0 = never. Retried after a pause, not only on restart. */
+  @Volatile private var extractionFailedAtMs = 0L
+  private val extractionRetryMs = 60_000L
 
   /**
    * jobId → the yt-dlp target a download resolved to. Set on first resolve,
@@ -346,7 +357,21 @@ class SincYtModule(reactContext: ReactApplicationContext) :
    * the SAME source (a fresh resolve could pick a different upload), and
    * dropped on success. Never persisted: only active jobs reference it.
    */
-  private val resolvedJobTargets = ConcurrentHashMap<String, String>()
+  private val resolvedJobTargets = ConcurrentHashMap<String, StreamInfo>()
+
+  /**
+   * jobId → uploads whose finished audio turned out to be the wrong recording.
+   * The next attempt skips them and takes the next match. Cleared on success.
+   */
+  private val rejectedJobSources = ConcurrentHashMap<String, MutableSet<String>>()
+
+  private fun rejectSource(jobId: String, source: String) {
+    if (source.isBlank()) return
+    rejectedJobSources.computeIfAbsent(jobId) { ConcurrentHashMap.newKeySet() }.add(source)
+  }
+
+  private fun rejectedSources(jobId: String): Set<String> =
+    rejectedJobSources[jobId]?.toSet() ?: emptySet()
 
   private fun abiSuffix(): String? = when (Build.SUPPORTED_ABIS.firstOrNull()) {
     "arm64-v8a" -> "arm64-v8a"
@@ -461,10 +486,14 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       Log.d(LOG_TAG, "joining in-flight resolve for '$query'")
       val joined = try {
         existing.get(170_000L, TimeUnit.MILLISECONDS)
+      } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        null
       } catch (_: Exception) {
         null
       }
       if (joined != null) return joined
+      throwIfSuperseded()
       Log.d(LOG_TAG, "joined resolve came back empty; running a fresh one for '$query'")
     }
     val future = CompletableFuture<String?>()
@@ -472,23 +501,71 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     if (raced != null && !raced.isDone) {
       val joined = try {
         raced.get(170_000L, TimeUnit.MILLISECONDS)
+      } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        null
       } catch (_: Exception) {
         null
       }
       if (joined != null) return joined
+      throwIfSuperseded()
     }
     try {
-      val url = resolveByQueryInternal(artist, title, durationMs, strict, allowDeep)
+      val url = resolveByQueryInternal(artist, title, durationMs, strict, allowDeep)?.uri
       future.complete(url)
       return url
     } finally {
+      // After a failure or a cancel, whoever joined must not wait for nothing.
+      future.complete(null)
       inFlightQueries.remove(key, future)
+    }
+  }
+
+  private val playLookups = PlayLookups()
+
+  /** Ends a lookup whose song was skipped before it starts more work. */
+  private fun throwIfSuperseded() {
+    if (Thread.currentThread().isInterrupted) throw LookupSupersededException()
+  }
+
+  /** Stops the lookup started by [resolveByQuery] for this song, if any. */
+  @ReactMethod
+  fun cancelResolve(artist: String, title: String, durationMs: Double, promise: Promise) {
+    val stopped = playLookups.cancel(artist, title, durationMs)
+    if (stopped) Log.d(LOG_TAG, "stopped the lookup of a skipped song")
+    promise.resolve(null)
+  }
+
+  private val engineWarmed = AtomicBoolean(false)
+
+  /**
+   * Unpacks the tool and starts it once, so the first song that needs it does
+   * not also pay for the unpacking and for compiling the Python files.
+   */
+  @ReactMethod
+  fun warmEngine(promise: Promise) {
+    prefetchExecutor.execute {
+      try {
+        val usable = ensureReady()
+        if (usable && engineWarmed.compareAndSet(false, true)) {
+          run(listOf("--version"), 60_000, lookupGate)
+        }
+        promise.resolve(usable)
+      } catch (e: Exception) {
+        Log.w(LOG_TAG, "engine warm-up failed: ${e.message}")
+        promise.resolve(false)
+      }
     }
   }
 
   @ReactMethod
   fun resolveByQuery(artist: String, title: String, durationMs: Double, promise: Promise) {
+    val lookup = playLookups.register(artist, title, durationMs)
     executor.execute {
+      if (!lookup.begin()) {
+        promise.reject("YT_RESOLVE_CANCELLED", "The song was skipped")
+        return@execute
+      }
       try {
         if (!ensureReady()) throw IllegalStateException("The on-device yt-dlp module is unavailable")
         val url = joinOrRunQueryResolve(
@@ -499,9 +576,13 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           allowDeep = true,
         )
         promise.resolve(url)
+      } catch (e: LookupSupersededException) {
+        promise.reject("YT_RESOLVE_CANCELLED", e.message)
       } catch (e: Exception) {
         Log.e(LOG_TAG, "resolveByQuery failed: ${e.message}")
         promise.reject("YT_RESOLVE_ERROR", e.message)
+      } finally {
+        lookup.end()
       }
     }
   }
@@ -600,30 +681,36 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         val rawTarget = if (mediaUrl.isNullOrBlank()) query else mediaUrl
         if (rawTarget.isBlank()) throw IllegalStateException("No source to download")
         if (attemptStopped()) throw DownloadCancelledException("Download cancelled")
-        var targetUrl = if (mediaUrl.isNullOrBlank()) {
+        val audioFormat = SincDownloadRules.audioFormatFor(quality)
+        var target = if (mediaUrl.isNullOrBlank()) {
           // Downloads resolve in strict mode: no cover/alteration fall-through.
           // A paused run continues from the SAME resolved source (re-resolving
           // could pick a different upload for the remainder of the transfer).
           val cached = if (resumePart) resolvedJobTargets[jobId] else null
           val resolved = cached ?: run {
             Log.i(LOG_TAG, "download resolving strict target for '$rawTarget'")
-            val found = resolveForDownload(rawTarget, expectedMs, strict = true)
-            Log.i(LOG_TAG, "download resolved '$rawTarget' -> ${found.take(80)}")
+            val found = resolveForDownload(
+              rawTarget,
+              expectedMs,
+              format = audioFormat,
+              excluded = rejectedSources(jobId),
+            )
+            Log.i(LOG_TAG, "download resolved '$rawTarget' -> ${found.uri.take(80)}")
             found
           }
           resolvedJobTargets[jobId] = resolved
           resolved
         } else {
-          rawTarget
+          StreamInfo(rawTarget, "", 0L)
         }
         if (attemptStopped()) throw DownloadCancelledException("Download cancelled")
-        Log.d(LOG_TAG, "download start jobId=$jobId resumePart=$resumePart target=$targetUrl")
+        Log.d(LOG_TAG, "download start jobId=$jobId resumePart=$resumePart target=${target.uri}")
         // Tell the JS store the transfer began — the row flips from
         // "resolving" to a ticking bar NOW, not at the first stderr % line.
         SincDownloads.postTransferStarted(jobId)
         var result = try {
           downloadInternal(
-            targetUrl,
+            target.uri,
             File(outDir, destinationFileName),
             jobId,
             title,
@@ -638,7 +725,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           // catalog entry can easily outlive it. Re-resolve by search once —
           // the module already knows title/artist — instead of surfacing a
           // dead-URL failure to the user.
-          val staleUrl = targetUrl.contains("googlevideo.com") || isDirectAudioFile(targetUrl)
+          val staleUrl = target.uri.contains("googlevideo.com") || isDirectAudioFile(target.uri)
           // A query-resolved target (mediaUrl == null) is just as likely to
           // expire mid-transfer as a catalog-provided URL; re-resolve by
           // artist/title in both cases instead of failing the job.
@@ -650,18 +737,19 @@ class SincYtModule(reactContext: ReactApplicationContext) :
             resolveForDownload(
               "$artist - ${searchTitle(title.orEmpty())}",
               expectedMs,
-              strict = true,
+              format = audioFormat,
+              excluded = rejectedSources(jobId),
             )
           } catch (_: Exception) {
             null
           }
-          if (reResolved == null || reResolved == targetUrl) throw first
-          Log.w(LOG_TAG, "download re-redirected after stale target ($first): $reResolved")
-          targetUrl = reResolved
+          if (reResolved == null || reResolved.uri == target.uri) throw first
+          Log.w(LOG_TAG, "download re-redirected after stale target ($first): ${reResolved.uri}")
+          target = reResolved
           resolvedJobTargets[jobId] = reResolved
           SincDownloads.postTransferStarted(jobId)
           downloadInternal(
-            targetUrl,
+            target.uri,
             File(outDir, destinationFileName),
             jobId,
             title,
@@ -711,10 +799,12 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         // to download the same song again after a successful transfer.
         if (validation.isFailed) {
           deleteJobFiles(outDir, destinationFileName)
-          forgetStrictResolution(query, expectedMs)
+          rejectSource(jobId, target.source)
+          forgetStrictResolution(query, expectedMs, audioFormat)
           val diagnosticJson = validation.toJson()
           Log.w(LOG_TAG, "yt-dlp validation failed for jobId=$jobId: $diagnosticJson")
-          throw IllegalStateException(
+          throw FingerprintRejectedException(
+            "SOURCE_REJECTED",
             validation.message ?: "Downloaded song was too short or too long compared to the original version"
           )
         }
@@ -743,8 +833,9 @@ class SincYtModule(reactContext: ReactApplicationContext) :
               deleteJobFiles(outDir, destinationFileName)
               // The audio itself is wrong. Drop the strict resolve so a retry
               // searches again instead of replaying the same source forever.
-              forgetStrictResolution(query, expectedMs)
-              streamCache.remove(targetUrl)
+              rejectSource(jobId, target.source)
+              forgetStrictResolution(query, expectedMs, audioFormat)
+              streamCache.remove(target.uri)
               throw FingerprintRejectedException(
                 "AUDIO_MISMATCH",
                 "The downloaded audio does not match the selected recording " +
@@ -879,6 +970,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           "download done jobId=$jobId out=${outcome.file.name} " +
             "duration=${result.durationMs}ms mime=${outcome.format.mimeType}"
         )
+        rejectedJobSources.remove(jobId)
         promise.resolve(
           Arguments.createMap().apply {
             putString("localUri", "file://${outcome.file.absolutePath}")
@@ -1011,10 +1103,10 @@ class SincYtModule(reactContext: ReactApplicationContext) :
    */
   private fun ensureReady(): Boolean {
     if (ready.get()) return true
-    if (extractionFailed.get()) return false
+    if (recentlyFailedExtraction()) return false
     synchronized(this) {
       if (ready.get()) return true
-      if (extractionFailed.get()) return false
+      if (recentlyFailedExtraction()) return false
       try {
         val abi = abiSuffix() ?: return finishExtraction(false)
         val started = System.currentTimeMillis()
@@ -1215,15 +1307,20 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     }
   }
 
+  /** A failed unpack (for example, storage full) is retried after a short pause. */
+  private fun recentlyFailedExtraction(): Boolean =
+    extractionFailedAtMs > 0L &&
+      System.currentTimeMillis() - extractionFailedAtMs < extractionRetryMs
+
   private fun finishExtraction(ok: Boolean): Boolean {
     ready.set(ok)
     if (ok) {
-      extractionFailed.set(false)
+      extractionFailedAtMs = 0L
       // Restore persisted resolve caches as soon as the engine is usable so a
       // replayed song starts from a cached URL instead of a fresh search.
       loadUrlCache()
     } else {
-      extractionFailed.set(true)
+      extractionFailedAtMs = System.currentTimeMillis()
     }
     return ok
   }
@@ -1238,7 +1335,12 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     onStdoutLine: ((String) -> Unit)? = null,
     onStderrLine: ((String) -> Unit)? = null,
   ): RunResult {
-    gate.acquire()
+    try {
+      gate.acquire()
+    } catch (e: InterruptedException) {
+      Thread.currentThread().interrupt()
+      throw IllegalStateException("yt-dlp interrupted")
+    }
     // Visible to the interrupt handler below so a cancelled race attempt can
     // never leave an orphaned python process burning CPU/battery.
     var process: Process? = null
@@ -1411,7 +1513,13 @@ class SincYtModule(reactContext: ReactApplicationContext) :
   // yt-dlp operations (mirror server ytdlp.ts)
   // ---------------------------------------------------------------------
 
-  private data class StreamInfo(val uri: String, val ext: String, val durationMs: Long)
+  private data class StreamInfo(
+    val uri: String,
+    val ext: String,
+    val durationMs: Long,
+    /** [SincDownloadRules.sourceKey] of the upload this stream came from. */
+    val source: String = "",
+  )
 
   /**
    * Container is ACTUALLY audio-only. An "mp4" ext printed by a yt extraction
@@ -1519,8 +1627,10 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     urlOrQuery: String,
     audioOnly: Boolean = false,
     playbackFast: Boolean = false,
+    format: String = SincDownloadRules.DEFAULT_AUDIO_FORMAT,
   ): StreamInfo? {
-    val key = urlOrQuery.trim()
+    val target = urlOrQuery.trim()
+    val key = if (format == SincDownloadRules.DEFAULT_AUDIO_FORMAT) target else "$target|$format"
     val cached = lookupCache(streamCache, key)
     if (cached != null) {
       if (!audioOnly || isAudioContainer(cached.ext)) return cached
@@ -1539,7 +1649,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         else -> 90_000L
       },
     ) { client ->
-      resolveWithClient(urlOrQuery, client, fast = playbackFast)
+      resolveWithClient(urlOrQuery, client, fast = playbackFast, format = format)
         ?.takeIf { !audioOnly || isAudioContainer(it.ext) }
     }
     if (won != null) {
@@ -1600,6 +1710,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     urlOrQuery: String,
     client: String,
     fast: Boolean = false,
+    format: String = SincDownloadRules.DEFAULT_AUDIO_FORMAT,
   ): StreamInfo? {
     return try {
       val stdout = run(
@@ -1608,7 +1719,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         ) + (if (fast) playbackResolveRetryArgs else resolveRetryArgs) + lookupNetArgs +
           youtubeClientArgs(urlOrQuery, client) + listOf(
           "-f",
-          "bestaudio[ext=m4a]/bestaudio/best",
+          format,
           "--print",
           // ⚠ Separators MUST be raw ASCII Unit Separators (\u001f), NOT "\t":
           // yt-dlp 2026.08.x stopped escaping output templates, so "\t" is
@@ -1628,7 +1739,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       // yt-dlp prints %(duration)s in *seconds* (e.g. "213.456"); convert to ms.
       val durationSec = parts.getOrNull(2)?.toDoubleOrNull() ?: 0.0
       val duration = (durationSec * 1000.0).toLong().coerceAtLeast(0L)
-      StreamInfo(uri, parts[1], duration)
+      StreamInfo(uri, parts[1], duration, SincDownloadRules.sourceKey(urlOrQuery))
     } catch (e: Exception) {
       null
     }
@@ -1711,6 +1822,8 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     title: String,
     durationMs: Long?,
     strict: Boolean = false,
+    format: String = SincDownloadRules.DEFAULT_AUDIO_FORMAT,
+    excluded: Set<String> = emptySet(),
   ): OneShotOutcome {
     // Downloads never see the muxed android wave (its hit would always be
     // parked and waited on); playback keeps it as the last retry.
@@ -1730,7 +1843,9 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       for (client in clients) {
         futures += client to raceExecutor.submit<OneShotOutcome> {
           try {
-            resolveSearchOneShotWithClient(query, artist, title, durationMs, client, strict)
+            resolveSearchOneShotWithClient(
+              query, artist, title, durationMs, client, strict, format, excluded,
+            )
           } catch (_: Exception) {
             OneShotOutcome.NoFormats
           }
@@ -1768,7 +1883,9 @@ class SincYtModule(reactContext: ReactApplicationContext) :
               continue
             }
             futures.forEach { if (!it.second.isDone) it.second.cancel(true) }
-            putCache(streamCache, "ytsearch1:$query", streamCacheTtlMs, outcome.info)
+            if (format == SincDownloadRules.DEFAULT_AUDIO_FORMAT) {
+              putCache(streamCache, "ytsearch1:$query", streamCacheTtlMs, outcome.info)
+            }
             Log.d(
               LOG_TAG,
               "one-shot hit via ${client.ifBlank { "default" }} in " +
@@ -1808,7 +1925,9 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       futures.forEach { if (!it.second.isDone) it.second.cancel(true) }
     }
     if (muxedHit != null) {
-      putCache(streamCache, "ytsearch1:$query", streamCacheTtlMs, muxedHit.info)
+      if (format == SincDownloadRules.DEFAULT_AUDIO_FORMAT) {
+        putCache(streamCache, "ytsearch1:$query", streamCacheTtlMs, muxedHit.info)
+      }
       Log.d(LOG_TAG, "one-shot falling back to the muxed hit for '$query'")
       return muxedHit
     }
@@ -1835,17 +1954,19 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     durationMs: Long?,
     client: String,
     strict: Boolean = false,
+    format: String = SincDownloadRules.DEFAULT_AUDIO_FORMAT,
+    excluded: Set<String> = emptySet(),
   ): OneShotOutcome {
     return try {
       val started = System.currentTimeMillis()
       val completed = run(
         listOf("--no-playlist") + searchRetryArgs + lookupNetArgs + youtubeClientArgs("ytsearch", client) + listOf(
           "-f",
-          "bestaudio[ext=m4a]/bestaudio/best",
+          format,
           "--print",
           // Same separator rule as resolveWithClient: \u001f survives yt-dlp's
           // un-escaped output templates; "\t" would print literally.
-          "%(url)s\u001f%(ext)s\u001f%(duration)s\u001f%(title)s\u001f%(uploader)s",
+          "%(url)s\u001f%(ext)s\u001f%(duration)s\u001f%(title)s\u001f%(uploader)s\u001f%(webpage_url)s",
           "ytsearch1:$query",
         ),
         120_000,
@@ -1857,13 +1978,19 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       val parts = line.split('\u001f')
       val uri = parts.getOrNull(0)?.trim().orEmpty()
       if (!uri.startsWith("https://")) return OneShotOutcome.NoFormats
+      val source = SincDownloadRules.sourceKey(parts.getOrNull(5).orEmpty())
+      if (source in excluded) {
+        Log.i(LOG_TAG, "one-shot skips already rejected $source for '$query'")
+        return OneShotOutcome.Rejected
+      }
       val durationSec = parts.getOrNull(2)?.toDoubleOrNull() ?: 0.0
       val actualMs = (durationSec * 1000.0).toLong().coerceAtLeast(0L)
       val resultTitle = parts.getOrNull(3)?.trim().orEmpty()
       val uploader = parts.getOrNull(4)?.trim().orEmpty()
       if (durationMs != null && durationMs > 0 && actualMs > 0) {
-        val ratio = actualMs.toDouble() / durationMs
-        if (ratio < 0.5 || ratio > 1.5) return OneShotOutcome.Rejected
+        if (!SincDownloadRules.isPlausibleLength(actualMs, durationMs, strict)) {
+          return OneShotOutcome.Rejected
+        }
       } else if (actualMs > maxUnknownLengthMs) {
         // No expected length (e.g. an unmatched Spotify row): this is how
         // hour-long loops end up saved as 4-minute songs. Cap it.
@@ -1938,7 +2065,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         "one-shot ok client=${if (client.isBlank()) "default" else client} in ${System.currentTimeMillis() - started}ms " +
           "duration=${actualMs}ms"
       )
-      OneShotOutcome.Hit(StreamInfo(uri, parts.getOrNull(1)?.trim().orEmpty(), actualMs))
+      OneShotOutcome.Hit(StreamInfo(uri, parts.getOrNull(1)?.trim().orEmpty(), actualMs, source))
     } catch (e: Exception) {
       OneShotOutcome.NoFormats
     }
@@ -2098,10 +2225,12 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     title: String,
     durationMs: Long?,
     strict: Boolean = false,
+    excluded: Set<String> = emptySet(),
   ): StreamInfo? {
     val started = System.currentTimeMillis()
     val hits = try {
       audiusSearch(query)
+        .filterNot { SincDownloadRules.sourceKey(audiusStreamUrl(it.id)) in excluded }
     } catch (e: Exception) {
       Log.w(LOG_TAG, "audius search failed: ${e.message}")
       return null
@@ -2116,7 +2245,8 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       "audius ok in ${System.currentTimeMillis() - started}ms '${win.title}' " +
         "by ${win.artist} plays=${win.plays}"
     )
-    return StreamInfo(audiusStreamUrl(win.id), "mp3", win.durationMs)
+    val url = audiusStreamUrl(win.id)
+    return StreamInfo(url, "mp3", win.durationMs, SincDownloadRules.sourceKey(url))
   }
 
   private fun searchCandidates(query: String, site: String): List<Candidate> {
@@ -2170,7 +2300,9 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     durationMs: Long?,
     strict: Boolean = false,
     allowDeep: Boolean = true,
-  ): String? {
+    format: String = SincDownloadRules.DEFAULT_AUDIO_FORMAT,
+    excluded: Set<String> = emptySet(),
+  ): StreamInfo? {
     // Mirrors the server: the *search query* is variant-stripped for recall,
     // while the *match* uses the raw title so bestMatch can see live/remix tags.
     val query = listOf(artist.trim(), searchTitle(title).trim())
@@ -2189,6 +2321,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       durationMs,
       strict,
       SincTrackVariant.identityKey(title),
+      format,
     )
     // A validated-but-muxed (itag 18/22 video mp4) hit: never handed to a
     // strict download as THE answer, but kept so the resolve can still return
@@ -2198,7 +2331,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       val now = System.currentTimeMillis()
       val ageMs = now - entry.createdAtMs
       when {
-        entry.expiresAtMs < now -> queryCache.remove(cacheKey)
+        entry.expiresAtMs < now || entry.value.source in excluded -> queryCache.remove(cacheKey)
         // A download may start long after the URL was resolved, and googlevideo
         // URLs die after ~6h — starting one on a half-expired URL wastes the
         // job. Only fresh cached resolves are trusted for downloads. Playback
@@ -2211,24 +2344,24 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         }
         else -> {
           val cached = entry.value
-          if (!strict || isAudioContainer(cached.ext)) return cached.uri
+          if (!strict || isAudioContainer(cached.ext)) return cached
           Log.d(LOG_TAG, "cached muxed container (${cached.ext}) demoted to fallback for '$query'")
           muxedFallback = cached
         }
       }
     }
 
-    // Audius (~1s, two plain HTTPS calls) and the yt-dlp search RACE with the
-    // first VALIDATED result winning. The old order blocked on the search and
-    // only THEN waited up to 8s more for Audius: a track YouTube hit in 3s
-    // could take 11s, and a 1s Audius answer was ignored until the search
-    // finished. Now either tier wins the instant it validates, so the worst
-    // case collapsed to the fastest tier's own work.
+    // Audius (~1s, two plain HTTPS calls) and the yt-dlp search run side by
+    // side. For a download the first VALIDATED result wins. For playback Audius
+    // is the backup: it needs proof of the artist, and it is used only once the
+    // search came up empty or takes too long.
     val audiusFuture = audiusExecutor.submit<StreamInfo?>(
-      java.util.concurrent.Callable { resolveAudius(query, artist, title, durationMs, strict) }
+      java.util.concurrent.Callable { resolveAudius(query, artist, title, durationMs, strict = true, excluded = excluded) }
     )
     val searchFuture = raceExecutor.submit<OneShotOutcome>(
-      java.util.concurrent.Callable { resolveSearchOneShot(query, artist, title, durationMs, strict) }
+      java.util.concurrent.Callable {
+        resolveSearchOneShot(query, artist, title, durationMs, strict, format, excluded)
+      }
     )
     val raceStarted = System.currentTimeMillis()
     // searchFuture carries a 150s internal hard deadline of its own; leave
@@ -2236,21 +2369,17 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     val raceDeadline = raceStarted + 160_000L
     var searchSettled = false
     var audiusDone = false
+    var audiusHit: StreamInfo? = null
     var winner: StreamInfo? = null
     var winnerFrom = ""
     var searchOutcome: OneShotOutcome? = null
     while (winner == null && !(searchSettled && audiusDone)) {
       if (winner == null && !audiusDone && audiusFuture.isDone) {
         audiusDone = true
-        val audiusInfo = try {
+        audiusHit = try {
           audiusFuture.get()
         } catch (_: Exception) {
           null
-        }
-        if (audiusInfo != null) {
-          winner = audiusInfo
-          winnerFrom = "audius"
-          break
         }
       }
       if (winner == null && !searchSettled && searchFuture.isDone) {
@@ -2277,6 +2406,15 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           }
         }
       }
+      if (audiusHit != null &&
+        SincDownloadRules.audiusMayWin(
+          strict, searchSettled, System.currentTimeMillis() - raceStarted,
+        )
+      ) {
+        winner = audiusHit
+        winnerFrom = "audius"
+        break
+      }
       if (System.currentTimeMillis() >= raceDeadline) break
       try {
         Thread.sleep(100)
@@ -2294,7 +2432,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           LOG_TAG,
           "query race won by audius in ${System.currentTimeMillis() - raceStarted}ms for '$query'"
         )
-        return winner.uri
+        return winner
       }
       audiusFuture.cancel(true)
       putCache(queryCache, cacheKey, queryCacheTtlMs, winner)
@@ -2303,11 +2441,12 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         LOG_TAG,
         "query race won by yt in ${System.currentTimeMillis() - raceStarted}ms for '$query'"
       )
-      return winner.uri
+      return winner
     }
     // Nothing won: nothing may keep spawning yt-dlp past this point.
     searchFuture.cancel(true)
     if (!audiusDone) audiusFuture.cancel(true)
+    throwIfSuperseded()
 
     // No tier produced a validated source. The deep pool below (bounded,
     // scored every-candidate) is the only remaining chance this song has.
@@ -2363,14 +2502,17 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       Log.d(LOG_TAG, "skipping deep candidate pool for '$query' (warm path stays light)")
       emptyList()
     }
-    for ((site, candidates) in siteLists) {
+    for ((site, found) in siteLists) {
+      throwIfSuperseded()
+      val candidates = found.filterNot { SincDownloadRules.sourceKey(it.url) in excluded }
       if (candidates.isEmpty()) continue
       val ranked = SincTrackMatch.rankedMatches(title, artist, durationMs, candidates, strict)
       if (ranked.isEmpty()) continue
       for (candidate in ranked.take(3)) {
+        throwIfSuperseded()
         // Downloads want audio-only: the audio-aware resolve rejects the muxed
         // itag 18/22 picks (they still land as a fallback when nothing else).
-        val stream = resolve(candidate.url, audioOnly = strict)
+        val stream = resolve(candidate.url, audioOnly = strict, format = format)
         if (stream == null) {
           runLookupDiagnosticOnce(candidate.url)
           continue
@@ -2378,13 +2520,25 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         if (site == "soundcloud" && stream.durationMs in 1 until minFullLengthMs) continue
         putCache(queryCache, cacheKey, queryCacheTtlMs, stream)
         putCache(streamCache, candidate.url, streamCacheTtlMs, stream)
-        return stream.uri
+        return stream
       }
       if (strict && muxedFallback == null) {
-        val muxed = resolve(ranked.first().url, audioOnly = false)
+        val muxed = resolve(ranked.first().url, audioOnly = false, format = format)
         if (muxed != null && !(site == "soundcloud" && muxed.durationMs in 1 until minFullLengthMs)) {
           muxedFallback = muxed
         }
+      }
+    }
+
+    // Playback only: an unproven Audius upload, even a cover, can be skipped by
+    // the listener and still beats an error.
+    if (!strict && allowDeep) {
+      throwIfSuperseded()
+      resolveAudius(query, artist, title, durationMs, strict = false, excluded = excluded)?.let {
+        Log.w(LOG_TAG, "accepting an unproven audius upload for '$query'")
+        putCache(queryCache, cacheKey, queryCacheTtlMs, it)
+        putCache(streamCache, it.uri, streamCacheTtlMs, it)
+        return it
       }
     }
 
@@ -2395,23 +2549,36 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     Log.w(LOG_TAG, "no validated source for '$query'")
     muxedFallback?.let { fallback ->
       Log.w(LOG_TAG, "accepting the demoted muxed hit for '$query'")
-      return fallback.uri
+      return fallback
     }
     return null
   }
 
   /** Resolves a raw "Artist - Title" or http url to something yt-dlp can download. */
-  private fun resolveForDownload(query: String, durationMs: Long?, strict: Boolean = true): String {
+  private fun resolveForDownload(
+    query: String,
+    durationMs: Long?,
+    format: String,
+    excluded: Set<String>,
+  ): StreamInfo {
+    val startedAtMs = System.currentTimeMillis()
     val trimmed = query.trim()
     if (trimmed.isEmpty()) throw IllegalStateException("No source to download")
-    if (trimmed.contains("://")) return trimmed
+    if (trimmed.contains("://")) return StreamInfo(trimmed, "", 0L)
     val parts = trimmed.split(" - ", limit = 2).map { it.trim() }
     val artist = parts.getOrNull(0) ?: ""
     val title = parts.getOrNull(1) ?: ""
-    return resolveByQueryInternal(artist, title, durationMs, strict)
+    return resolveByQueryInternal(
+      artist,
+      title,
+      durationMs,
+      strict = true,
+      format = format,
+      excluded = excluded,
+    )
       ?: throw IllegalStateException(
-        if (System.currentTimeMillis() - lastNetworkDeadAtMs < 10 * 60_000L) {
-          // The lookups failed because the LINK collapsed (DNS/route/TLS) —
+        if (lastNetworkDeadAtMs >= startedAtMs) {
+          // THIS lookup failed because the LINK collapsed (DNS/route/TLS) —
           // a waiting-class error, not a verdict about the track.
           "Network was unreachable during the source lookup"
         } else if (SincTrackVariant.parseIdentity(title).kinds.isNotEmpty()) {
@@ -2428,7 +2595,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
    * failed duration verification. The resolver's next attempt must be free to
    * pick a different candidate instead of replaying the rejected upload.
    */
-  private fun forgetStrictResolution(query: String, durationMs: Long?) {
+  private fun forgetStrictResolution(query: String, durationMs: Long?, format: String) {
     val trimmed = query.trim()
     if (trimmed.isEmpty() || trimmed.contains("://")) return
     val parts = trimmed.split(" - ", limit = 2).map { it.trim() }
@@ -2445,6 +2612,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         durationMs,
         strict = true,
         variantKey = SincTrackVariant.identityKey(title),
+        format = format,
       )
     )
   }
@@ -2653,19 +2821,6 @@ class SincYtModule(reactContext: ReactApplicationContext) :
    * download notification and becomes pause/cancellable; `resumePart` skips the
    * stale-partial cleanup so a paused yt-dlp run continues from the same offset.
    */
-  /** yt-dlp format preference for the user's download-quality setting. */
-  private fun audioFormatFor(quality: String?): String = when (quality?.lowercase()) {
-    "lossless" -> "bestaudio[ext=flac]/bestaudio[ext=wav]/bestaudio[ext=opus]/bestaudio/best"
-    "standard" -> "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best"
-    // Numeric targets (128/192/256/320 kbps) are CAPS, not promises: prefer the
-    // best stream at or below the target and fall back to the best available.
-    // yt-dlp never transcodes here, so a lower-bitrate source is never
-    // relabelled as a higher one.
-    "128", "192", "256", "320" ->
-      "bestaudio[abr<=${quality.toInt()}]/bestaudio[ext=m4a]/bestaudio/best"
-    else -> "bestaudio[ext=m4a]/bestaudio[ext=opus]/bestaudio/best"
-  }
-
   private fun downloadInternal(
     urlOrQuery: String,
     template: File,
@@ -2707,7 +2862,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       // reads mp4 metadata. The quality preference narrows that choice when
       // the user asked for compatibility or the best available master.
       "-f",
-      audioFormatFor(quality),
+      SincDownloadRules.audioFormatFor(quality),
       "--concurrent-fragments",
       "4",
       "--http-chunk-size",

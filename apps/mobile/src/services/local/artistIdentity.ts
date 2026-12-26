@@ -24,12 +24,12 @@ export interface ArtistIdentityCandidate {
 }
 
 export function areSameArtist(a: ArtistIdentityCandidate, b: ArtistIdentityCandidate): boolean {
-  // 1. Direct provider identifier match
+  // 1. Direct provider identifier match. One provider listing two ids means two
+  // artists, however equal their names are: merging them would hand a stranger
+  // the fans and the picture of the famous one.
   for (const [provider, idA] of Object.entries(a.providerIds)) {
     const idB = b.providerIds[provider];
-    if (idA && idB && idA === idB) {
-      return true;
-    }
+    if (idA && idB) return idA === idB;
   }
 
   // 2. Direct external URL match (e.g. same Spotify or Deezer artist page)

@@ -132,19 +132,29 @@ async function nativeFetch(
   init?: RequestInit,
   timeoutMs: number = TIMEOUT_MS
 ): Promise<Response | null> {
-  if (!nativeBridge.http?.available()) return null;
+  const http = nativeBridge.http;
+  if (!http?.available()) return null;
+  const isPost = init?.method?.toUpperCase() === 'POST';
+  if (isPost && !http.post) {
+    throw new ProviderError('This build cannot send this request', 0, 'unavailable');
+  }
   // Route every provider request through the native bridge when linked, even
   // when the caller passed no User-Agent (iTunes/Deezer). Falling back to RN's
   // fetch stamps `okhttp/4.x`, which Cloudflare-fronted APIs answer with 520.
   const userAgent = headerValue(init, 'User-Agent') ?? DEFAULT_USER_AGENT;
   try {
-    const result = await nativeBridge.http.get(
-      url,
-      userAgent,
-      headerValue(init, 'Accept'),
-      timeoutMs,
-      extraHeaders(init)
-    );
+    const accept = headerValue(init, 'Accept');
+    const result =
+      isPost && http.post
+        ? await http.post(
+            url,
+            userAgent,
+            accept,
+            timeoutMs,
+            extraHeaders(init),
+            typeof init?.body === 'string' ? init.body : ''
+          )
+        : await http.get(url, userAgent, accept, timeoutMs, extraHeaders(init));
     return {
       ok: result.status >= 200 && result.status < 300,
       status: result.status,

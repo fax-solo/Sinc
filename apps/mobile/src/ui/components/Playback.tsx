@@ -1,14 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { PanResponder, Pressable, View } from 'react-native';
+import {
+  Animated,
+  PanResponder,
+  Pressable,
+  StyleSheet,
+  View,
+  useWindowDimensions,
+} from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useNavigation } from '@react-navigation/native';
-import { colors, radii, spacing } from '../theme';
+import { useIsFocused, useNavigation } from '@react-navigation/native';
+import { colors, miniPlayerHeight, radii, spacing } from '../theme';
 import { Text } from './Text';
-import { Artwork } from './Artwork';
 import { RoundPlayButton } from './Buttons';
+import { CoverLight } from './CoverLight';
+import { Rise, Springy } from './Motion';
+import { CoverRecord, useRecordTints } from './Record';
+import { useSwipeSkip } from './useSwipeSkip';
 import {
   selectCurrentTrack,
+  selectIsPreview,
   usePlayerStore,
   type RepeatMode,
   type ShuffleMode,
@@ -16,6 +27,7 @@ import {
 import { usePlayerProgressStore } from '../../services/player/playerProgressStore';
 import { playerService } from '../../services/player/PlayerService';
 import type { RootStackParamList } from '../../app/navigation/types';
+import { formatDuration } from '../../utils/format';
 import { seekRatioFromDrag, seekRatioFromTouch } from './seekMath';
 
 const clamp = (value: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, value));
@@ -36,6 +48,8 @@ interface SeekBarProps {
   showThumb?: boolean;
   tint?: string;
   trackColor?: string;
+  /** A thicker bar whose thumb swells and names the time while scrubbing. */
+  large?: boolean;
 }
 
 export function SeekBar({
@@ -43,6 +57,7 @@ export function SeekBar({
   showThumb = true,
   tint = colors.accent,
   trackColor = colors.border,
+  large = false,
 }: SeekBarProps) {
   const positionMs = usePlayerProgressStore((state) => state.positionMs);
   const durationMs = usePlayerProgressStore((state) => state.durationMs);
@@ -123,6 +138,22 @@ export function SeekBar({
     []
   );
 
+  const scrubbing = preview !== null;
+  const [grip] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    if (!large) return;
+    const animation = Animated.spring(grip, {
+      toValue: scrubbing ? 1 : 0,
+      friction: 6,
+      tension: 160,
+      useNativeDriver: true,
+    });
+    animation.start();
+    return () => animation.stop();
+  }, [grip, large, scrubbing]);
+
+  const barHeight = large ? 6 : 4;
+  const thumb = large ? 14 : 12;
   const renderValue = preview ?? positionMs;
   const ratio = durationMs > 0 ? clamp(renderValue / durationMs, 0, 1) : 0;
 
@@ -167,8 +198,8 @@ export function SeekBar({
         // finger lands on the fill or thumb.
         pointerEvents="none"
         style={{
-          height: 4,
-          borderRadius: 2,
+          height: barHeight,
+          borderRadius: barHeight / 2,
           backgroundColor: trackColor,
           overflow: 'visible',
         }}
@@ -176,24 +207,34 @@ export function SeekBar({
         <View
           style={{
             width: `${ratio * 100}%`,
-            height: 4,
-            borderRadius: 2,
+            height: barHeight,
+            borderRadius: barHeight / 2,
             backgroundColor: tint,
           }}
         />
         {showThumb ? (
-          <View
+          <Animated.View
             style={{
               position: 'absolute',
-              top: -4,
+              top: (barHeight - thumb) / 2,
               left: `${ratio * 100}%`,
-              width: 12,
-              height: 12,
-              marginLeft: -6,
-              borderRadius: 6,
-              backgroundColor: tint,
+              width: thumb,
+              height: thumb,
+              marginLeft: -thumb / 2,
+              borderRadius: thumb / 2,
+              backgroundColor: large ? colors.white : tint,
+              transform: [
+                { scale: grip.interpolate({ inputRange: [0, 1], outputRange: [1, 1.6] }) },
+              ],
             }}
           />
+        ) : null}
+        {large && scrubbing ? (
+          <View style={[styles.bubble, { left: `${ratio * 100}%` }]}>
+            <Text variant="bodyStrong" style={{ color: colors.background }}>
+              {formatDuration(renderValue)}
+            </Text>
+          </View>
         ) : null}
       </View>
     </View>
@@ -224,8 +265,9 @@ export function PlaybackControls({
   size?: 'large' | 'compact';
 }) {
   const large = size === 'large';
-  const side = large ? 42 : 34;
-  const playSize = large ? 72 : 48;
+  const slot = { width: large ? 48 : 38, height: large ? 48 : 38, ...styles.centre };
+  const skipIcon = large ? 32 : 21;
+  const modeIcon = large ? 23 : 18;
 
   return (
     <View
@@ -233,169 +275,195 @@ export function PlaybackControls({
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
-        gap: large ? spacing.md : spacing.xs,
       }}
     >
-      <Pressable
+      <Springy
         onPress={onShuffle}
-        accessibilityRole="button"
-        accessibilityLabel={shuffle === 'on' ? 'Shuffle on' : 'Shuffle off'}
-        accessibilityState={{ selected: shuffle === 'on' }}
-        hitSlop={10}
-        style={{ width: side, alignItems: 'center' }}
+        label={shuffle === 'on' ? 'Shuffle on' : 'Shuffle off'}
+        state={{ selected: shuffle === 'on' }}
+        give={0.82}
+        style={slot}
       >
         <Ionicons
           name="shuffle"
-          size={large ? 22 : 18}
+          size={modeIcon}
           color={shuffle === 'on' ? colors.accent : colors.textSecondary}
         />
         {shuffle === 'on' ? <ActiveDot /> : null}
-      </Pressable>
+      </Springy>
 
-      <Pressable
-        onPress={onPrevious}
-        accessibilityRole="button"
-        accessibilityLabel="Previous track"
-        hitSlop={10}
-        style={{ width: large ? 52 : 42, alignItems: 'center' }}
-      >
-        <Ionicons name="play-skip-back" size={large ? 28 : 21} color={colors.text} />
-      </Pressable>
+      <Springy onPress={onPrevious} label="Previous track" hitSlop={6} give={0.82} style={slot}>
+        <Ionicons name="play-skip-back" size={skipIcon} color={colors.text} />
+      </Springy>
 
       <RoundPlayButton
         playing={playing}
         loading={loading}
         onPress={onPlay}
-        size={playSize}
+        size={large ? 78 : 48}
         label={playing ? 'Pause' : 'Play'}
       />
 
-      <Pressable
-        onPress={onNext}
-        accessibilityRole="button"
-        accessibilityLabel="Next track"
-        hitSlop={10}
-        style={{ width: large ? 52 : 42, alignItems: 'center' }}
-      >
-        <Ionicons name="play-skip-forward" size={large ? 28 : 21} color={colors.text} />
-      </Pressable>
+      <Springy onPress={onNext} label="Next track" hitSlop={6} give={0.82} style={slot}>
+        <Ionicons name="play-skip-forward" size={skipIcon} color={colors.text} />
+      </Springy>
 
-      <Pressable
+      <Springy
         onPress={onRepeat}
-        accessibilityRole="button"
-        accessibilityLabel={
-          repeat === 'off' ? 'Repeat off' : repeat === 'one' ? 'Repeat one' : 'Repeat all'
-        }
-        accessibilityState={{ selected: repeat !== 'off' }}
-        hitSlop={10}
-        style={{ width: side, alignItems: 'center' }}
+        label={repeat === 'off' ? 'Repeat off' : repeat === 'one' ? 'Repeat one' : 'Repeat all'}
+        state={{ selected: repeat !== 'off' }}
+        give={0.82}
+        style={slot}
       >
-        <View>
-          <Ionicons
-            name="repeat"
-            size={large ? 22 : 18}
-            color={repeat === 'off' ? colors.textSecondary : colors.accent}
-          />
-          {repeat === 'one' ? (
-            <View
-              style={{
-                position: 'absolute',
-                top: -4,
-                right: -5,
-                minWidth: 12,
-                height: 12,
-                borderRadius: 6,
-                backgroundColor: colors.accent,
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
+        <Ionicons
+          name="repeat"
+          size={modeIcon}
+          color={repeat === 'off' ? colors.textSecondary : colors.accent}
+        />
+        {repeat === 'one' ? (
+          <View style={styles.repeatOne}>
+            <Text
+              style={{ fontSize: 9, lineHeight: 12, fontWeight: '900', color: colors.onAccent }}
             >
-              <Text style={{ fontSize: 8, fontWeight: '900', color: colors.onAccent }}>1</Text>
-            </View>
-          ) : null}
-        </View>
-      </Pressable>
+              1
+            </Text>
+          </View>
+        ) : null}
+        {repeat === 'all' ? <ActiveDot /> : null}
+      </Springy>
     </View>
   );
 }
 
 function ActiveDot() {
+  return <View style={styles.activeDot} />;
+}
+
+/** Says that this is a short clip, not the song. Shown only when it is one. */
+export function PreviewTag({ small = false }: { small?: boolean }) {
+  const isPreview = usePlayerStore(selectIsPreview);
+  if (!isPreview) return null;
   return (
     <View
-      style={{
-        width: 3,
-        height: 3,
-        borderRadius: 2,
-        backgroundColor: colors.accent,
-        marginTop: 3,
-      }}
-    />
+      accessible
+      accessibilityLabel="Preview. The full song is not available right now."
+      style={[styles.previewTag, small ? styles.previewTagSmall : null]}
+    >
+      <Text
+        style={{
+          fontSize: small ? 10 : 12,
+          lineHeight: small ? 14 : 16,
+          fontWeight: '800',
+          color: colors.background,
+        }}
+      >
+        Preview
+      </Text>
+    </View>
   );
 }
 
+const MINI_MARGIN = 8;
+const MINI_RECORD = 46;
+
+/** The song that is on, as a small record that keeps turning over every tab. */
 export function MiniPlayer() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const { width } = useWindowDimensions();
+  const visible = useIsFocused();
+  const tints = useRecordTints();
   const track = usePlayerStore(selectCurrentTrack);
   const status = usePlayerStore((state) => state.status);
+  const { drag, panHandlers } = useSwipeSkip(
+    () => void playerService.next(),
+    () => void playerService.previous()
+  );
 
   if (!track) return null;
   const playing = status === 'playing';
   const loading = status === 'loading';
+  const artists = track.artists.map((artist) => artist.name).join(', ');
 
   return (
-    <View style={{ backgroundColor: colors.backgroundRaised }}>
-      <ProgressLine />
-      <Pressable
-        onPress={() => navigation.navigate('Player')}
-        accessibilityRole="button"
-        accessibilityLabel={`Open player. ${track.title} by ${track.artists
-          .map((artist) => artist.name)
-          .join(', ')}`}
-        style={({ pressed }) => ({
-          minHeight: 58,
-          paddingVertical: 7,
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: spacing.sm,
-          paddingHorizontal: spacing.md,
-          opacity: pressed ? 0.85 : 1,
-        })}
-      >
-        <Artwork uri={track.artworkUrl} size={44} radius={8} />
-        <View style={{ flex: 1, gap: 1 }}>
-          <Text variant="bodyStrong" numberOfLines={1} style={{ color: colors.accent }}>
-            {track.title}
-          </Text>
-          <Text variant="small" numberOfLines={1}>
-            {track.artists.map((artist) => artist.name).join(', ')}
-          </Text>
-        </View>
-        <RoundPlayButton
-          playing={playing}
-          loading={loading}
-          onPress={(event) => {
-            // The mini-player root opens the Now Playing screen; playback
-            // controls inside it must be terminals, not navigation triggers.
-            event.stopPropagation();
-            void playerService.togglePlayPause();
-          }}
-          size={38}
-          label={playing ? 'Pause' : 'Play'}
+    <Rise style={{ paddingHorizontal: MINI_MARGIN, paddingTop: 6 }}>
+      <View {...panHandlers} style={styles.mini}>
+        <CoverLight
+          uri={track.artworkUrl}
+          width={width - MINI_MARGIN * 2}
+          height={miniPlayerHeight}
+          strength={0.5}
+          fadeOut={false}
+          style={StyleSheet.absoluteFill}
         />
+        <View style={styles.miniShade} />
         <Pressable
-          onPress={(event) => {
-            event.stopPropagation();
-            void playerService.next();
-          }}
+          onPress={() => navigation.navigate('Player')}
           accessibilityRole="button"
-          accessibilityLabel="Next track"
-          hitSlop={8}
-          style={{ width: 34, height: 38, alignItems: 'center', justifyContent: 'center' }}
+          accessibilityLabel={`Open player. ${track.title} by ${artists}`}
+          style={({ pressed }) => ({
+            flex: 1,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: spacing.sm,
+            paddingLeft: 8,
+            paddingRight: 10,
+            opacity: pressed ? 0.8 : 1,
+          })}
         >
-          <Ionicons name="play-skip-forward" size={20} color={colors.text} />
+          <Animated.View style={[styles.miniSong, { transform: [{ translateX: drag }] }]}>
+            <CoverRecord
+              uri={track.artworkUrl}
+              size={MINI_RECORD}
+              spinning={playing && visible}
+              tints={tints.slice(0, 1)}
+              labelRatio={0.62}
+            />
+            <Rise key={track.id} style={{ flex: 1, gap: 1 }}>
+              <Text variant="bodyStrong" numberOfLines={1} style={{ fontSize: 15 }}>
+                {track.title}
+              </Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <PreviewTag small />
+                <Text
+                  variant="small"
+                  numberOfLines={1}
+                  style={{ flexShrink: 1, color: 'rgba(255,255,255,0.76)' }}
+                >
+                  {artists}
+                </Text>
+              </View>
+            </Rise>
+          </Animated.View>
+          <RoundPlayButton
+            playing={playing}
+            loading={loading}
+            onPress={(event) => {
+              // The mini-player root opens the Now Playing screen; playback
+              // controls inside it must be terminals, not navigation triggers.
+              event.stopPropagation();
+              void playerService.togglePlayPause();
+            }}
+            size={40}
+            label={playing ? 'Pause' : 'Play'}
+          />
+          <Springy
+            onPress={(event) => {
+              event.stopPropagation();
+              void playerService.next();
+            }}
+            label="Next track"
+            hitSlop={8}
+            give={0.82}
+            style={{ width: 34, height: 40, ...styles.centre }}
+          >
+            <Ionicons name="play-skip-forward" size={21} color={colors.text} />
+          </Springy>
         </Pressable>
-      </Pressable>
-    </View>
+        <View pointerEvents="none" style={styles.miniProgress}>
+          <ProgressLine />
+        </View>
+      </View>
+    </Rise>
   );
 }
 
@@ -433,3 +501,59 @@ export function MiniProgress({ trackId }: { trackId: string }) {
 }
 
 export const playbackIconSize = { large: radii.full, compact: spacing.lg };
+
+const styles = StyleSheet.create({
+  centre: { alignItems: 'center', justifyContent: 'center' },
+  bubble: {
+    position: 'absolute',
+    bottom: 22,
+    width: 60,
+    marginLeft: -30,
+    paddingVertical: 4,
+    borderRadius: radii.full,
+    alignItems: 'center',
+    backgroundColor: colors.white,
+  },
+  activeDot: {
+    position: 'absolute',
+    bottom: 4,
+    width: 4,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.accent,
+  },
+  previewTag: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: radii.full,
+    backgroundColor: 'rgba(255,255,255,0.86)',
+  },
+  previewTagSmall: { alignSelf: 'center', paddingHorizontal: 6, paddingVertical: 0 },
+  repeatOne: {
+    position: 'absolute',
+    top: 7,
+    right: 6,
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  mini: {
+    height: miniPlayerHeight,
+    borderRadius: 20,
+    overflow: 'hidden',
+    backgroundColor: colors.backgroundRaised,
+  },
+  miniShade: {
+    ...StyleSheet.absoluteFillObject,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.1)',
+    backgroundColor: 'rgba(11,15,14,0.42)',
+  },
+  miniSong: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  miniProgress: { position: 'absolute', left: 14, right: 14, bottom: 0 },
+});

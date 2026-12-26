@@ -1,14 +1,15 @@
-import { memo, useEffect, useMemo, useState, type ComponentProps } from 'react';
+import { memo, useCallback, useEffect, useState, type ComponentProps } from 'react';
 import { Pressable, View, useWindowDimensions } from 'react-native';
-import { LinearGradient } from 'react-native-linear-gradient';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Artwork } from '../components/Artwork';
+import { GlassButton } from '../components/Buttons';
+import { CoverLight } from '../components/CoverLight';
+import { NoteBurst, Rise, Springy } from '../components/Motion';
+import { CoverStage } from '../components/CoverStage';
 import { Text } from '../components/Text';
-import { IconButton } from '../components/Buttons';
-import { PlaybackControls, SeekBar } from '../components/Playback';
+import { PlaybackControls, PreviewTag, SeekBar } from '../components/Playback';
 import { ConfirmDialog, BottomSheet, SheetRow, toast } from '../components/Overlays';
 import { EmptyState } from '../components/State';
 import { colors, radii, spacing } from '../theme';
@@ -25,6 +26,8 @@ import { prefetchArtworks } from '../../api/artwork';
 import { nativeBridge } from '../../services/native';
 import type { AudioOutputDevice } from '../../services/native/types';
 import type { RootStackParamList } from '../../app/navigation/types';
+
+const LIKE_TINTS = [colors.accent, colors.accentBright, colors.white];
 
 export function PlayerScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
@@ -91,10 +94,11 @@ export function PlayerScreen() {
   // On a short window (landscape phone, split screen) the artwork would push
   // the transport controls off screen: drop it and tighten spacing instead.
   const compactLayout = availableHeight < 560;
-  const artSize = useMemo(
-    () => Math.max(96, Math.min(width - 64, availableHeight - 360, height * 0.34, 380)),
-    [width, height, availableHeight]
-  );
+  // Whatever the title and controls leave free belongs to the cover.
+  const [stage, setStage] = useState({ width: 0, height: 0, windowHeight: 0 });
+  const [likes, setLikes] = useState(0);
+  const playNext = useCallback(() => void playerService.next(), []);
+  const playPrevious = useCallback(() => void playerService.previous(), []);
 
   if (!track) {
     return (
@@ -107,11 +111,9 @@ export function PlayerScreen() {
         }}
       >
         <View style={{ paddingHorizontal: spacing.md, flexDirection: 'row' }}>
-          <IconButton
+          <GlassButton
             icon="chevron-down"
             label="Close player"
-            size={42}
-            background={colors.card}
             onPress={() => navigation.goBack()}
           />
         </View>
@@ -185,10 +187,12 @@ export function PlayerScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
-      <LinearGradient
-        colors={['#1C2A23', colors.background, colors.background]}
-        locations={[0, 0.48, 1]}
-        style={{ position: 'absolute', top: 0, left: 0, right: 0, height: '70%' }}
+      <CoverLight
+        uri={track.artworkUrl}
+        width={width}
+        height={Math.round(height * 0.82)}
+        strength={0.7}
+        style={{ position: 'absolute', top: 0, left: 0 }}
       />
       <View
         style={{
@@ -206,51 +210,46 @@ export function PlayerScreen() {
             gap: spacing.sm,
           }}
         >
-          <IconButton
+          <GlassButton
             icon="chevron-down"
             label="Close player"
-            size={40}
-            background="rgba(255,255,255,0.08)"
             onPress={() => navigation.goBack()}
           />
           <View style={{ alignItems: 'center', flex: 1 }}>
-            <Text variant="micro" style={{ color: colors.textSecondary }}>
-              NOW PLAYING
-            </Text>
-            <Text variant="caption" numberOfLines={1} style={{ marginTop: 2 }}>
-              {source} · {queue.length} song{queue.length === 1 ? '' : 's'} in queue
+            <Text variant="bodyStrong">Now playing</Text>
+            <Text variant="small" numberOfLines={1} style={{ color: 'rgba(255,255,255,0.72)' }}>
+              {source} · {currentIndex + 1} of {queue.length}
             </Text>
           </View>
-          <IconButton
+          <GlassButton
             icon="ellipsis-horizontal"
             label="Song options"
-            size={40}
-            background="rgba(255,255,255,0.08)"
             onPress={() => openSongMenu(track, { sourceLabel: 'Now playing' })}
           />
         </View>
 
-        {compactLayout ? (
-          <View style={{ flex: 1 }} />
-        ) : (
-          <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
-            <Artwork
-              uri={track.artworkUrl}
-              size={artSize}
-              radius={radii.lg}
-              accessibilityLabel={`${track.title} artwork`}
-              style={{
-                borderWidth: 1,
-                borderColor: 'rgba(255,255,255,0.07)',
-                shadowColor: '#000',
-                shadowOpacity: 0.5,
-                shadowRadius: 24,
-                shadowOffset: { width: 0, height: 16 },
-                elevation: 14,
-              }}
-            />
-          </View>
-        )}
+        <View
+          onLayout={(event) => {
+            const { width: w, height: h } = event.nativeEvent.layout;
+            setStage((now) => {
+              // A longer title leaves less room. Keep the smaller size after
+              // that, or the cover would resize with every other song.
+              const same = now.width === w && now.windowHeight === height;
+              if (same && now.height <= h) return now;
+              return { width: w, height: h, windowHeight: height };
+            });
+          }}
+          style={{ flex: 1, marginVertical: compactLayout ? spacing.xs : spacing.md }}
+        >
+          <CoverStage
+            track={track}
+            index={currentIndex}
+            width={stage.width}
+            height={stage.height}
+            onNext={playNext}
+            onPrevious={playPrevious}
+          />
+        </View>
 
         <View style={{ gap: compactLayout ? spacing.sm : spacing.md }}>
           <View
@@ -261,8 +260,18 @@ export function PlayerScreen() {
               gap: spacing.md,
             }}
           >
-            <View style={{ flex: 1, gap: 3 }}>
-              <Text variant="title" numberOfLines={2}>
+            <Rise key={track.id} style={{ flex: 1, gap: 3 }}>
+              <Text
+                accessibilityRole="header"
+                numberOfLines={2}
+                style={{
+                  // Two lines hold about 26 characters at full size.
+                  fontSize: track.title.length > 26 ? 22 : 28,
+                  lineHeight: track.title.length > 26 ? 27 : 33,
+                  fontWeight: '900',
+                  letterSpacing: -0.8,
+                }}
+              >
                 {track.title}
               </Text>
               <Pressable
@@ -323,19 +332,26 @@ export function PlayerScreen() {
                   </Text>
                 </Pressable>
               ) : null}
-            </View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-              <IconButton
-                icon={favorite ? 'heart' : 'heart-outline'}
-                label={favorite ? 'Remove from Liked Songs' : 'Add to Liked Songs'}
-                size={42}
-                color={favorite ? colors.accent : colors.text}
-                onPress={() => {
-                  toggleFavorite(track);
-                  toast(favorite ? 'Removed from Liked Songs' : 'Added to Liked Songs', 'success');
-                }}
-              />
-              <IconButton
+              <PreviewTag />
+            </Rise>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs }}>
+              <View>
+                <NoteBurst trigger={likes} tints={LIKE_TINTS} count={9} spread={0.3} hearts />
+                <GlassButton
+                  icon={favorite ? 'heart' : 'heart-outline'}
+                  label={favorite ? 'Remove from Liked Songs' : 'Add to Liked Songs'}
+                  color={favorite ? colors.accent : colors.text}
+                  onPress={() => {
+                    toggleFavorite(track);
+                    if (!favorite) setLikes((count) => count + 1);
+                    toast(
+                      favorite ? 'Removed from Liked Songs' : 'Added to Liked Songs',
+                      'success'
+                    );
+                  }}
+                />
+              </View>
+              <GlassButton
                 icon={
                   downloaded
                     ? 'checkmark-circle'
@@ -354,7 +370,6 @@ export function PlayerScreen() {
                         ? 'Retry download'
                         : 'Download song'
                 }
-                size={42}
                 color={downloaded ? colors.accent : downloading ? colors.accentBright : colors.text}
                 onPress={handleDownload}
               />
@@ -390,7 +405,11 @@ export function PlayerScreen() {
           ) : null}
 
           <View>
-            <SeekBar onSeek={(value) => void playerService.seekTo(value)} />
+            <SeekBar
+              large
+              trackColor="rgba(255,255,255,0.16)"
+              onSeek={(value) => void playerService.seekTo(value)}
+            />
             <PlayerTimeLabels fallbackDurationMs={track.durationMs} />
           </View>
 
@@ -400,8 +419,8 @@ export function PlayerScreen() {
             shuffle={shuffle}
             repeat={repeat}
             onPlay={() => void playerService.togglePlayPause()}
-            onPrevious={() => void playerService.previous()}
-            onNext={() => void playerService.next()}
+            onPrevious={playPrevious}
+            onNext={playNext}
             onShuffle={() => playerService.setShuffle(shuffle !== 'on')}
             onRepeat={() => {
               const next = repeat === 'off' ? 'all' : repeat === 'all' ? 'one' : 'off';
@@ -414,17 +433,12 @@ export function PlayerScreen() {
               flexDirection: 'row',
               alignItems: 'center',
               justifyContent: 'space-between',
-              gap: spacing.sm,
-              borderTopWidth: 1,
-              borderTopColor: colors.borderSoft,
-              paddingTop: spacing.sm,
+              borderRadius: radii.xl,
+              backgroundColor: 'rgba(255,255,255,0.06)',
+              paddingHorizontal: spacing.xs,
             }}
           >
-            <FooterButton
-              icon="mic-outline"
-              label="Lyrics"
-              onPress={() => navigation.navigate('Lyrics')}
-            />
+            <FooterButton icon="mic" label="Lyrics" onPress={() => navigation.navigate('Lyrics')} />
             <FooterButton
               icon="list"
               label={`Queue${queue.length > 0 ? ` · ${queue.length}` : ''}`}
@@ -518,9 +532,9 @@ const PlayerTimeLabels = memo(function PlayerTimeLabels({
   const durationMs = usePlayerProgressStore((state) => state.durationMs);
   const total = durationMs > 0 ? durationMs : fallbackDurationMs;
   return (
-    <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 }}>
-      <Text variant="caption">{formatDuration(positionMs)}</Text>
-      <Text variant="caption">
+    <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 }}>
+      <Text variant="small">{formatDuration(positionMs)}</Text>
+      <Text variant="small">
         {total > 0 ? `-${formatDuration(Math.max(0, total - positionMs))}` : '--:--'}
       </Text>
     </View>
@@ -539,30 +553,23 @@ function FooterButton({
   icon,
   label,
   onPress,
-  active,
 }: {
   icon: ComponentProps<typeof Ionicons>['name'];
   label: string;
   onPress: () => void;
-  active?: boolean;
 }) {
   return (
-    <Pressable
+    <Springy
       onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      style={({ pressed }) => ({
-        flex: 1,
-        alignItems: 'center',
-        gap: 3,
-        paddingVertical: 5,
-        opacity: pressed ? 0.6 : 1,
-      })}
+      label={label}
+      give={0.88}
+      outerStyle={{ flex: 1 }}
+      style={{ alignItems: 'center', gap: 4, paddingVertical: 11 }}
     >
-      <Ionicons name={icon} size={19} color={active ? colors.accent : colors.textMuted} />
-      <Text variant="caption" style={{ color: active ? colors.accent : colors.textMuted }}>
+      <Ionicons name={icon} size={20} color={colors.text} />
+      <Text variant="caption" numberOfLines={1} style={{ color: colors.textSecondary }}>
         {label}
       </Text>
-    </Pressable>
+    </Springy>
   );
 }

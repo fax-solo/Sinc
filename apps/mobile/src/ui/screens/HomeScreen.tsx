@@ -1,16 +1,19 @@
-import { useCallback, useMemo, useState } from 'react';
-import { Pressable, RefreshControl, View } from 'react-native';
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
+import { RefreshControl, View, useWindowDimensions } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useNavigation } from '@react-navigation/native';
+import { useIsFocused, useNavigation } from '@react-navigation/native';
 import type { CanonicalPlaylist, CanonicalTrack } from '@sinc/shared';
-import { Screen, SectionHeader } from '../components/Screen';
+import { Screen } from '../components/Screen';
 import { Text } from '../components/Text';
 import { HomeSkeleton, EmptyState, ErrorState, ListSkeleton } from '../components/State';
-import { FeaturedCard, MediaCard, ArtistCard, SectionRail } from '../components/Cards';
+import { MediaCard, ArtistCard, SectionRail } from '../components/Cards';
+import { CoverLight } from '../components/CoverLight';
+import { HomeHero } from '../components/HomeHero';
+import { Rise, Springy } from '../components/Motion';
 import { SongRow } from '../components/SongRow';
-import { IconButton } from '../components/Buttons';
-import { colors, spacing } from '../theme';
+import { GlassButton } from '../components/Buttons';
+import { colors, pageGutter, radii, spacing } from '../theme';
 import { useHomeFeed } from '../../features/home/useHomeFeed';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import { useDownloadsStore } from '../../services/library/downloadsStore';
@@ -29,6 +32,16 @@ import { TastePickerModal } from '../components/TastePickerModal';
 import { usePersonalizationStore } from '../../services/local/personalizationStore';
 import { useOnboardingStore } from '../../features/onboarding/onboardingStore';
 import type { RootStackParamList } from '../../app/navigation/types';
+
+/** Reaches past the hero, then the page is back to plain dark. */
+const LIGHT_HEIGHT = 520;
+const SOFT_WHITE = 'rgba(255,255,255,0.82)';
+const HERO_NAME = {
+  fontSize: 34,
+  lineHeight: 40,
+  fontWeight: '900',
+  letterSpacing: -1.1,
+} as const;
 
 function greeting(): string {
   const hour = new Date().getHours();
@@ -56,8 +69,74 @@ function visibleRecommendationTracks(
  */
 const HOME_RAIL_LIMIT = 12;
 
+/** Mixes are stored as "Made for you: Pop"; their heading already says so. */
+function mixTitle(name: string): string {
+  return name.replace(/^Made for you:\s*/i, '') || name;
+}
+
+function HomeSection({
+  title,
+  subtitle,
+  actionLabel,
+  onAction,
+  order,
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  actionLabel?: string;
+  onAction?: () => void;
+  /** Position on the page: sections arrive one after the other. */
+  order: number;
+  children: ReactNode;
+}) {
+  return (
+    <Rise delay={120 + Math.min(order, 4) * 70} style={{ marginBottom: 36 }}>
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: spacing.md,
+          marginBottom: 14,
+        }}
+      >
+        <View style={{ flex: 1 }}>
+          <Text
+            accessibilityRole="header"
+            style={{ fontSize: 23, lineHeight: 28, fontWeight: '900', letterSpacing: -0.7 }}
+          >
+            {title}
+          </Text>
+          {subtitle ? <Text variant="small">{subtitle}</Text> : null}
+        </View>
+        {actionLabel && onAction ? (
+          <Springy
+            onPress={onAction}
+            label={`${actionLabel}, ${title}`}
+            hitSlop={8}
+            style={{
+              paddingHorizontal: 13,
+              paddingVertical: 7,
+              borderRadius: radii.full,
+              backgroundColor: 'rgba(255,255,255,0.09)',
+            }}
+          >
+            <Text variant="small" style={{ color: colors.text, fontWeight: '700' }}>
+              {actionLabel}
+            </Text>
+          </Springy>
+        ) : null}
+      </View>
+      {children}
+    </Rise>
+  );
+}
+
 export function HomeScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const { width } = useWindowDimensions();
+  const focused = useIsFocused();
   const username = useProfileStore((state) => state.username);
   const displayName = useProfileStore((state) => state.displayName);
   const greetingName = displayName.trim() || username.trim();
@@ -140,11 +219,16 @@ export function HomeScreen() {
     };
   }, [mixes, visibleRecent, visibleFavorites]);
   const featuredMix = featured.mix;
+  // The hero already shows one mix; the rail carries the others.
+  const moreMixes = useMemo(
+    () => mixes.filter((mix) => mix.id !== featuredMix?.id),
+    [mixes, featuredMix]
+  );
   const featuredTracks = featured.tracks;
   const featuredUri = featured.uri;
   const featuredFallback = featured.fallback;
   const featuredTitle =
-    featuredMix?.name ??
+    (featuredMix ? mixTitle(featuredMix.name) : undefined) ??
     (featuredFallback === 'recent'
       ? 'Recently played'
       : featuredFallback === 'liked'
@@ -157,10 +241,9 @@ export function HomeScreen() {
       : featuredFallback === 'liked'
         ? `${visibleFavorites.length} songs you love, all in one place.`
         : 'Play something and Sinc will start building mixes around you.');
-  const featuredPlaying =
-    status === 'playing' &&
-    currentTrack != null &&
-    featuredTracks.some((track) => track.id === currentTrack.id);
+  const featuredOn =
+    currentTrack != null && featuredTracks.some((track) => track.id === currentTrack.id);
+  const featuredPlaying = featuredOn && status === 'playing';
   const featuredEmpty = featuredTracks.length === 0;
 
   const loading =
@@ -182,6 +265,11 @@ export function HomeScreen() {
   }, []);
 
   const playFeatured = useCallback(() => {
+    // Already on: pause or carry on instead of starting over.
+    if (featuredOn && (status === 'playing' || status === 'paused')) {
+      void playerService.togglePlayPause();
+      return;
+    }
     if (featuredMix) {
       playTracks(featuredMix.tracks);
       return;
@@ -191,7 +279,7 @@ export function HomeScreen() {
       return;
     }
     navigation.navigate('Main', { screen: 'Search' });
-  }, [featuredMix, featuredTracks, navigation, playTracks]);
+  }, [featuredMix, featuredOn, featuredTracks, navigation, playTracks, status]);
 
   const openFeatured = useCallback(() => {
     if (featuredMix) {
@@ -254,7 +342,15 @@ export function HomeScreen() {
         ),
       }}
     >
-      <View style={{ paddingHorizontal: 20 }}>
+      {/* The room takes its light from what is playing, or else from the hero. */}
+      <CoverLight
+        uri={currentTrack?.artworkUrl ?? featuredUri}
+        width={width}
+        height={LIGHT_HEIGHT}
+        strength={0.42}
+        style={{ position: 'absolute', top: 0, left: 0 }}
+      />
+      <View style={{ paddingHorizontal: pageGutter }}>
         <View
           style={{
             flexDirection: 'row',
@@ -264,26 +360,29 @@ export function HomeScreen() {
             paddingTop: spacing.sm,
           }}
         >
-          <View style={{ flex: 1 }}>
-            <Text variant="micro" style={{ color: colors.textSecondary }}>
+          <View accessible accessibilityRole="header" style={{ flex: 1 }}>
+            <Text
+              numberOfLines={1}
+              style={
+                greetingName
+                  ? { fontSize: 17, lineHeight: 22, fontWeight: '700', color: SOFT_WHITE }
+                  : HERO_NAME
+              }
+            >
               {greeting()}
             </Text>
-            <Text variant="display" numberOfLines={1} style={{ marginTop: 3 }}>
-              {greetingName ? `Hello, ${greetingName}` : 'Hello there'}
-            </Text>
-            <Text variant="small" style={{ marginTop: 2 }}>
-              Here’s what’s playing for you.
-            </Text>
+            {greetingName ? (
+              <Text numberOfLines={1} style={HERO_NAME}>
+                {greetingName}
+              </Text>
+            ) : null}
           </View>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs }}>
-            <View>
-              <IconButton
-                icon="notifications-outline"
-                label={unread > 0 ? `Notifications, ${unread} unread` : 'Notifications'}
-                size={40}
-                background={colors.card}
-                onPress={() => navigation.navigate('Notifications')}
-              />
+            <GlassButton
+              icon="notifications-outline"
+              label={unread > 0 ? `Notifications, ${unread} unread` : 'Notifications'}
+              onPress={() => navigation.navigate('Notifications')}
+            >
               {unread > 0 ? (
                 <View
                   style={{
@@ -311,21 +410,15 @@ export function HomeScreen() {
                   </Text>
                 </View>
               ) : null}
-            </View>
-            <Pressable
+            </GlassButton>
+            <Springy
               onPress={() => navigation.navigate('Profile')}
-              accessibilityRole="button"
-              accessibilityLabel="Open profile"
-              style={({ pressed }) => ({
-                width: 40,
-                height: 40,
-                borderRadius: 20,
-                overflow: 'hidden',
-                opacity: pressed ? 0.72 : 1,
-              })}
+              label="Open profile"
+              give={0.86}
+              style={{ width: 44, height: 44, borderRadius: 22, overflow: 'hidden' }}
             >
-              <ProfileAvatar size={40} />
-            </Pressable>
+              <ProfileAvatar size={44} />
+            </Springy>
           </View>
         </View>
 
@@ -342,56 +435,63 @@ export function HomeScreen() {
             onAction={() => navigation.navigate('Main', { screen: 'Search' })}
           />
         ) : (
-          <FeaturedCard
-            eyebrow={
-              featuredMix
-                ? 'YOUR VIBE'
-                : featuredFallback === 'liked'
-                  ? 'YOUR FAVOURITES'
-                  : 'PICK UP WHERE YOU LEFT OFF'
-            }
-            title={featuredTitle}
-            description={featuredDescription}
-            artworkUri={featuredUri}
-            playing={featuredPlaying}
-            onPress={openFeatured}
-            onPlay={playFeatured}
-          />
+          <Rise>
+            <HomeHero
+              eyebrow={
+                featuredMix
+                  ? 'Made for you'
+                  : featuredFallback === 'liked'
+                    ? 'Your favourites'
+                    : 'Pick up where you left off'
+              }
+              title={featuredTitle}
+              description={featuredDescription}
+              artworkUri={featuredUri}
+              playing={featuredPlaying}
+              visible={focused}
+              onPress={openFeatured}
+              onPlay={playFeatured}
+            />
+          </Rise>
         )}
 
-        <View style={{ height: spacing.xxl }} />
+        <View style={{ height: 40 }} />
 
-        {mixes.length > 0 ? (
-          <View>
-            <SectionHeader
-              title="Made for you"
-              subtitle="Mixes shaped by your listening"
-              actionLabel="See all"
-              onAction={() =>
-                navigation.navigate('BrowseCategory', {
-                  kind: 'made-for-you',
-                  title: 'Made for you',
-                })
-              }
-            />
-            <SectionRail>
-              {mixes.map((mix) => (
+        {moreMixes.length > 0 ? (
+          <HomeSection
+            order={0}
+            title="More made for you"
+            actionLabel="See all"
+            onAction={() =>
+              navigation.navigate('BrowseCategory', {
+                kind: 'made-for-you',
+                title: 'Made for you',
+              })
+            }
+          >
+            <SectionRail bleed={pageGutter}>
+              {moreMixes.map((mix) => (
                 <MediaCard
                   key={mix.id}
-                  title={mix.name}
+                  kind="record"
+                  title={mixTitle(mix.name)}
                   subtitle={mix.description ?? mix.genre}
                   artworkUri={mix.artworkUrl}
                   onPress={() => navigation.navigate('Mix', { mix })}
                 />
               ))}
             </SectionRail>
-            <View style={{ height: spacing.xxl }} />
-          </View>
+          </HomeSection>
         ) : null}
 
         {sections.map((section, sectionIndex) => {
           if (section.kind === 'mixes') return null;
-          const key = `${section.kind}-${section.title}-${sectionIndex}`;
+          // Stable while other sections come and go, so nothing arrives twice.
+          const name = `${section.kind}-${section.title}`;
+          const twin = sections
+            .slice(0, sectionIndex)
+            .some((other) => `${other.kind}-${other.title}` === name);
+          const key = twin ? `${name}-${sectionIndex}` : name;
           const isRecent = section.kind === 'recently-played';
           const isQuickAccess = section.kind === 'quick-access';
           const isSaved = section.kind === 'tracks' && section.title === 'Saved for you';
@@ -425,21 +525,22 @@ export function HomeScreen() {
                     : undefined;
 
           return (
-            <View key={key} style={{ marginBottom: spacing.xxl }}>
-              <SectionHeader
-                title={section.title}
-                subtitle={
-                  'explanation' in section
-                    ? section.explanation
-                    : isQuickAccess
-                      ? 'Your collections'
-                      : isSaved
-                        ? 'Available without a connection'
-                        : undefined
-                }
-                actionLabel={actionLabel}
-                onAction={onAction}
-              />
+            <HomeSection
+              key={key}
+              order={sectionIndex + 1}
+              title={section.title}
+              subtitle={
+                'explanation' in section
+                  ? section.explanation
+                  : isQuickAccess
+                    ? 'Your collections'
+                    : isSaved
+                      ? 'Available without a connection'
+                      : undefined
+              }
+              actionLabel={actionLabel}
+              onAction={onAction}
+            >
               {section.kind === 'recently-played' ? (
                 <>
                   {section.tracks.slice(0, 4).map((track) => (
@@ -461,12 +562,13 @@ export function HomeScreen() {
                 </>
               ) : null}
               {section.kind === 'quick-access' ? (
-                <SectionRail>
+                <SectionRail bleed={pageGutter}>
                   {section.playlists.slice(0, 6).map((playlist) => {
                     const local = playlists.find((item) => item.id === playlist.id);
                     return (
                       <MediaCard
                         key={playlist.id}
+                        kind="record"
                         title={playlist.name}
                         subtitle={`${playlist.trackCount} songs`}
                         artworkUri={
@@ -481,10 +583,12 @@ export function HomeScreen() {
                 </SectionRail>
               ) : null}
               {section.kind === 'tracks' ? (
-                <SectionRail>
+                <SectionRail bleed={pageGutter}>
                   {section.tracks.slice(0, HOME_RAIL_LIMIT).map((track, index) => (
                     <MediaCard
                       key={track.id}
+                      kind="song"
+                      current={currentTrack?.id === track.id}
                       title={track.title}
                       subtitle={track.artists.map((artist) => artist.name).join(', ')}
                       artworkUri={track.artworkUrl}
@@ -494,10 +598,11 @@ export function HomeScreen() {
                 </SectionRail>
               ) : null}
               {section.kind === 'albums' ? (
-                <SectionRail>
+                <SectionRail bleed={pageGutter}>
                   {section.albums.slice(0, HOME_RAIL_LIMIT).map((album) => (
                     <MediaCard
                       key={album.id}
+                      kind="record"
                       title={album.title}
                       subtitle={album.artist?.name}
                       artworkUri={album.artworkUrl}
@@ -509,7 +614,7 @@ export function HomeScreen() {
                 </SectionRail>
               ) : null}
               {section.kind === 'artists' ? (
-                <SectionRail>
+                <SectionRail bleed={pageGutter}>
                   {section.artists.slice(0, HOME_RAIL_LIMIT).map((artist) => (
                     <ArtistCard
                       key={artist.id}
@@ -523,10 +628,11 @@ export function HomeScreen() {
                 </SectionRail>
               ) : null}
               {section.kind === 'playlists' ? (
-                <SectionRail>
+                <SectionRail bleed={pageGutter}>
                   {section.playlists.slice(0, HOME_RAIL_LIMIT).map((playlist) => (
                     <MediaCard
                       key={playlist.id}
+                      kind="record"
                       title={playlist.name}
                       subtitle={
                         playlist.trackCount > 0 ? `${playlist.trackCount} songs` : 'Playlist'
@@ -537,7 +643,7 @@ export function HomeScreen() {
                   ))}
                 </SectionRail>
               ) : null}
-            </View>
+            </HomeSection>
           );
         })}
 

@@ -9,9 +9,10 @@ import type {
   NativeProgressEvent,
 } from '../native/types';
 import { playerService } from './PlayerService';
-import { usePlayerStore } from './playerStore';
+import { selectCurrentTrack, selectIsPreview, usePlayerStore } from './playerStore';
 import { usePlayerProgressStore } from './playerProgressStore';
 import { useLibraryStore } from '../library/libraryStore';
+import { useDownloadsStore, type DownloadRecord } from '../library/downloadsStore';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
 
 // The native keystore is unavailable under Node; keep anything that reaches
@@ -42,6 +43,7 @@ const {
   fakeDownloader,
   fakeYt,
   resolvePlayback,
+  rejectQuickSource,
 } = vi.hoisted(() => {
   const progressListeners: ProgressListener[] = [];
   const completionListeners: CompletionListener[] = [];
@@ -50,6 +52,7 @@ const {
   const commandListeners: CommandListener[] = [];
   const metricsListeners: MetricsListener[] = [];
   const resolvePlayback = vi.fn();
+  const rejectQuickSource = vi.fn();
 
   const fakePlayer: NativePlayerModule = {
     available: () => true,
@@ -130,11 +133,17 @@ const {
     fakeDownloader,
     fakeYt,
     resolvePlayback,
+    rejectQuickSource,
   };
 });
 
+const { similarSongsFor } = vi.hoisted(() => ({
+  similarSongsFor: vi.fn(async (): Promise<CanonicalTrack[]> => []),
+}));
+vi.mock('./autoplay', () => ({ similarSongsFor }));
+
 vi.mock('../../api/music', () => ({
-  musicApi: { resolvePlaybackForTrack: resolvePlayback },
+  musicApi: { resolvePlaybackForTrack: resolvePlayback, rejectQuickSource },
 }));
 
 vi.mock('../native', () => ({
@@ -203,6 +212,7 @@ function flush() {
 beforeEach(() => {
   storage.remove(STORAGE_KEYS.STREAM_CACHE);
   playerService.resetTransientState();
+  similarSongsFor.mockReset().mockResolvedValue([]);
   vi.mocked(fakePlayer.load).mockClear();
   vi.mocked(fakePlayer.prepareNext!).mockClear();
   vi.mocked(fakePlayer.clearNext!).mockClear();
@@ -401,6 +411,73 @@ describe('playerService', () => {
 
     expect(usePlayerStore.getState().currentIndex).toBe(0);
     expect(vi.mocked(fakePlayer.load)).toHaveBeenCalledTimes(2);
+  });
+
+  describe('when the queue runs out', () => {
+    const similar = [track('itunes:8'), track('itunes:9')];
+    const queueIds = () => usePlayerStore.getState().queue.map((entry) => entry.id);
+
+    it('lines up similar songs while the last song still plays', async () => {
+      stubResolvePlayback([track('itunes:1'), ...similar]);
+      similarSongsFor.mockResolvedValueOnce(similar);
+      await playerService.playQueue([track('itunes:1')]);
+      await flush();
+
+      expect(queueIds()).toEqual(['itunes:1', 'itunes:8', 'itunes:9']);
+      expect(usePlayerStore.getState().currentIndex).toBe(0);
+    });
+
+    it('keeps playing when the answer arrives only after the last song ended', async () => {
+      stubResolvePlayback([track('itunes:1'), ...similar]);
+      let answer: (songs: CanonicalTrack[]) => void = () => undefined;
+      similarSongsFor.mockReturnValue(
+        new Promise<CanonicalTrack[]>((resolve) => {
+          answer = resolve;
+        })
+      );
+      await playerService.playQueue([track('itunes:1')]);
+      emitStartedPlaying();
+      completionListeners.forEach((l) => l('itunes:1'));
+      await flush();
+      answer(similar);
+      await flush();
+      await flush();
+
+      expect(queueIds()).toEqual(['itunes:1', 'itunes:8', 'itunes:9']);
+      expect(selectCurrentTrack(usePlayerStore.getState())?.id).toBe('itunes:8');
+      expect(usePlayerStore.getState().status).toBe('playing');
+    });
+
+    it('plays songs the listener queues before the similar ones', async () => {
+      stubResolvePlayback([track('itunes:1'), track('itunes:2'), ...similar]);
+      similarSongsFor.mockResolvedValueOnce(similar);
+      await playerService.playQueue([track('itunes:1')]);
+      await flush();
+      await playerService.addToQueue(track('itunes:2'));
+
+      expect(queueIds()).toEqual(['itunes:1', 'itunes:2', 'itunes:8', 'itunes:9']);
+    });
+
+    it('adds nothing when repeating or when the queue was replaced meanwhile', async () => {
+      stubResolvePlayback([track('itunes:1'), track('itunes:2'), track('itunes:3')]);
+      usePlayerStore.setState({ repeat: 'all' });
+      await playerService.playQueue([track('itunes:1')]);
+      await flush();
+      expect(similarSongsFor).not.toHaveBeenCalled();
+
+      usePlayerStore.setState({ repeat: 'off' });
+      let answer: (songs: CanonicalTrack[]) => void = () => undefined;
+      similarSongsFor.mockReturnValueOnce(
+        new Promise<CanonicalTrack[]>((resolve) => {
+          answer = resolve;
+        })
+      );
+      await playerService.playQueue([track('itunes:2')]);
+      await playerService.playQueue([track('itunes:3')]);
+      answer(similar);
+      await flush();
+      expect(queueIds()).toEqual(['itunes:3']);
+    });
   });
 
   it('completion of the last track keeps the session alive for the lockscreen', async () => {
@@ -953,5 +1030,191 @@ describe('playerService', () => {
         expect.objectContaining({ title: 'Track itunes:1' })
       )
     );
+  });
+});
+
+describe('downloaded file that cannot be played', () => {
+  const song = track('itunes:local');
+  const uri = 'content://media/external/audio/media/7';
+  const save = (patch: Partial<DownloadRecord> = {}) =>
+    useDownloadsStore.setState({
+      downloads: [
+        {
+          jobId: 'dl-local',
+          track: song,
+          phase: 'completed',
+          progress: 100,
+          createdAt: 1,
+          localUri: uri,
+          publishedUri: uri,
+          publishedName: 'Local.m4a',
+          ...patch,
+        },
+      ],
+    });
+  const loaded = () => vi.mocked(fakePlayer.load).mock.calls.map((call) => call[1]);
+  const settle = async () => {
+    for (let i = 0; i < 5; i += 1) await flush();
+  };
+
+  beforeEach(() => {
+    stubResolvePlayback([song]);
+    fakeDownloader.publicCopyExists = vi.fn(async () => false);
+  });
+
+  it('streams the song and marks a deleted file as missing', async () => {
+    save();
+    await playerService.playQueue([song]);
+    expect(loaded()).toEqual([uri]);
+    expect(vi.mocked(fakePlayer.load).mock.calls[0][2]).toBe('audio/mp4');
+
+    errorListeners.forEach((listener) => listener('source error', song.id));
+    await settle();
+    expect(loaded()).toEqual([uri, 'https://example.com/itunes:local.m3u8']);
+    expect(useDownloadsStore.getState().getDownload(song.id)).toMatchObject({
+      phase: 'failed',
+      localUri: undefined,
+    });
+    expect(useDownloadsStore.getState().isDownloaded(song.id)).toBe(false);
+  });
+
+  it('keeps the download when it is unclear whether the file still exists', async () => {
+    fakeDownloader.publicCopyExists = vi.fn(async () => null);
+    save();
+    await playerService.playQueue([song]);
+    errorListeners.forEach((listener) => listener('source error', song.id));
+    await settle();
+    expect(loaded()[1]).toContain('https://');
+    expect(useDownloadsStore.getState().getDownload(song.id)?.phase).toBe('completed');
+  });
+
+  it('goes back to the app copy when that one still exists', async () => {
+    const privateCopy = 'file:///data/files/sinc_yt/local.m4a';
+    save({ privateCopy });
+    await playerService.playQueue([song]);
+    errorListeners.forEach((listener) => listener('source error', song.id));
+    await settle();
+    expect(loaded()).toEqual([uri, privateCopy]);
+  });
+});
+
+describe('quick lookups and warming', () => {
+  const quick = (id: string) => ({
+    uri: `https://quick.example/${id}`,
+    mimeType: 'audio/mp4',
+    quality: 'high',
+    provider: 'youtube-music',
+  });
+
+  beforeEach(() => {
+    stubResolvePlayback([]);
+    rejectQuickSource.mockClear();
+    resolvePlayback.mockImplementation(async (t: CanonicalTrack) => quick(t.id));
+  });
+
+  it('warms the first song of an opened list with the quick lookup only', async () => {
+    const [first, second] = [track('itunes:w1'), track('itunes:w2')];
+    playerService.warmUpcoming([first, second]);
+    await flush();
+
+    expect(resolvePlayback).toHaveBeenCalledTimes(1);
+    expect(resolvePlayback).toHaveBeenCalledWith(first, expect.anything(), { speculative: true });
+    expect(fakePlayer.preloadStream).toHaveBeenCalledWith(quick(first.id).uri, 'audio/mp4');
+
+    await playerService.playQueue([first]);
+    expect(resolvePlayback).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fakePlayer.load).mock.calls[0][1]).toBe(quick(first.id).uri);
+  });
+
+  it('drops the warmed song when another list is opened', async () => {
+    const [a, b] = [track('itunes:w1'), track('itunes:w2')];
+    playerService.warmUpcoming([a]);
+    await flush();
+    playerService.warmUpcoming([b]);
+    expect(fakePlayer.cancelPreload).toHaveBeenCalledWith(quick(a.id).uri);
+  });
+
+  it('joins a lookup that is already running for the tapped song', async () => {
+    const song = track('itunes:w1');
+    let answer: (value: unknown) => void = () => {};
+    resolvePlayback.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    playerService.warmUpcoming([song]);
+    const playing = playerService.playTrack(song);
+    await flush();
+    answer(quick(song.id));
+    await playing;
+
+    expect(resolvePlayback).toHaveBeenCalledTimes(1);
+    expect(usePlayerStore.getState().status).toBe('playing');
+  });
+
+  it('does a full lookup when the quick one found nothing', async () => {
+    const song = track('itunes:w1');
+    resolvePlayback.mockImplementation(async (t: CanonicalTrack, _signal, options) => {
+      await flush();
+      if (options?.speculative) throw new Error('no certain match');
+      return { ...quick(t.id), uri: 'https://tool.example/a', provider: 'youtube' };
+    });
+    playerService.warmUpcoming([song]);
+    await playerService.playTrack(song);
+    expect(vi.mocked(fakePlayer.load).mock.calls[0][1]).toBe('https://tool.example/a');
+  });
+
+  it('stops the lookup of a warmed song when something else is played', async () => {
+    const [warmed, chosen] = [track('itunes:w1'), track('itunes:w2')];
+    resolvePlayback.mockImplementation((t: CanonicalTrack) =>
+      t.id === warmed.id ? new Promise(() => {}) : Promise.resolve(quick(t.id))
+    );
+    playerService.warmUpcoming([warmed]);
+    playerService.warmUpcoming([chosen]);
+    await playerService.playTrack(chosen);
+    expect((resolvePlayback.mock.calls[0][1] as AbortSignal).aborted).toBe(true);
+  });
+
+  it('asks for a new address, then uses the tool, when the quick one does not play', async () => {
+    const song = track('itunes:q1');
+    await playerService.playTrack(song);
+    resolvePlayback.mockImplementation(async () => quick('second'));
+    errorListeners.forEach((listener) => listener('403', song.id));
+    await flush();
+    await flush();
+    expect(rejectQuickSource).not.toHaveBeenCalled();
+    expect(vi.mocked(fakePlayer.load).mock.calls.at(-1)?.[1]).toBe(quick('second').uri);
+
+    resolvePlayback.mockImplementation(async (t: CanonicalTrack) => ({
+      ...quick(t.id),
+      uri: 'https://tool.example/a',
+      provider: 'youtube',
+    }));
+    errorListeners.forEach((listener) => listener('403', song.id));
+    await flush();
+    await flush();
+
+    expect(rejectQuickSource).toHaveBeenCalledWith(song.id);
+    expect(vi.mocked(fakePlayer.load).mock.calls.at(-1)?.[1]).toBe('https://tool.example/a');
+
+    // The tool's address failing too is a real error, not another retry.
+    errorListeners.forEach((listener) => listener('403', song.id));
+    await flush();
+    expect(usePlayerStore.getState().status).toBe('error');
+    expect(rejectQuickSource).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks a preview as one and does not remember it', async () => {
+    const song = track('itunes:p1');
+    resolvePlayback.mockImplementation(async (t: CanonicalTrack) => ({
+      ...quick(t.id),
+      provider: 'youtube',
+      preview: true,
+    }));
+    await playerService.playTrack(song);
+    expect(usePlayerStore.getState().status).toBe('playing');
+    expect(selectIsPreview(usePlayerStore.getState())).toBe(true);
+
+    // The full song turned up: it is looked up again and no longer a preview.
+    resolvePlayback.mockImplementation(async (t: CanonicalTrack) => quick(t.id));
+    await playerService.playTrack(song);
+    expect(resolvePlayback).toHaveBeenCalledTimes(2);
+    expect(selectIsPreview(usePlayerStore.getState())).toBe(false);
   });
 });

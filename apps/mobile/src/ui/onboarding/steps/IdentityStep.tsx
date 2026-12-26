@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
-  Animated,
   Image,
+  Platform,
   Pressable,
   ScrollView,
   TextInput,
@@ -10,8 +10,6 @@ import {
 } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import { Text } from '../../components/Text';
-import { PrimaryButton } from '../../components/Buttons';
-import { ProfileAvatar } from '../../components/ProfileAvatar';
 import { toast } from '../../components/Overlays';
 import { colors, radii, spacing } from '../../theme';
 import {
@@ -30,19 +28,20 @@ import {
 } from '../../../features/onboarding/onboardingModel';
 import { useOnboardingStore } from '../../../features/onboarding/onboardingStore';
 import { nativeBridge } from '../../../services/native';
+import { BigButton, Footer, Rise, Springy, StepTitle } from '../parts';
+import { RecordTouchArea, useRecordStage } from '../RecordContext';
+import { StepScroll } from '../StepScroll';
+
+const AVATAR_SIZE = 56;
 
 /**
- * Step 2: the local identity. Reuses the profile store's avatar presets,
+ * The local identity; the chosen face becomes the record's label. Reuses the profile store's avatar presets,
  * validation rules and the native photo picker - no second profile model and
  * no server call (there is nothing to check availability against).
  */
-export function IdentityStep({
-  reduceMotion,
-  onNext,
-}: {
-  reduceMotion: boolean;
-  onNext: () => void;
-}) {
+export function IdentityStep({ onNext }: { onNext: () => void }) {
+  const { stage } = useRecordStage();
+  const place = stage.places.identity;
   const initialDraft = useOnboardingStore.getState().record?.draft ?? emptyOnboardingDraft();
   const [username, setUsername] = useState(initialDraft.username);
   const [displayName, setDisplayName] = useState(initialDraft.displayName);
@@ -52,8 +51,6 @@ export function IdentityStep({
   const [errors, setErrors] = useState<IdentityDraftErrors>({});
 
   const displayNameRef = useRef<TextInput>(null);
-  const [avatarOpacity] = useState(() => new Animated.Value(1));
-  const avatarKey = useRef(customAvatarUri.trim() || avatarId);
 
   const trimmedCustomUri = customAvatarUri.trim();
   const customUriInvalid = trimmedCustomUri.length > 0 && !isValidAvatarUrl(trimmedCustomUri);
@@ -61,20 +58,6 @@ export function IdentityStep({
   const commit = (patch: Partial<OnboardingDraft>) => {
     useOnboardingStore.getState().updateDraft(patch);
   };
-
-  // Smooth avatar preview updates; skipped entirely when motion is reduced.
-  useEffect(() => {
-    const nextKey = trimmedCustomUri || avatarId;
-    if (avatarKey.current === nextKey) return;
-    avatarKey.current = nextKey;
-    if (reduceMotion) return;
-    avatarOpacity.setValue(0);
-    Animated.timing(avatarOpacity, {
-      toValue: 1,
-      duration: 180,
-      useNativeDriver: true,
-    }).start();
-  }, [avatarId, trimmedCustomUri, reduceMotion, avatarOpacity]);
 
   const selectPreset = (presetId: string) => {
     setAvatarId(presetId);
@@ -122,216 +105,177 @@ export function IdentityStep({
 
   return (
     <View style={{ flex: 1 }}>
-      <ScrollView
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{
-          paddingHorizontal: spacing.lg,
-          paddingTop: spacing.md,
-          paddingBottom: spacing.lg,
-        }}
-      >
-        <Text style={{ fontSize: 30, lineHeight: 36, fontWeight: '800', letterSpacing: -0.8 }}>
-          Make it yours
-        </Text>
-        <Text
-          variant="body"
-          color="textSecondary"
-          style={{ marginTop: 6, marginBottom: spacing.lg }}
-        >
-          The name and face your music knows you by.
-        </Text>
+      <StepScroll>
+        <RecordTouchArea centre={place} style={{ height: place.diameter + spacing.lg }} />
+        <Rise style={{ paddingHorizontal: spacing.lg }}>
+          <StepTitle
+            title="Make it yours"
+            body="Pick a face for the label and a name to go with it."
+          />
+        </Rise>
 
-        {/* Avatar preview + photo picker */}
-        <View style={{ alignItems: 'center', marginBottom: spacing.md }}>
-          <View style={{ position: 'relative' }}>
-            <Animated.View style={{ opacity: avatarOpacity }}>
-              <ProfileAvatar
-                size={104}
-                borderWidth={2}
-                borderColor={colors.accent}
-                avatarId={avatarId}
-                customAvatarUri={trimmedCustomUri}
-              />
-            </Animated.View>
-            <Pressable
-              onPress={() => void handlePickPhoto()}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel="Choose profile photo"
-              style={({ pressed }) => ({
-                position: 'absolute',
-                bottom: 0,
-                right: 0,
-                width: 32,
-                height: 32,
-                borderRadius: 16,
-                backgroundColor: colors.accent,
-                borderWidth: 2,
-                borderColor: colors.background,
-                alignItems: 'center',
-                justifyContent: 'center',
-                opacity: pressed ? 0.8 : 1,
-              })}
-            >
-              <Ionicons name="camera" size={16} color={colors.onAccent} />
-            </Pressable>
-          </View>
-        </View>
-
-        {/* Presets reuse the profile store's catalog */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={{ gap: spacing.sm, paddingBottom: spacing.xs }}
-        >
-          {AVATAR_PRESETS.map((preset) => {
-            const selected = !trimmedCustomUri && preset.id === avatarId;
-            return (
-              <Pressable
-                key={preset.id}
-                onPress={() => selectPreset(preset.id)}
-                accessibilityRole="button"
-                accessibilityLabel={`Avatar ${preset.name}`}
-                accessibilityState={{ selected }}
-                style={({ pressed }) => ({ opacity: pressed ? 0.8 : 1 })}
-              >
-                <Image
-                  source={{ uri: preset.url }}
-                  style={{
-                    width: 54,
-                    height: 54,
-                    borderRadius: 27,
-                    backgroundColor: preset.backgroundColor,
-                    borderWidth: selected ? 2 : 1,
-                    borderColor: selected ? colors.accent : colors.borderSoft,
-                  }}
-                />
-              </Pressable>
-            );
-          })}
-          <Pressable
-            onPress={() => setShowUrlInput((previous) => !previous)}
-            accessibilityRole="button"
-            accessibilityLabel="Use an image link"
-            style={({ pressed }) => ({
-              width: 54,
-              height: 54,
-              borderRadius: 27,
-              backgroundColor: colors.card,
-              borderWidth: showUrlInput ? 2 : 1,
-              borderColor: showUrlInput ? colors.accent : colors.borderSoft,
-              alignItems: 'center',
-              justifyContent: 'center',
-              opacity: pressed ? 0.75 : 1,
-            })}
+        <Rise delay={90}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{
+              gap: spacing.sm,
+              paddingHorizontal: spacing.lg,
+              paddingVertical: spacing.md,
+            }}
           >
-            <Ionicons name="link-outline" size={20} color={colors.textMuted} />
-          </Pressable>
-        </ScrollView>
-
-        {showUrlInput ? (
-          <View style={{ marginTop: spacing.sm }}>
-            <View
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: spacing.xs,
-                backgroundColor: colors.card,
-                borderRadius: radii.md,
-                borderWidth: 1,
-                borderColor: customUriInvalid ? colors.error : colors.borderSoft,
-                paddingHorizontal: spacing.md,
-                paddingVertical: spacing.sm,
-              }}
-            >
-              <TextInput
-                value={customAvatarUri}
-                onChangeText={(value) => {
-                  setCustomAvatarUri(value);
-                  commit({ customAvatarUri: value.trim() || undefined });
-                }}
-                placeholder="https://example.com/avatar.jpg"
-                placeholderTextColor={colors.textMuted}
-                autoCapitalize="none"
-                autoCorrect={false}
-                keyboardType="url"
-                accessibilityLabel="Profile image link"
-                style={{ flex: 1, color: colors.text, fontSize: 14, padding: 0 }}
-              />
-              {customAvatarUri ? (
-                <Pressable
-                  onPress={() => {
-                    setCustomAvatarUri('');
-                    commit({ customAvatarUri: undefined });
-                  }}
-                  hitSlop={8}
-                  accessibilityRole="button"
-                  accessibilityLabel="Clear image link"
+            <Springy onPress={() => void handlePickPhoto()} label="Choose your own photo">
+              <Disc selected={Boolean(trimmedCustomUri)}>
+                <Ionicons name="camera" size={22} color={colors.text} />
+              </Disc>
+            </Springy>
+            {AVATAR_PRESETS.map((preset) => {
+              const selected = !trimmedCustomUri && preset.id === avatarId;
+              return (
+                <Springy
+                  key={preset.id}
+                  onPress={() => selectPreset(preset.id)}
+                  label={`Picture ${preset.name}`}
+                  state={{ selected }}
                 >
-                  <Ionicons name="close-circle" size={18} color={colors.textMuted} />
-                </Pressable>
+                  <Disc selected={selected}>
+                    <Image
+                      source={{ uri: preset.url }}
+                      style={{
+                        width: AVATAR_SIZE - 8,
+                        height: AVATAR_SIZE - 8,
+                        borderRadius: AVATAR_SIZE / 2,
+                        backgroundColor: preset.backgroundColor,
+                      }}
+                    />
+                  </Disc>
+                </Springy>
+              );
+            })}
+            <Springy
+              onPress={() => setShowUrlInput((previous) => !previous)}
+              label="Use an image link"
+              state={{ expanded: showUrlInput }}
+            >
+              <Disc selected={false}>
+                <Ionicons name="link-outline" size={22} color={colors.text} />
+              </Disc>
+            </Springy>
+          </ScrollView>
+        </Rise>
+
+        <Rise delay={170} style={{ paddingHorizontal: spacing.lg }}>
+          {showUrlInput ? (
+            <View style={{ marginBottom: spacing.md }}>
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: spacing.xs,
+                  backgroundColor: colors.card,
+                  borderRadius: radii.md,
+                  borderWidth: 1,
+                  borderColor: customUriInvalid ? colors.error : colors.borderSoft,
+                  paddingHorizontal: spacing.md,
+                  paddingVertical: spacing.sm,
+                }}
+              >
+                <TextInput
+                  value={customAvatarUri}
+                  onChangeText={(value) => {
+                    setCustomAvatarUri(value);
+                    commit({ customAvatarUri: value.trim() || undefined });
+                  }}
+                  placeholder="https://example.com/avatar.jpg"
+                  placeholderTextColor={colors.textMuted}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  keyboardType="url"
+                  accessibilityLabel="Profile image link"
+                  style={{ flex: 1, color: colors.text, fontSize: 14, padding: 0 }}
+                />
+                {customAvatarUri ? (
+                  <Pressable
+                    onPress={() => {
+                      setCustomAvatarUri('');
+                      commit({ customAvatarUri: undefined });
+                    }}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel="Clear image link"
+                  >
+                    <Ionicons name="close-circle" size={18} color={colors.textMuted} />
+                  </Pressable>
+                ) : null}
+              </View>
+              {customUriInvalid ? (
+                <Text variant="caption" style={{ color: colors.error, marginTop: 4 }}>
+                  Must start with http://, https://, or file://
+                </Text>
               ) : null}
             </View>
-            {customUriInvalid ? (
-              <Text variant="caption" style={{ color: colors.error, marginTop: 4 }}>
-                Must start with http://, https://, or file://
-              </Text>
-            ) : null}
-          </View>
-        ) : null}
+          ) : null}
 
-        <View style={{ height: spacing.lg }} />
+          <IdentityField
+            label="Username"
+            value={username}
+            onChangeText={(value) => {
+              setUsername(value.slice(0, MAX_USERNAME_LENGTH));
+              if (errors.username) setErrors((previous) => ({ ...previous, username: undefined }));
+              commit({ username: value.slice(0, MAX_USERNAME_LENGTH) });
+            }}
+            placeholder="your_handle"
+            prefix="@"
+            maxLength={MAX_USERNAME_LENGTH}
+            error={errors.username}
+            helper="Letters, numbers and underscores."
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="next"
+            onSubmitEditing={() => displayNameRef.current?.focus()}
+          />
 
-        <IdentityField
-          label="Username"
-          value={username}
-          onChangeText={(value) => {
-            setUsername(value.slice(0, MAX_USERNAME_LENGTH));
-            if (errors.username) setErrors((previous) => ({ ...previous, username: undefined }));
-            commit({ username: value.slice(0, MAX_USERNAME_LENGTH) });
-          }}
-          placeholder="your_handle"
-          maxLength={MAX_USERNAME_LENGTH}
-          error={errors.username}
-          helper="Letters, numbers and underscores. Shown as @username."
-          autoCapitalize="none"
-          autoCorrect={false}
-          returnKeyType="next"
-          onSubmitEditing={() => displayNameRef.current?.focus()}
-        />
+          <IdentityField
+            label="Name (optional)"
+            value={displayName}
+            onChangeText={(value) => {
+              setDisplayName(value.slice(0, MAX_DISPLAY_NAME_LENGTH));
+              if (errors.displayName)
+                setErrors((previous) => ({ ...previous, displayName: undefined }));
+              commit({ displayName: value.slice(0, MAX_DISPLAY_NAME_LENGTH) });
+            }}
+            placeholder="Your name"
+            maxLength={MAX_DISPLAY_NAME_LENGTH}
+            error={errors.displayName}
+            inputRef={displayNameRef}
+            returnKeyType="done"
+            onSubmitEditing={handleNext}
+          />
+        </Rise>
+      </StepScroll>
 
-        <IdentityField
-          label="Display name"
-          value={displayName}
-          onChangeText={(value) => {
-            setDisplayName(value.slice(0, MAX_DISPLAY_NAME_LENGTH));
-            if (errors.displayName)
-              setErrors((previous) => ({ ...previous, displayName: undefined }));
-            commit({ displayName: value.slice(0, MAX_DISPLAY_NAME_LENGTH) });
-          }}
-          placeholder="Your name"
-          maxLength={MAX_DISPLAY_NAME_LENGTH}
-          error={errors.displayName}
-          helper="Optional. Shown above your username."
-          inputRef={displayNameRef}
-          returnKeyType="done"
-          onSubmitEditing={handleNext}
-        />
-      </ScrollView>
+      <Footer>
+        <BigButton label="Continue" onPress={handleNext} />
+      </Footer>
+    </View>
+  );
+}
 
-      <View
-        style={{
-          paddingHorizontal: spacing.lg,
-          paddingTop: spacing.sm,
-          gap: spacing.xs,
-        }}
-      >
-        <PrimaryButton label="Continue" icon="arrow-forward" onPress={handleNext} />
-        <Text variant="caption" align="center">
-          You can change this later in your profile.
-        </Text>
-      </View>
+function Disc({ selected, children }: { selected: boolean; children: ReactNode }) {
+  return (
+    <View
+      style={{
+        width: AVATAR_SIZE,
+        height: AVATAR_SIZE,
+        borderRadius: AVATAR_SIZE / 2,
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderWidth: 3,
+        borderColor: selected ? colors.accent : 'transparent',
+        backgroundColor: 'rgba(255,255,255,0.08)',
+      }}
+    >
+      {children}
     </View>
   );
 }
@@ -344,6 +288,7 @@ function IdentityField({
   maxLength,
   error,
   helper,
+  prefix,
   inputRef,
   ...rest
 }: TextInputProps & {
@@ -353,55 +298,67 @@ function IdentityField({
   maxLength: number;
   error?: string;
   helper?: string;
+  prefix?: string;
   inputRef?: RefObject<TextInput>;
 }) {
+  const [focused, setFocused] = useState(false);
   return (
-    <View style={{ marginBottom: spacing.lg }}>
+    <View style={{ marginBottom: spacing.md }}>
       <View
         style={{
-          flexDirection: 'row',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          marginBottom: spacing.xs,
-        }}
-      >
-        <Text variant="caption" style={{ color: colors.textSecondary }}>
-          {label}
-        </Text>
-        <Text variant="caption" style={{ color: colors.textMuted }}>
-          {value.length}/{maxLength}
-        </Text>
-      </View>
-      <View
-        style={{
-          backgroundColor: colors.card,
-          borderRadius: radii.md,
-          borderWidth: 1,
-          borderColor: error ? colors.error : colors.borderSoft,
+          backgroundColor: 'rgba(255,255,255,0.08)',
+          borderRadius: radii.lg,
+          borderWidth: 2,
+          borderColor: error ? colors.error : focused ? colors.accent : 'transparent',
           paddingHorizontal: spacing.md,
-          paddingVertical: spacing.sm,
+          paddingTop: 9,
+          paddingBottom: 10,
         }}
       >
-        <TextInput
-          ref={inputRef}
-          value={value}
-          onChangeText={onChangeText}
-          placeholder={placeholder}
-          placeholderTextColor={colors.textMuted}
-          maxLength={maxLength}
-          accessibilityLabel={label}
-          selectionColor={colors.accent}
-          style={{ color: colors.text, fontSize: 15, fontWeight: '600', padding: 0 }}
-          {...rest}
-        />
+        <Text variant="small">{label}</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+          {prefix ? (
+            <Text
+              style={{ fontSize: 19, lineHeight: 25, fontWeight: '700', color: colors.textMuted }}
+            >
+              {prefix}
+            </Text>
+          ) : null}
+          <TextInput
+            ref={inputRef}
+            value={value}
+            onChangeText={onChangeText}
+            placeholder={placeholder}
+            placeholderTextColor={colors.textMuted}
+            maxLength={maxLength}
+            accessibilityLabel={label}
+            selectionColor={colors.accent}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            style={{
+              flex: 1,
+              color: colors.text,
+              fontSize: 19,
+              fontWeight: '700',
+              padding: 0,
+              // The field itself shows focus; browsers would add a second ring.
+              ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : null),
+            }}
+            {...rest}
+          />
+        </View>
       </View>
-      {error ? (
-        <Text variant="caption" style={{ color: colors.error, marginTop: 4 }}>
-          {error}
-        </Text>
-      ) : helper ? (
-        <Text variant="caption" style={{ marginTop: 4 }}>
-          {helper}
+      {error || helper ? (
+        <Text
+          variant="small"
+          accessibilityLiveRegion={error ? 'polite' : 'none'}
+          style={{
+            marginTop: 5,
+            marginLeft: 4,
+            color: error ? colors.error : colors.textSecondary,
+          }}
+        >
+          {error ?? helper}
         </Text>
       ) : null}
     </View>

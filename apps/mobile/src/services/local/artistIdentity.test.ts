@@ -9,6 +9,12 @@ describe('artistIdentity', () => {
     expect(areSameArtist(a, b)).toBe(true);
   });
 
+  it('never merges two artists the same provider lists separately', () => {
+    const star = { name: 'Rihanna', providerIds: { deezer: '564' } };
+    const namesake = { name: 'Rihanna', providerIds: { deezer: '99887' } };
+    expect(areSameArtist(star, namesake)).toBe(false);
+  });
+
   it('matches artists with shared external URLs', () => {
     const a = {
       name: 'Radiohead',

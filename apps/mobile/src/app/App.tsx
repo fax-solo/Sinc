@@ -7,6 +7,7 @@ import { useUpdateStore } from '../features/updates/updateStore';
 import { initNotificationCenter } from '../features/notifications/notificationCenter';
 import { useApplyDisplayPreference } from '../features/display/useApplyDisplayPreference';
 import { playerService } from '../services/player/PlayerService';
+import { startStoredCopyCleanup } from '../services/library/storedCopies';
 import { initLiveLyricLine } from '../services/lyrics/liveLyricLine';
 import { initAutoBackup } from '../services/backup/backupService';
 import {
@@ -15,6 +16,8 @@ import {
   refreshAccessStatus,
   useTelemetryStore,
 } from '../services/telemetry/installLedger';
+
+const ENGINE_WARMUP_DELAY_MS = 6_000;
 
 /**
  * Root component. The app boots into the local profile immediately; the only
@@ -43,7 +46,12 @@ export default function App() {
     initLiveLyricLine();
     // Network/disk maintenance is not needed for the first frame: run it
     // after the initial render and interactions settle.
+    let stopCopyCleanup: (() => void) | undefined;
+    let engineTimer: ReturnType<typeof setTimeout> | undefined;
     const deferred = InteractionManager.runAfterInteractions(() => {
+      stopCopyCleanup = startStoredCopyCleanup();
+      // Starting the tool is heavy: let the first screen load first.
+      engineTimer = setTimeout(() => void playerService.warmEngine(), ENGINE_WARMUP_DELAY_MS);
       void useUpdateStore.getState().check();
       // Offline-first install ledger: records locally, syncs only when the user
       // opted in and an endpoint is configured.
@@ -59,6 +67,8 @@ export default function App() {
     });
     return () => {
       deferred.cancel();
+      stopCopyCleanup?.();
+      clearTimeout(engineTimer);
       subscription.remove();
     };
   }, []);

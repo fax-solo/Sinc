@@ -83,3 +83,22 @@ describe('cross-entity Top Result', () => {
     expect(result?.type).toBe('artist');
   });
 });
+
+describe('selectTopResult with popularity', () => {
+  it('prefers a famous unfinished name over an unknown complete one', () => {
+    const top = selectTopResult([
+      { type: 'track', id: 't', title: 'Ade', score: 130, prominence: 0.1 },
+      { type: 'artist', id: 'a', title: 'Adele', score: 85, relevance: 0.9, prominence: 0.95 },
+    ]);
+    expect(top?.title).toBe('Adele');
+  });
+
+  it('decides between two close candidates when both popularities are known', () => {
+    const candidates = [
+      { type: 'track' as const, id: 't', title: 'Halo', score: 130, prominence: 0.9 },
+      { type: 'artist' as const, id: 'a', title: 'Halo', score: 100, prominence: 0.85 },
+    ];
+    expect(selectTopResult(candidates)?.type).toBe('track');
+    expect(selectTopResult(candidates.map(({ prominence: _p, ...rest }) => rest))).toBeNull();
+  });
+});
