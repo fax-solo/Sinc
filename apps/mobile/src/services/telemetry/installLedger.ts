@@ -4,7 +4,8 @@
  * Keeps a random installation id, app version changes and daily opens in a
  * local queue, then syncs them to the developer's endpoint when one is
  * configured. The queue survives offline periods; failed batches stay queued
- * for the next attempt.
+ * for the next attempt. Always on: InstallNoticeHost tells everyone once what is
+ * sent, and Settings > Security repeats it.
  *
  * Never collected: listening history, search text, file names, location,
  * contacts or playback content. Only the install id, app version, the
@@ -49,7 +50,8 @@ interface TelemetryUiState {
 
 const QUEUE_MAX = 200;
 const BATCH_SIZE = 50;
-const STATUS_TTL_MS = 12 * 60 * 60 * 1000;
+/** How long a new block can take to reach a phone that is in use. */
+const STATUS_TTL_MS = 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 8000;
 
 /** Trimmed endpoint without a trailing slash; empty disables the feature. */
@@ -216,7 +218,7 @@ export async function flushTelemetry(): Promise<boolean> {
   }
 }
 
-/** Fetches the developer blocklist (cached for 12 hours unless forced). */
+/** Fetches the developer blocklist (cached for an hour unless forced). */
 export async function refreshAccessStatus(force = false): Promise<void> {
   const state = ensure();
   if (!isTelemetryConfigured()) return;
@@ -240,9 +242,21 @@ export async function refreshAccessStatus(force = false): Promise<void> {
   }
 }
 
+/** True until the listener has read what is sent. */
+export function installNoticePending(): boolean {
+  return (
+    isTelemetryConfigured() && storage.getObject<boolean>(STORAGE_KEYS.INSTALL_NOTICE) !== true
+  );
+}
+
+export function markInstallNoticeRead(): void {
+  storage.setObject(STORAGE_KEYS.INSTALL_NOTICE, true);
+}
+
 /** Test isolation: clears persisted telemetry and resets the UI store. */
 export function resetTelemetryForTests(): void {
   storage.remove(STORAGE_KEYS.TELEMETRY);
+  storage.remove(STORAGE_KEYS.INSTALL_NOTICE);
   useTelemetryStore.setState({
     blocked: false,
     blockReason: null,

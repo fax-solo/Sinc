@@ -108,6 +108,7 @@ export const STORAGE_KEYS = {
   LISTENING_JOURNAL: 'sinc.listeningJournal',
   SPOTIFY_MATCH_CACHE: 'sinc.spotifyMatchCache',
   TELEMETRY: 'sinc.telemetry',
+  INSTALL_NOTICE: 'sinc.telemetry.noticeRead',
   RESTORE_PROMPT_DISMISSED: 'sinc.restorePromptDismissed',
   DISPLAY_PREFS: 'sinc.displayPrefs',
 } as const;

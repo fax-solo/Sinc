@@ -14,7 +14,8 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
-    include: ['src/**/*.test.ts'],
+    // The Cloudflare Workers have no package of their own.
+    include: ['src/**/*.test.ts', '../../infra/**/*.test.ts'],
     setupFiles: ['src/test/noNetwork.ts'],
   },
 });

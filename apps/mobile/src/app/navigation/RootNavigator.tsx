@@ -31,6 +31,7 @@ import { AddSongsScreen } from '../../ui/screens/AddSongsScreen';
 import { SongMenuHost } from '../../ui/songMenu/SongMenuHost';
 import { ToastHost } from '../../ui/components/Overlays';
 import { RestorePromptHost } from '../../ui/components/RestorePromptHost';
+import { InstallNoticeHost } from '../../ui/components/InstallNoticeHost';
 import { OnboardingGate } from '../../ui/onboarding/OnboardingGate';
 import { navigationRef } from '../../ui/navigation/navigation';
 import { linking } from './linking';
@@ -53,6 +54,7 @@ function LockGate({ children }: { children: ReactNode }) {
       <View style={{ flex: 1 }}>{children}</View>
       <ToastHost />
       <RestorePromptHost />
+      <InstallNoticeHost />
       {needsLock ? (
         <View pointerEvents="auto" style={styles.overlay}>
           <LockScreen />

@@ -23,7 +23,7 @@ export const config = {
   // The shared secret is deliberately NOT stored: it is only for signed /
   // authenticated flows (e.g. scrobbling) and must never ship in the client.
   lastFmApiKey: 'b44525f3072e366e99ffd2f03e3a3c6f',
-  // Optional zero-cost install diagnostics. Empty = feature disabled.
+  // Zero-cost install diagnostics and blocklist. Empty = feature disabled.
   // Point this at the deployed telemetry Worker, e.g.
   // 'https://sinc-telemetry.<account>.workers.dev'.
   telemetryEndpoint: 'https://sinc-telemetry.faxsolo2214.workers.dev',

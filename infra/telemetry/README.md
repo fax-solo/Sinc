@@ -4,10 +4,9 @@ Zero-cost install diagnostics for the Sinc Android app: a Cloudflare Worker in
 front of a D1 database, plus a small admin dashboard. No VPS, no server to
 maintain.
 
-The app is fully offline. It only talks to this Worker when **both**:
-
-1. the user enables **Install diagnostics** in Settings, and
-2. the app build has `config.telemetryEndpoint` set.
+Every online install reports here when the build has `config.telemetryEndpoint`
+set. It cannot be switched off, so any install can be blocked. The app says this
+in a one-time notice and in Settings > Security.
 
 ## What is collected
 
@@ -18,9 +17,8 @@ The app is fully offline. It only talks to this Worker when **both**:
 Never collected: listening history, search text, downloaded file names, lyrics,
 location, contacts or playback content.
 
-Opting out deletes the queued events on the device. The dashboard can block an
-install id; blocked apps show an "Access disabled" screen the next time they can
-reach this Worker. Blocking is advisory for a sideloaded offline APK – it cannot
+The dashboard can block an install id. A blocked app shows "You have been blocked"
+at its next check: when it is opened or brought back, at most once an hour. Blocking is advisory for a sideloaded offline APK – it cannot
 stop someone who stays offline or reinstalls.
 
 ## Deploy (free tier)
@@ -35,7 +33,7 @@ wrangler d1 create sinc-telemetry
 # 2. Apply the schema
 wrangler d1 execute sinc-telemetry --file=schema.sql --remote
 
-# 3. Admin token for the dashboard (choose a long random value)
+# 3. Admin token for the dashboard (long and random, e.g. from a password manager)
 wrangler secret put ADMIN_TOKEN
 
 # 4. Deploy
@@ -49,11 +47,16 @@ Then set the endpoint in the app:
 telemetryEndpoint: 'https://sinc-telemetry.<your-subdomain>.workers.dev',
 ```
 
-Rebuild the APK. Nothing is sent until a user enables the toggle.
+Rebuild the APK.
 
 ## Dashboard
 
-Open `https://<worker-url>/admin`, paste the admin token, and you get:
+Open `https://<worker-url>/admin` and sign in with the admin token. It becomes a
+7-day cookie that page scripts cannot read; the token itself is never stored in
+the browser. Five wrong tries lock that address out for 15 minutes. To sign out
+every device, change the token with `wrangler secret put ADMIN_TOKEN`.
+
+You get:
 
 - one row per install id: username, app version, last seen, blocked state
 - **Block / Unblock** per install (the app re-checks at launch and on foreground)
@@ -66,8 +69,11 @@ Open `https://<worker-url>/admin`, paste the admin token, and you get:
 | POST   | `/events`            | none (install id) | App sync batch                   |
 | GET    | `/status?installId=` | none              | Blocklist verdict                |
 | GET    | `/admin`             | none              | Dashboard page                   |
-| GET    | `/admin/installs`    | Bearer            | List installs                    |
-| POST   | `/admin/block`       | Bearer            | `{ installId, blocked, reason }` |
+| POST   | `/admin/login`       | admin token       | Start a session                  |
+| POST   | `/admin/logout`      | none              | End it                           |
+| GET    | `/admin/installs`    | session           | List installs                    |
+| GET    | `/admin/stats`       | session           | Totals and charts                |
+| POST   | `/admin/block`       | session           | `{ installId, blocked, reason }` |
 | GET    | `/health`            | none              | Health check                     |
 
 ## Free-tier notes
@@ -76,9 +82,19 @@ At a hobby app's scale this fits comfortably in Cloudflare's free Workers + D1
 allowance. If it ever grows, add rate limiting (Workers KV / D1 counters) and a
 retention job (`DELETE FROM events WHERE received_at < ...`).
 
+## Updating an existing deployment
+
+Apply the schema first (it only adds what is missing), then deploy:
+
+```bash
+npx wrangler d1 execute sinc-telemetry --file=schema.sql --remote
+npx wrangler deploy
+```
+
 ## Limits worth knowing
 
-- An install id changes after a full uninstall/reinstall or clearing app data.
+- An install id changes after a full uninstall/reinstall or clearing app data, which
+  also gets around a block. Only real accounts can prevent that.
 - Usernames are self-declared and can be empty or fake.
 - Devices that never connect stay invisible forever.
 - A block cannot be enforced on an offline, already-installed APK.

@@ -1,35 +1,23 @@
 /**
  * Sinc install diagnostics endpoint.
  *
- * Cloudflare Worker + D1: no VPS, free tier. The app is fully offline and
- * only calls this when the user enables "Install diagnostics" AND the app
- * build has a telemetry endpoint configured.
+ * Cloudflare Worker + D1: no VPS, free tier. Every online install reports here;
+ * the app tells people so in a notice and in Settings.
  *
  * Routes:
  *   POST /events            app sync (install id, username, version, events)
  *   GET  /status            blocklist verdict for one install id
- *   GET  /admin             dashboard page (data calls need the admin token)
- *   GET  /admin/installs    list installs (Bearer ADMIN_TOKEN)
- *   POST /admin/block      block/unblock one install (Bearer ADMIN_TOKEN)
+ *   GET  /admin             dashboard page (its data needs a signed-in session)
+ *   POST /admin/login       exchange ADMIN_TOKEN for a session cookie
+ *   POST /admin/logout
+ *   GET  /admin/installs    list installs (session)
+ *   GET  /admin/stats       totals and charts (session)
+ *   POST /admin/block       block/unblock one install (session)
  *   GET  /health
  */
+import { hasSession, signedOutCookie, signIn } from './adminSession';
+import type { D1Database, D1PreparedStatement } from './d1';
 import { DASHBOARD_HTML } from './dashboard';
-
-interface D1Result<T> {
-  results?: T[];
-}
-
-interface D1PreparedStatement {
-  bind(...values: unknown[]): D1PreparedStatement;
-  run(): Promise<unknown>;
-  all<T = unknown>(): Promise<D1Result<T>>;
-  first<T = unknown>(): Promise<T | null>;
-}
-
-interface D1Database {
-  prepare(query: string): D1PreparedStatement;
-  batch(statements: D1PreparedStatement[]): Promise<unknown>;
-}
 
 export interface Env {
   DB: D1Database;
@@ -67,10 +55,62 @@ function text(value: unknown, max: number): string | null {
   return trimmed ? trimmed.slice(0, max) : null;
 }
 
-function authorized(request: Request, env: Env): boolean {
-  if (!env.ADMIN_TOKEN) return false;
-  const header = request.headers.get('authorization') ?? '';
-  return header === `Bearer ${env.ADMIN_TOKEN}`;
+/** Other sites can neither read the dashboard nor act through it. */
+function sameOrigin(request: Request, url: URL): boolean {
+  return request.headers.get('origin') === url.origin;
+}
+
+async function handleLogin(request: Request, env: Env): Promise<Response> {
+  const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+  const attempt = text(body?.token, 512) ?? '';
+  const result = await signIn(request, env.DB, env.ADMIN_TOKEN, attempt);
+  if (!result.ok) {
+    return json(
+      { error: result.status === 429 ? 'Too many tries. Wait 15 minutes.' : 'Wrong token' },
+      result.status
+    );
+  }
+  const response = json({ ok: true });
+  response.headers.set('set-cookie', result.cookie);
+  return response;
+}
+
+function handleLogout(): Response {
+  const response = json({ ok: true });
+  response.headers.set('set-cookie', signedOutCookie);
+  return response;
+}
+
+function dashboard(): Response {
+  const nonce = crypto.randomUUID();
+  return new Response(DASHBOARD_HTML.replaceAll('__NONCE__', nonce), {
+    headers: {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      'content-security-policy':
+        `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; ` +
+        "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'referrer-policy': 'no-referrer',
+      'x-robots-tag': 'noindex',
+    },
+  });
+}
+
+async function handleAdmin(request: Request, url: URL, env: Env): Promise<Response> {
+  const route = `${request.method} ${url.pathname}`;
+  if (route === 'GET /admin') return dashboard();
+  if (request.method === 'POST' && !sameOrigin(request, url)) {
+    return json({ error: 'Forbidden' }, 403);
+  }
+  if (route === 'POST /admin/login') return handleLogin(request, env);
+  if (route === 'POST /admin/logout') return handleLogout();
+  if (!(await hasSession(request, env.ADMIN_TOKEN))) return json({ error: 'Unauthorized' }, 401);
+  if (route === 'GET /admin/installs') return handleInstalls(env);
+  if (route === 'GET /admin/stats') return handleStats(env);
+  if (route === 'POST /admin/block') return handleBlock(request, env);
+  return json({ error: 'Not found' }, 404);
 }
 
 async function handleEvents(request: Request, env: Env): Promise<Response> {
@@ -128,8 +168,7 @@ async function handleStatus(url: URL, env: Env): Promise<Response> {
   });
 }
 
-async function handleInstalls(request: Request, env: Env): Promise<Response> {
-  if (!authorized(request, env)) return json({ error: 'Unauthorized' }, 401);
+async function handleInstalls(env: Env): Promise<Response> {
   const rows = await env.DB.prepare(
     `SELECT i.install_id, i.username, i.app_version, i.first_seen, i.last_seen,
             i.blocked, i.block_reason,
@@ -157,8 +196,7 @@ interface VersionRow {
   count: number;
 }
 
-async function handleStats(request: Request, env: Env): Promise<Response> {
-  if (!authorized(request, env)) return json({ error: 'Unauthorized' }, 401);
+async function handleStats(env: Env): Promise<Response> {
   const now = Date.now();
   const since = now - 30 * 24 * 60 * 60 * 1000;
   const activeSince = now - 7 * 24 * 60 * 60 * 1000;
@@ -208,7 +246,6 @@ async function handleStats(request: Request, env: Env): Promise<Response> {
 }
 
 async function handleBlock(request: Request, env: Env): Promise<Response> {
-  if (!authorized(request, env)) return json({ error: 'Unauthorized' }, 401);
   const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   const installId = text(body?.installId, 128);
   if (!installId) return json({ error: 'invalid installId' }, 400);
@@ -230,27 +267,17 @@ export default {
       if (request.method === 'GET' && url.pathname === '/status') {
         return await handleStatus(url, env);
       }
-      if (request.method === 'GET' && url.pathname === '/admin') {
-        return new Response(DASHBOARD_HTML, {
-          headers: { 'content-type': 'text/html; charset=utf-8' },
-        });
-      }
-      if (request.method === 'GET' && url.pathname === '/admin/installs') {
-        return await handleInstalls(request, env);
-      }
-      if (request.method === 'GET' && url.pathname === '/admin/stats') {
-        return await handleStats(request, env);
-      }
-      if (request.method === 'POST' && url.pathname === '/admin/block') {
-        return await handleBlock(request, env);
+      if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) {
+        return await handleAdmin(request, url, env);
       }
       if (request.method === 'GET' && url.pathname === '/health') {
         return json({ ok: true });
       }
       return json({ error: 'Not found' }, 404);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Server error';
-      return json({ error: message }, 500);
+      // Details stay in the Worker log: they can describe the database.
+      console.error(error);
+      return json({ error: 'Server error' }, 500);
     }
   },
 };

@@ -1,0 +1,6 @@
+# Public pages behind the links people share from Sinc.
+# The name is part of every link: keep it equal to SHARE_HOST in
+# apps/mobile/src/utils/share.ts and to the host in AndroidManifest.xml.
+name = "sinc"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"

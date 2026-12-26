@@ -46,7 +46,7 @@
             <action android:name="android.intent.action.VIEW" />
             <category android:name="android.intent.category.DEFAULT" />
             <category android:name="android.intent.category.BROWSABLE" />
-            <data android:scheme="https" android:host="sinc.app" />
+            <data android:scheme="https" android:host="sinc.faxsolo2214.workers.dev" />
         </intent-filter>
         <intent-filter>
             <action android:name="android.intent.action.VIEW" />

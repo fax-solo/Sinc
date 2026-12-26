@@ -53,8 +53,7 @@ export default function App() {
       // Starting the tool is heavy: let the first screen load first.
       engineTimer = setTimeout(() => void playerService.warmEngine(), ENGINE_WARMUP_DELAY_MS);
       void useUpdateStore.getState().check();
-      // Offline-first install ledger: records locally, syncs only when the user
-      // opted in and an endpoint is configured.
+      // Offline-first install ledger: records locally, syncs when online.
       void initializeTelemetry();
     });
     const subscription = AppState.addEventListener('change', (state) => {

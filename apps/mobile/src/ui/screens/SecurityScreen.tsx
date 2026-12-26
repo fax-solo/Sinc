@@ -329,8 +329,8 @@ export function SecurityScreen() {
           />
           <SettingsRow
             icon="shield-half-outline"
-            title="Install diagnostics"
-            detail="Sinc shares a random install id, app version and your profile name with the developer to keep releases healthy and block abusive installs. No listening history, searches or files are sent."
+            title="Install information"
+            detail="Always on. The developer gets a random install id, your app version, when you open Sinc and your profile username, and can block an install that is misused. Never your listening, searches or files."
           />
         </SettingsGroup>
       </SettingsPage>

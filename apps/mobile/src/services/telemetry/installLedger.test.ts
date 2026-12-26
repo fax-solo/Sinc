@@ -5,7 +5,9 @@ import { useProfileStore } from '../../features/profile/profileStore';
 import {
   flushTelemetry,
   initializeTelemetry,
+  installNoticePending,
   isTelemetryConfigured,
+  markInstallNoticeRead,
   refreshAccessStatus,
   resetTelemetryForTests,
   useTelemetryStore,
@@ -111,5 +113,30 @@ describe('install ledger', () => {
     const calls = mock.mock.calls.length;
     await refreshAccessStatus(); // still cached
     expect(mock.mock.calls.length).toBe(calls);
+  });
+
+  it('checks for a block again after an hour', async () => {
+    vi.useFakeTimers();
+    try {
+      const mock = fetchMock();
+      await refreshAccessStatus();
+      vi.advanceTimersByTime(59 * 60 * 1000);
+      await refreshAccessStatus();
+      expect(mock).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(2 * 60 * 1000);
+      await refreshAccessStatus();
+      expect(mock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows the notice once, and only in builds that send something', () => {
+    expect(installNoticePending()).toBe(true);
+    markInstallNoticeRead();
+    expect(installNoticePending()).toBe(false);
+    resetTelemetryForTests();
+    setEndpoint('');
+    expect(installNoticePending()).toBe(false);
   });
 });

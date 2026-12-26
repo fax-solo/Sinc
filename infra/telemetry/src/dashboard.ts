@@ -11,7 +11,7 @@ export const DASHBOARD_HTML = `<!doctype html>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>Sinc · Installs</title>
-<style>
+<style nonce="__NONCE__">
   :root {
     color-scheme: dark;
     --bg: #050807;
@@ -101,12 +101,13 @@ export const DASHBOARD_HTML = `<!doctype html>
   <div>
     <div class="eyebrow">SINC · ADMIN</div>
     <h1>Install dashboard</h1>
-    <p class="sub">Anonymous installs, versions and the blocklist.</p>
+    <p class="sub">Installs, versions and the blocklist.</p>
   </div>
   <div class="tokenbar">
     <input id="token" type="password" placeholder="Admin token" autocomplete="off"/>
-    <button id="load" class="btn">Connect</button>
-    <span id="status">Not connected</span>
+    <button id="load" class="btn">Sign in</button>
+    <button id="logout" class="btn" hidden>Sign out</button>
+    <span id="status">Signed out</span>
   </div>
 </header>
 
@@ -152,24 +153,58 @@ export const DASHBOARD_HTML = `<!doctype html>
   Names are self-declared · install ids reset on reinstall · blocking is advisory for offline installs.
 </footer>
 
-<script>
+<script nonce="__NONCE__">
 (function () {
   var tokenInput = document.getElementById('token');
   var installsCache = [];
-  tokenInput.value = localStorage.getItem('sincAdminToken') || '';
+  var signedIn = false;
+  // Earlier versions kept the token here, where any script could read it.
+  localStorage.removeItem('sincAdminToken');
 
   function el(id) { return document.getElementById(id); }
   function setText(id, value) { el(id).textContent = String(value); }
 
   function api(path, options) {
-    options = options || {};
-    options.headers = Object.assign({}, options.headers, {
-      authorization: 'Bearer ' + tokenInput.value
-    });
     return fetch(path, options).then(function (response) {
-      if (!response.ok) throw new Error('HTTP ' + response.status);
-      return response.json();
+      return response.json().catch(function () { return {}; }).then(function (data) {
+        if (response.ok) return data;
+        var error = new Error(data.error || 'HTTP ' + response.status);
+        error.status = response.status;
+        throw error;
+      });
     });
+  }
+
+  function post(path, body) {
+    return api(path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body || {})
+    });
+  }
+
+  function setSignedIn(value) {
+    signedIn = value;
+    tokenInput.hidden = value;
+    el('load').textContent = value ? 'Refresh' : 'Sign in';
+    el('logout').hidden = !value;
+  }
+
+  function showError(error) {
+    if (error.status === 401) setSignedIn(false);
+    el('status').textContent = error.message;
+  }
+
+  function signIn() {
+    if (!tokenInput.value) {
+      el('status').textContent = 'Enter the admin token';
+      return;
+    }
+    el('status').textContent = 'Signing in...';
+    post('/admin/login', { token: tokenInput.value }).then(function () {
+      tokenInput.value = '';
+      load();
+    }).catch(showError);
   }
 
   function last30Days() {
@@ -297,15 +332,11 @@ export const DASHBOARD_HTML = `<!doctype html>
       button.textContent = install.blocked ? 'Unblock' : 'Block';
       button.onclick = function () {
         var reason = install.blocked ? '' : (window.prompt('Reason (optional)') || '');
-        api('/admin/block', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            installId: install.install_id,
-            blocked: !install.blocked,
-            reason: reason
-          })
-        }).then(load);
+        post('/admin/block', {
+          installId: install.install_id,
+          blocked: !install.blocked,
+          reason: reason
+        }).then(load).catch(showError);
       };
       action.appendChild(button);
       tr.appendChild(action);
@@ -323,31 +354,31 @@ export const DASHBOARD_HTML = `<!doctype html>
   }
 
   function load() {
-    if (!tokenInput.value) {
-      el('status').textContent = 'Enter the admin token';
-      return;
-    }
-    localStorage.setItem('sincAdminToken', tokenInput.value);
     el('status').textContent = 'Loading...';
     Promise.all([api('/admin/stats'), api('/admin/installs')]).then(function (results) {
+      setSignedIn(true);
       renderStats(results[0]);
       installsCache = results[1].installs || [];
       renderInstalls();
       el('status').textContent = 'Updated ' + new Date().toLocaleTimeString();
-    }).catch(function (error) {
-      el('status').textContent = error.message;
-    });
+    }).catch(showError);
   }
 
-  el('load').onclick = load;
+  el('load').onclick = function () { if (signedIn) load(); else signIn(); };
+  el('logout').onclick = function () {
+    // Reloading also clears the names from the page.
+    post('/admin/logout').then(function () { location.reload(); }).catch(showError);
+  };
   el('filter').addEventListener('input', renderInstalls);
   tokenInput.addEventListener('keydown', function (event) {
-    if (event.key === 'Enter') load();
+    if (event.key === 'Enter') signIn();
   });
   setInterval(function () {
-    if (tokenInput.value && document.visibilityState === 'visible') load();
+    if (signedIn && document.visibilityState === 'visible') load();
   }, 60000);
-  if (tokenInput.value) load();
+  api('/admin/stats').then(load).catch(function (error) {
+    if (error.status !== 401) showError(error);
+  });
 })();
 </script>
 </body>

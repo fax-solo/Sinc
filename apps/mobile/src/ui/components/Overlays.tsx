@@ -199,7 +199,8 @@ export function ConfirmDialog({
   title: string;
   message?: string;
   confirmLabel?: string;
-  cancelLabel?: string;
+  /** Null leaves one button, for something to read rather than decide. */
+  cancelLabel?: string | null;
   destructive?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -249,7 +250,9 @@ export function ConfirmDialog({
               onPress={onConfirm}
               variant={destructive ? 'danger' : 'primary'}
             />
-            <PrimaryButton label={cancelLabel} onPress={onCancel} variant="secondary" />
+            {cancelLabel ? (
+              <PrimaryButton label={cancelLabel} onPress={onCancel} variant="secondary" />
+            ) : null}
           </View>
         </SlideUp>
       </View>

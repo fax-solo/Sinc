@@ -24,3 +24,10 @@ CREATE TABLE IF NOT EXISTS events (
 
 CREATE INDEX IF NOT EXISTS idx_events_install ON events (install_id);
 CREATE INDEX IF NOT EXISTS idx_events_at ON events (at DESC);
+
+-- Wrong admin sign-ins, to slow down guessing.
+CREATE TABLE IF NOT EXISTS admin_attempts (
+  address  TEXT PRIMARY KEY,
+  failures INTEGER NOT NULL,
+  since    INTEGER NOT NULL
+);

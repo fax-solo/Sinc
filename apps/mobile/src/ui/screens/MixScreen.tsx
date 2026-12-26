@@ -156,6 +156,9 @@ export function MixScreen({
                 id: mix.id,
                 title: mix.name,
                 subtitle: mix.genre,
+                songs: mix.tracks
+                  .slice(0, 5)
+                  .map((song) => `• ${song.title} — ${song.artists[0]?.name ?? 'Unknown Artist'}`),
               })
             }
           />
