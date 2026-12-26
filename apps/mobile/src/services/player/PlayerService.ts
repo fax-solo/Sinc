@@ -16,7 +16,7 @@
  */
 import { AppState } from 'react-native';
 import type { CanonicalTrack } from '@sinc/shared';
-import { musicApi } from '../../api/music';
+import { musicApi, type PlaybackSource } from '../../api/music';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
 import { nativeBridge } from '../native';
 import { useLibraryStore } from '../library/libraryStore';
@@ -49,6 +49,10 @@ import { listeningJournal } from '../history/listeningJournal';
  */
 const STREAM_CACHE_TTL_MS = 5 * 60 * 60 * 1000;
 const STREAM_CACHE_MAX = 50;
+/** How long a tapped song waits for its early lookup before the tool joins in. */
+const EARLY_LOOKUP_MS = 3_000;
+/** Touches come in bursts while scrolling; YouTube should not notice them. */
+const TOUCH_LOOKUP_GAP_MS = 2_000;
 
 /** Failures in a row before playback stops instead of trying the next song. */
 const MAX_CONSECUTIVE_FAILURES = 3;
@@ -96,7 +100,7 @@ type ResolvedSource = Pick<
 
 /** A lookup for a song that is not the current one yet. */
 interface SharedResolution {
-  promise: Promise<ResolvedSource | null>;
+  promise: Promise<PlaybackSource | null>;
   controller: AbortController;
   /** Only the quick lookup was tried, so null does not mean "no source". */
   speculative: boolean;
@@ -149,6 +153,9 @@ class PlayerService {
   private quickRetriedTrackId: string | null = null;
   /** First song of the list on screen; worth warming although it is not queued. */
   private openedTrackId: string | null = null;
+  /** Song under the finger; its lookup starts before the tap is complete. */
+  private touchedTrackId: string | null = null;
+  private touchedAt = 0;
   /** True once the native player actually started playing the current load. */
   private hasStarted = false;
   /** The downloaded file handed to the player; null while streaming. */
@@ -983,6 +990,7 @@ class PlayerService {
     this.quickTrackId = null;
     this.loadedFile = null;
     if (this.openedTrackId === track.id) this.openedTrackId = null;
+    this.touchedTrackId = null;
     this.abortUnneededResolutions(track.id);
     store.setStatus('loading');
     store.setError(null);
@@ -1022,14 +1030,28 @@ class PlayerService {
           await this.pausePreviousAudio(track.id);
           // A lookup that is already under way for this song has a head start.
           const shared = this.sourceResolutions.get(track.id);
-          let resolved: ResolvedSource | null = shared
-            ? await untilAborted(shared.promise, signal)
+          const early = shared
+            ? await untilAborted(
+                shared.speculative
+                  ? Promise.race([
+                      shared.promise,
+                      abortableDelay(EARLY_LOOKUP_MS, signal).then(() => 'slow' as const),
+                    ])
+                  : shared.promise,
+                signal
+              )
             : null;
+          let resolved: ResolvedSource | null = early === 'slow' ? null : early;
+          let underway = early === 'slow' ? shared?.promise : undefined;
           let resolveError: unknown = null;
           for (let attempt = 0; !resolved && attempt < 3; attempt += 1) {
             if (generation !== this.generation || signal.aborted) return;
             try {
-              const found = await musicApi.resolvePlaybackForTrack(track, signal);
+              const joined = underway;
+              underway = undefined;
+              const found = await (joined
+                ? musicApi.resolvePlaybackForTrack(track, signal, { underway: joined })
+                : musicApi.resolvePlaybackForTrack(track, signal));
               resolved = found;
               this.rememberSource(track.id, found);
               resolveError = null;
@@ -1187,7 +1209,7 @@ class PlayerService {
     const index = queue.findIndex((t) => t.id === trackId);
     if (index >= 0 && index === currentIndex) return false;
     if (this.peekNextTrack()?.id === trackId) return false;
-    if (trackId === this.openedTrackId) return true;
+    if (trackId === this.openedTrackId || trackId === this.touchedTrackId) return true;
     if (index < 0) return false;
     return shuffle === 'on' || index > currentIndex;
   }
@@ -1210,7 +1232,7 @@ class PlayerService {
       .then((source) => {
         if (!source?.uri) return null;
         this.rememberSource(track.id, source);
-        return { uri: source.uri, mimeType: source.mimeType, preview: source.preview };
+        return source;
       })
       .catch(() => null)
       .finally(() => {
@@ -1229,8 +1251,9 @@ class PlayerService {
     trackId: string,
     source: Awaited<ReturnType<typeof musicApi.resolvePlaybackForTrack>>
   ): void {
-    if (source.provider === 'youtube-music') this.quickSources.add(trackId);
-    else this.quickSources.delete(trackId);
+    if (source.provider === 'youtube-music' || source.provider === 'audius') {
+      this.quickSources.add(trackId);
+    } else this.quickSources.delete(trackId);
     if (source.uri && !source.preview) {
       putCachedStream(trackId, source.uri, source.mimeType);
     }
@@ -1369,6 +1392,8 @@ class PlayerService {
     this.quickTrackId = null;
     this.quickRetriedTrackId = null;
     this.openedTrackId = null;
+    this.touchedTrackId = null;
+    this.touchedAt = 0;
     this.warmRequests.clear();
     this.warmedAt.clear();
     this.lastPlaybackMetrics = null;
@@ -1390,6 +1415,17 @@ class PlayerService {
     this.openedTrackId = head.id;
     this.pruneWarmRequests();
     this.warmTrack(head, true);
+  }
+
+  /** A finger rests on this song: look it up now, the tap usually follows. */
+  warmTouched(track: CanonicalTrack): void {
+    const now = Date.now();
+    if (now - this.touchedAt < TOUCH_LOOKUP_GAP_MS) return;
+    this.touchedAt = now;
+    this.touchedTrackId = track.id;
+    this.abortUnneededResolutions(selectCurrentTrack(usePlayerStore.getState())?.id ?? '');
+    this.pruneWarmRequests();
+    this.warmTrack(track, true);
   }
 
   /** Gets the bundled tool ready before a song needs it. Safe to call anytime. */

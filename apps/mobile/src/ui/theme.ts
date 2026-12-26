@@ -23,6 +23,9 @@ export const colors = {
   error: '#FF5B65',
   warning: '#F5C451',
   success: '#43E58B',
+  /** Panes and buttons on a page lit by a cover. */
+  glass: 'rgba(255, 255, 255, 0.07)',
+  glassStrong: 'rgba(255, 255, 255, 0.11)',
   overlay: 'rgba(0, 0, 0, 0.62)',
   white: '#FFFFFF',
   black: '#000000',

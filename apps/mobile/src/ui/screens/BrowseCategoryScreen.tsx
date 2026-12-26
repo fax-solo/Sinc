@@ -1,14 +1,18 @@
-import { useMemo } from 'react';
+import { useMemo, type ComponentProps } from 'react';
 import { RefreshControl, View, useWindowDimensions } from 'react-native';
-import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { Screen, SectionHeader } from '../components/Screen';
-import { Text } from '../components/Text';
-import { IconButton } from '../components/Buttons';
-import { MediaCard, ArtistCard, SectionRail, CategoryTile } from '../components/Cards';
+import { PageHeader, Screen, SectionHeader } from '../components/Screen';
+import { Rise } from '../components/Motion';
+import {
+  ArtistCard,
+  CategoryTile,
+  MediaCard,
+  recordGridSize,
+  SectionRail,
+} from '../components/Cards';
 import { SongRow } from '../components/SongRow';
-import { EmptyState, ErrorState, HomeSkeleton } from '../components/State';
-import { colors, spacing } from '../theme';
+import { EmptyState, ErrorState, ListSkeleton } from '../components/State';
+import { colors, pageGutter, spacing } from '../theme';
 import { useHomeFeed } from '../../features/home/useHomeFeed';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import { useDownloadsStore } from '../../services/library/downloadsStore';
@@ -16,6 +20,34 @@ import { selectCurrentTrack, usePlayerStore } from '../../services/player/player
 import { playerService } from '../../services/player/PlayerService';
 import { openSongMenu } from '../songMenu/songMenuStore';
 import type { RootStackParamList } from '../../app/navigation/types';
+
+const GRID = {
+  flexDirection: 'row',
+  flexWrap: 'wrap',
+  gap: spacing.sm,
+  rowGap: spacing.lg,
+} as const;
+
+const SUBTITLES: Record<RootStackParamList['BrowseCategory']['kind'], string> = {
+  'made-for-you': 'Mixes that follow what you play',
+  charts: 'What everyone has on right now',
+  'new-releases': 'Albums that just came out',
+  moods: 'Pick how it should feel',
+};
+
+/** Each mood has the colour of a starter genre. */
+const MOODS: Array<{
+  name: string;
+  color: string;
+  icon: ComponentProps<typeof CategoryTile>['icon'];
+}> = [
+  { name: 'Chill', color: '#7FEBC9', icon: 'cafe' },
+  { name: 'Focus', color: '#6F8FFF', icon: 'headset' },
+  { name: 'Workout', color: '#FF8B42', icon: 'barbell' },
+  { name: 'Late night', color: '#B27BFF', icon: 'moon' },
+  { name: 'Feel good', color: '#F5B83D', icon: 'sunny' },
+  { name: 'Acoustic', color: '#EFE3CB', icon: 'musical-notes' },
+];
 
 export function BrowseCategoryScreen({
   route,
@@ -28,14 +60,17 @@ export function BrowseCategoryScreen({
   const downloads = useDownloadsStore((state) => state.downloads);
   const currentTrack = usePlayerStore(selectCurrentTrack);
   const playing = usePlayerStore((state) => state.status === 'playing');
-  const cardSize = Math.floor((width - 40 - spacing.sm) / 2);
+  const cardSize = recordGridSize(width);
+
+  const tileWidth = Math.floor((width - pageGutter * 2 - spacing.sm) / 2);
 
   const mixes = useMemo(
     () => sections.flatMap((section) => (section.kind === 'mixes' ? section.mixes : [])),
     [sections]
   );
   const moodMixes = useMemo(
-    () => (mixes.some((mix) => mix.kind === 'mood') ? mixes.filter((mix) => mix.kind === 'mood') : mixes),
+    () =>
+      mixes.some((mix) => mix.kind === 'mood') ? mixes.filter((mix) => mix.kind === 'mood') : mixes,
     [mixes]
   );
   const downloadedIds = new Set(
@@ -49,8 +84,7 @@ export function BrowseCategoryScreen({
   const newAlbums = feed?.newAlbums ?? [];
   const topArtists = feed?.topArtists ?? [];
   const topPlaylists = feed?.topPlaylists ?? [];
-  const mixesLoading =
-    kind === 'made-for-you' && personalized.isLoading && mixes.length === 0;
+  const mixesLoading = kind === 'made-for-you' && personalized.isLoading && mixes.length === 0;
   const mixesError = kind === 'made-for-you' && personalized.isError && mixes.length === 0;
   const loading = mixesLoading || (home.isLoading && !feed && mixes.length === 0);
   const error = mixesError || (home.isError && !feed && mixes.length === 0);
@@ -73,43 +107,21 @@ export function BrowseCategoryScreen({
   };
 
   const header = (
-    <View
-      style={{
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: spacing.sm,
-        paddingTop: spacing.xs,
-        marginBottom: spacing.lg,
-      }}
-    >
-      <IconButton
-        icon="chevron-back"
-        label="Back"
-        size={38}
-        background={colors.card}
-        onPress={() => navigation.goBack()}
-      />
-      <View style={{ flex: 1 }}>
-        <Text variant="headline" numberOfLines={1}>
-          {title}
-        </Text>
-        <Text variant="caption">Curated from your listening and the charts</Text>
-      </View>
-    </View>
+    <PageHeader title={title} subtitle={SUBTITLES[kind]} onBack={() => navigation.goBack()} />
   );
 
   if (loading) {
     return (
-      <Screen padded={false}>
-        <View style={{ paddingHorizontal: 20 }}>{header}</View>
-        <HomeSkeleton />
+      <Screen light>
+        {header}
+        <ListSkeleton rows={7} />
       </Screen>
     );
   }
 
   if (error) {
     return (
-      <Screen>
+      <Screen light>
         {header}
         <ErrorState
           title={`${title} could not load`}
@@ -126,7 +138,7 @@ export function BrowseCategoryScreen({
   return (
     <Screen
       scroll
-      padded={false}
+      light
       scrollProps={{
         refreshControl: (
           <RefreshControl
@@ -140,17 +152,17 @@ export function BrowseCategoryScreen({
         ),
       }}
     >
-      <View style={{ paddingHorizontal: 20 }}>{header}</View>
+      {header}
 
       {kind === 'made-for-you' ? (
         mixes.length > 0 ? (
-          <View style={{ paddingHorizontal: 20 }}>
-            <SectionHeader title="Your mixes" subtitle="Recomputed as you play" />
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }}>
+          <View>
+            <View style={GRID}>
               {mixes.map((mix) => (
                 <MediaCard
+                  kind="record"
                   key={mix.id}
-                  title={mix.name}
+                  title={mix.name.replace(/^Made for you:\s*/i, '') || mix.name}
                   subtitle={mix.description ?? mix.genre}
                   artworkUri={mix.artworkUrl}
                   width={cardSize}
@@ -175,8 +187,8 @@ export function BrowseCategoryScreen({
       {kind === 'charts' ? (
         <View>
           {popularTracks.length > 0 ? (
-            <View style={{ paddingHorizontal: 20, marginBottom: spacing.xl }}>
-              <SectionHeader title="Top songs" subtitle="Popular right now" />
+            <View style={{ marginBottom: 36 }}>
+              <SectionHeader title="Top songs" />
               {popularTracks.map((track, index) => (
                 <SongRow
                   key={track.id}
@@ -193,43 +205,38 @@ export function BrowseCategoryScreen({
           ) : null}
 
           {topArtists.length > 0 ? (
-            <View style={{ marginBottom: spacing.xl }}>
-              <View style={{ paddingHorizontal: 20 }}>
-                <SectionHeader title="Top artists" />
-              </View>
-              <View style={{ paddingHorizontal: 20 }}>
-                <SectionRail>
-                  {topArtists.map((artist) => (
-                    <ArtistCard
-                      key={artist.id}
-                      name={artist.name}
-                      artworkUri={artist.artworkUrl}
-                      onPress={() => navigation.navigate('Artist', { id: artist.id, name: artist.name })}
-                    />
-                  ))}
-                </SectionRail>
-              </View>
+            <View style={{ marginBottom: 36 }}>
+              <SectionHeader title="Top artists" />
+              <SectionRail bleed={pageGutter}>
+                {topArtists.map((artist) => (
+                  <ArtistCard
+                    key={artist.id}
+                    name={artist.name}
+                    artworkUri={artist.artworkUrl}
+                    onPress={() =>
+                      navigation.navigate('Artist', { id: artist.id, name: artist.name })
+                    }
+                  />
+                ))}
+              </SectionRail>
             </View>
           ) : null}
 
           {topPlaylists.length > 0 ? (
             <View style={{ marginBottom: spacing.xxl }}>
-              <View style={{ paddingHorizontal: 20 }}>
-                <SectionHeader title="Top playlists" />
-              </View>
-              <View style={{ paddingHorizontal: 20 }}>
-                <SectionRail>
-                  {topPlaylists.map((playlist) => (
-                    <MediaCard
-                      key={playlist.id}
-                      title={playlist.name}
-                      subtitle={playlist.trackCount > 0 ? `${playlist.trackCount} songs` : 'Playlist'}
-                      artworkUri={playlist.artworkUrl}
-                      onPress={() => openPlaylist(playlist.id, playlist.name)}
-                    />
-                  ))}
-                </SectionRail>
-              </View>
+              <SectionHeader title="Top playlists" />
+              <SectionRail bleed={pageGutter}>
+                {topPlaylists.map((playlist) => (
+                  <MediaCard
+                    kind="record"
+                    key={playlist.id}
+                    title={playlist.name}
+                    subtitle={playlist.trackCount > 0 ? `${playlist.trackCount} songs` : 'Playlist'}
+                    artworkUri={playlist.artworkUrl}
+                    onPress={() => openPlaylist(playlist.id, playlist.name)}
+                  />
+                ))}
+              </SectionRail>
             </View>
           ) : null}
 
@@ -247,11 +254,11 @@ export function BrowseCategoryScreen({
 
       {kind === 'new-releases' ? (
         newAlbums.length > 0 ? (
-          <View style={{ paddingHorizontal: 20 }}>
-            <SectionHeader title="Fresh albums" subtitle="New from the catalog" />
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }}>
+          <View>
+            <View style={GRID}>
               {newAlbums.map((album) => (
                 <MediaCard
+                  kind="record"
                   key={album.id}
                   title={album.title}
                   subtitle={album.artist.name}
@@ -277,40 +284,35 @@ export function BrowseCategoryScreen({
 
       {kind === 'moods' ? (
         <View>
-          <View style={{ paddingHorizontal: 20, marginBottom: spacing.xl }}>
-            <SectionHeader title="Pick a mood" subtitle="We’ll find real songs for it" />
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }}>
-              {['Chill', 'Focus', 'Workout', 'Late night', 'Feel good', 'Acoustic'].map(
-                (mood, index) => (
-                  <View key={mood} style={{ width: cardSize }}>
-                    <CategoryTile
-                      title={mood}
-                      subtitle="Search songs"
-                      colors={
-                        index % 2 === 0 ? ['#145A35', '#1ED760'] : ['#28402F', '#4E7A58']
-                      }
-                      icon={<Ionicons name="musical-notes" size={24} color="rgba(255,255,255,0.5)" />}
-                      onPress={() =>
-                        navigation.navigate('Main', {
-                          screen: 'Search',
-                          params: { query: mood },
-                        })
-                      }
-                    />
-                  </View>
-                )
-              )}
+          <View style={{ marginBottom: 36 }}>
+            <View style={GRID}>
+              {MOODS.map((mood, index) => (
+                <Rise key={mood.name} delay={index * 45} style={{ width: tileWidth }}>
+                  <CategoryTile
+                    title={mood.name}
+                    color={mood.color}
+                    icon={mood.icon}
+                    onPress={() =>
+                      navigation.navigate('Main', {
+                        screen: 'Search',
+                        params: { query: mood.name },
+                      })
+                    }
+                  />
+                </Rise>
+              ))}
             </View>
           </View>
 
           {moodMixes.length > 0 ? (
-            <View style={{ paddingHorizontal: 20 }}>
+            <View>
               <SectionHeader title="Mood mixes" subtitle="From your recent listening" />
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }}>
+              <View style={GRID}>
                 {moodMixes.map((mix) => (
                   <MediaCard
+                    kind="record"
                     key={mix.id}
-                    title={mix.name}
+                    title={mix.name.replace(/^Made for you:\s*/i, '') || mix.name}
                     subtitle={mix.genre}
                     artworkUri={mix.artworkUrl}
                     width={cardSize}

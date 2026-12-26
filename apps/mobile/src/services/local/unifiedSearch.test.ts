@@ -3,6 +3,7 @@ import { musicApi } from './musicApi';
 import { deezer } from '../providers/deezer';
 import { itunes } from '../providers/itunes';
 import { audius } from '../providers/audius';
+import { ytmusicPlaylists } from '../providers/ytmusicPlaylists';
 import { clearAllProviderCaches } from '../providers/cache';
 import { resetSearchEngineState } from './searchEngine';
 import type {
@@ -17,6 +18,8 @@ describe('unifiedSearch', () => {
     vi.restoreAllMocks();
     clearAllProviderCaches();
     resetSearchEngineState();
+    vi.spyOn(ytmusicPlaylists, 'search').mockResolvedValue([]);
+    vi.spyOn(ytmusicPlaylists, 'searchOfficial').mockResolvedValue([]);
   });
 
   it('combines and deduplicates artist results across Deezer and iTunes', async () => {

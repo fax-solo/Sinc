@@ -1,15 +1,18 @@
-import { useEffect, type ReactNode } from 'react';
-import { FlatList, Pressable, View } from 'react-native';
-import { LinearGradient } from 'react-native-linear-gradient';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Animated, View, useWindowDimensions } from 'react-native';
+import { useIsFocused } from '@react-navigation/native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { CanonicalTrack } from '@sinc/shared';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from './Text';
-import { Artwork } from './Artwork';
-import { IconButton, TextButton } from './Buttons';
+import { GlassButton, IconButton } from './Buttons';
+import { LOOP_ON_NATIVE, Rise, Springy } from './Motion';
+import { RoomLight } from './RoomLight';
+import { SectionHeader } from './Screen';
+import { Sleeve, SLEEVE_OUT } from './Sleeve';
 import { SongRow } from './SongRow';
 import { EmptyState, ErrorState, ListSkeleton, SkeletonBlock } from './State';
-import { colors, radii, spacing } from '../theme';
+import { colors, pageGutter, radii, spacing } from '../theme';
 import { playerService } from '../../services/player/PlayerService';
 import { TrackSelectionFooter } from '../selection/TrackSelectionFooter';
 import { useTrackSelection } from '../selection/useTrackSelection';
@@ -83,7 +86,7 @@ export function CollectionScaffold({
   onMoreTrack,
   renderTrailing,
   trackIndexOffset = 0,
-  tracklistLabel = 'TRACKLIST',
+  tracklistLabel = 'Songs',
   selectionEnabled = true,
   selectionShowDownload = true,
   onSelectionRemove,
@@ -91,6 +94,8 @@ export function CollectionScaffold({
   onSelectionActiveChange,
 }: CollectionScaffoldProps) {
   const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const focused = useIsFocused();
   const selection = useTrackSelection();
 
   useEffect(() => {
@@ -103,42 +108,60 @@ export function CollectionScaffold({
     if (tracks.length > 0) playerService.warmUpcoming(tracks);
   }, [tracks]);
 
+  const [scrollY] = useState(() => new Animated.Value(0));
+  const heroSize = Math.round(Math.min((width - pageGutter * 2) / (1 + SLEEVE_OUT), 250));
+  const on = currentTrackId != null && tracks.some((track) => track.id === currentTrackId);
+  const playingHere = on && Boolean(isPlaying);
+  // Already on: pause instead of starting over.
+  const pressPlay = playingHere ? () => void playerService.togglePlayPause() : onPlayAll;
+
+  const light = <RoomLight uri={artworkUri} height={520} strength={0.46} />;
   const topBar = (
     <View
       style={{
         paddingTop: insets.top + spacing.xs,
-        paddingHorizontal: spacing.lg,
+        paddingBottom: spacing.xs,
+        paddingHorizontal: pageGutter,
         flexDirection: 'row',
         alignItems: 'center',
-        justifyContent: 'space-between',
         gap: spacing.sm,
       }}
     >
-      <IconButton
-        icon="chevron-down"
-        label="Close"
-        size={38}
-        background="rgba(255,255,255,0.08)"
-        onPress={onBack}
-      />
-      <Text variant="micro" style={{ color: colors.textSecondary, flex: 1, textAlign: 'center' }}>
-        {label.toUpperCase()}
-      </Text>
-      <View style={{ minWidth: 38, alignItems: 'flex-end' }}>{headerRight}</View>
+      <GlassButton icon="chevron-back" label="Back" onPress={onBack} />
+      {/* The name moves up here once its place on the page has scrolled away. */}
+      <Animated.View
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        style={{
+          flex: 1,
+          opacity: scrollY.interpolate({
+            inputRange: [heroSize + 30, heroSize + 80],
+            outputRange: [0, 1],
+            extrapolate: 'clamp',
+          }),
+        }}
+      >
+        <Text variant="headline" align="center" numberOfLines={1} style={{ fontWeight: '800' }}>
+          {title}
+        </Text>
+      </Animated.View>
+      <View style={{ minWidth: 44, alignItems: 'flex-end' }}>{headerRight}</View>
     </View>
   );
 
   if (loading) {
     return (
       <View style={{ flex: 1, backgroundColor: colors.background }}>
+        {light}
         {topBar}
-        <View style={{ padding: spacing.lg, alignItems: 'center', gap: spacing.md }}>
-          <SkeletonBlock height={210} width={210} radius={radii.lg} />
-          <SkeletonBlock height={24} width="60%" />
-          <SkeletonBlock height={14} width="40%" />
-          <View style={{ flexDirection: 'row', gap: spacing.md, marginTop: spacing.sm }}>
-            <SkeletonBlock height={48} width={130} radius={radii.full} />
-            <SkeletonBlock height={48} width={48} radius={radii.full} />
+        <View style={{ paddingHorizontal: pageGutter, paddingTop: spacing.md, gap: spacing.md }}>
+          <SkeletonBlock height={heroSize} width={heroSize} radius={10} />
+          <SkeletonBlock height={34} width="72%" />
+          <SkeletonBlock height={15} width="44%" />
+          <View style={{ flexDirection: 'row', gap: spacing.sm }}>
+            <SkeletonBlock height={56} width={124} radius={radii.full} />
+            <SkeletonBlock height={56} width={56} radius={radii.full} />
+            <SkeletonBlock height={56} width={56} radius={radii.full} />
           </View>
         </View>
         <View style={{ padding: spacing.lg }}>
@@ -151,6 +174,7 @@ export function CollectionScaffold({
   if (error) {
     return (
       <View style={{ flex: 1, backgroundColor: colors.background }}>
+        {light}
         {topBar}
         <ErrorState
           title="This page could not load"
@@ -163,144 +187,114 @@ export function CollectionScaffold({
 
   const header = (
     <View>
-      <LinearGradient
-        colors={['rgba(30,215,96,0.16)', 'rgba(11,15,14,0)']}
-        start={{ x: 0.5, y: 0 }}
-        end={{ x: 0.5, y: 1 }}
-        style={{
-          position: 'absolute',
-          top: -insets.top,
-          left: -20,
-          right: -20,
-          height: 420,
-        }}
-      />
-      <View style={{ alignItems: 'center', paddingTop: spacing.md, gap: spacing.sm }}>
-        <Artwork
+      <Rise style={{ paddingTop: spacing.sm }}>
+        <Sleeve
           uri={artworkUri}
-          size={212}
-          radius={radii.lg}
-          accessibilityLabel={`${title} artwork`}
-          style={{
-            borderWidth: 1,
-            borderColor: 'rgba(255,255,255,0.08)',
-            shadowColor: '#000',
-            shadowOpacity: 0.35,
-            shadowRadius: 20,
-            shadowOffset: { width: 0, height: 14 },
-          }}
+          size={heroSize}
+          playing={playingHere}
+          visible={focused}
+          label={`${title} artwork`}
         />
-        <Text
-          variant="micro"
-          style={{ color: colors.accentBright, marginTop: spacing.xs, textAlign: 'center' }}
-        >
-          {label.toUpperCase()}
+      </Rise>
+      <Rise delay={90} style={{ marginTop: spacing.lg }}>
+        <Text variant="bodyStrong" style={{ color: colors.accentBright }}>
+          {label}
         </Text>
-        <Text variant="title" align="center" style={{ paddingHorizontal: spacing.sm }}>
+        <Text
+          accessibilityRole="header"
+          numberOfLines={3}
+          style={{ fontSize: 32, lineHeight: 36, fontWeight: '900', letterSpacing: -1 }}
+        >
           {title}
         </Text>
         {subtitle ? (
-          <View style={{ paddingHorizontal: spacing.sm }}>
-            <Text variant="bodyLarge" color="textSecondary" align="center">
-              {subtitle}
-            </Text>
-          </View>
+          <Text variant="bodyLarge" style={{ marginTop: 4, color: 'rgba(255,255,255,0.82)' }}>
+            {subtitle}
+          </Text>
         ) : null}
         {description ? (
-          <Text
-            variant="small"
-            align="center"
-            style={{ paddingHorizontal: spacing.lg, lineHeight: 19 }}
-          >
+          <Text numberOfLines={4} color="textSecondary" style={{ marginTop: 6 }}>
             {description}
           </Text>
         ) : null}
         {meta ? (
-          <Text variant="caption" align="center">
+          <Text variant="small" style={{ marginTop: 6 }}>
             {meta}
           </Text>
         ) : null}
-      </View>
+      </Rise>
 
-      <View
+      <Rise
+        delay={150}
         style={{
           flexDirection: 'row',
           alignItems: 'center',
-          gap: spacing.md,
+          gap: 10,
           marginTop: spacing.lg,
         }}
       >
-        <Pressable
-          onPress={onPlayAll}
+        <Springy
+          onPress={pressPlay}
           disabled={tracks.length === 0}
-          accessibilityRole="button"
-          accessibilityLabel="Play"
-          style={({ pressed }) => ({
-            flex: 1,
-            height: 50,
+          label={playingHere ? 'Pause' : 'Play'}
+          give={0.9}
+          // Takes what the round buttons leave, so the row fits small phones.
+          outerStyle={{ flex: 1, maxWidth: 150 }}
+          style={{
+            height: 54,
+            paddingRight: 4,
             borderRadius: radii.full,
             backgroundColor: colors.accent,
             flexDirection: 'row',
             alignItems: 'center',
             justifyContent: 'center',
             gap: 8,
-            opacity: tracks.length === 0 ? 0.4 : pressed ? 0.78 : 1,
-          })}
+            opacity: tracks.length === 0 ? 0.4 : 1,
+          }}
         >
-          <Ionicons name="play" size={19} color={colors.onAccent} />
-          <Text variant="bodyLarge" style={{ color: colors.onAccent, fontWeight: '800' }}>
-            Play
+          <Ionicons name={playingHere ? 'pause' : 'play'} size={22} color={colors.onAccent} />
+          <Text style={{ fontSize: 16, lineHeight: 22, fontWeight: '800', color: colors.onAccent }}>
+            {playingHere ? 'Pause' : 'Play'}
           </Text>
-        </Pressable>
-        <Pressable
-          onPress={onShuffleAll}
+        </Springy>
+        <IconButton
+          icon="shuffle"
+          label="Shuffle"
+          size={50}
+          background={colors.glassStrong}
           disabled={tracks.length === 0}
-          accessibilityRole="button"
-          accessibilityLabel="Shuffle"
-          style={({ pressed }) => ({
-            width: 50,
-            height: 50,
-            borderRadius: 25,
-            backgroundColor: colors.card,
-            alignItems: 'center',
-            justifyContent: 'center',
-            opacity: tracks.length === 0 ? 0.4 : pressed ? 0.68 : 1,
-          })}
-        >
-          <Ionicons name="shuffle" size={21} color={colors.text} />
-        </Pressable>
+          onPress={onShuffleAll}
+        />
         {quickActions}
-      </View>
+      </Rise>
 
       {beforeTracks}
 
-      <View
-        style={{
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          marginTop: spacing.xl,
-          marginBottom: spacing.xs,
-        }}
-      >
-        <Text variant="micro">{tracklistLabel}</Text>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
-          <Text variant="caption">{tracks.length} songs</Text>
-          {selectionEnabled && tracks.length > 0 ? (
-            <TextButton
-              label={selection.active ? 'Done' : 'Select'}
-              onPress={selection.active ? selection.cancel : () => selection.begin()}
-            />
-          ) : null}
-        </View>
+      <View style={{ marginTop: spacing.xxl }}>
+        <SectionHeader
+          title={tracklistLabel}
+          actionLabel={
+            selectionEnabled && tracks.length > 0
+              ? selection.active
+                ? 'Done'
+                : 'Select'
+              : undefined
+          }
+          onAction={selection.active ? selection.cancel : () => selection.begin()}
+        />
       </View>
     </View>
   );
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
+      {light}
       {topBar}
-      <FlatList
+      <Animated.FlatList
+        onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
+          useNativeDriver: LOOP_ON_NATIVE,
+        })}
+        scrollEventThrottle={16}
         style={{ flex: 1 }}
         data={tracks}
         keyExtractor={(track, index) => `${track.id}-${index}`}
@@ -308,7 +302,7 @@ export function CollectionScaffold({
         ListHeaderComponent={header}
         ListFooterComponent={afterTracks ? <>{afterTracks}</> : null}
         contentContainerStyle={{
-          paddingHorizontal: 20,
+          paddingHorizontal: pageGutter,
           paddingBottom: spacing.xxl + insets.bottom,
         }}
         showsVerticalScrollIndicator={false}

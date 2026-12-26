@@ -14,6 +14,8 @@ import { ProviderError, providerFetchJson } from './http';
 import { createRateLimiter } from './rateLimit';
 
 const BASE_URL = 'https://api.deezer.com';
+/** Longer playlists are cut here; the phone has to hold the whole queue. */
+const MAX_PLAYLIST_TRACKS = 1000;
 
 const limiter = createRateLimiter({
   maxPerWindow: { count: 50, windowMs: 5000 },
@@ -586,8 +588,20 @@ export const deezer = {
       `${BASE_URL}/playlist/${encodeURIComponent(playlistId)}`
     );
     if (!json.id && !json.title) return null;
-    const tracks = (json.tracks?.data ?? []).slice(0, 100).map(toTrack);
-    return { playlist: toPlaylist(json), tracks };
+    const rows = [...(json.tracks?.data ?? [])];
+    // Deezer sends the first 400 songs along and the rest on request.
+    const wanted = Math.min(json.nb_tracks ?? 0, MAX_PLAYLIST_TRACKS);
+    while (rows.length > 0 && rows.length < wanted) {
+      const more = await deezerFetchJson<Paged<DeezerTrack>>(
+        `${BASE_URL}/playlist/${encodeURIComponent(playlistId)}/tracks?index=${rows.length}&limit=400`
+      ).catch(() => null);
+      if (!more?.data?.length) break;
+      rows.push(...more.data);
+    }
+    return {
+      playlist: toPlaylist(json),
+      tracks: rows.slice(0, MAX_PLAYLIST_TRACKS).map(toTrack),
+    };
   },
 };
 

@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import type { CanonicalTrack } from '@sinc/shared';
-import { PrimaryButton } from '../components/Buttons';
+import { QuickTile } from '../components/QuickTile';
 import { ConfirmDialog, toast } from '../components/Overlays';
+import { playerService } from '../../services/player/PlayerService';
 import { queueTracksForDownload } from '../../services/library/downloadQueue';
 import { AddToPlaylistSheet } from './AddToPlaylistSheet';
 import { TrackSelectionBar } from './TrackSelectionBar';
@@ -17,7 +18,7 @@ interface TrackSelectionFooterProps {
   bottomInset?: number;
 }
 
-/** Standard multi-select actions: add to playlist, download, optional remove. */
+/** What can be done with several songs at once, as the tiles of the song menu. */
 export function TrackSelectionFooter({
   selection,
   tracks,
@@ -56,6 +57,20 @@ export function TrackSelectionFooter({
     }
   };
 
+  const play = () => {
+    void playerService.playQueue(selectedTracks, 0);
+    selection.cancel();
+  };
+
+  const queue = async () => {
+    const added = await playerService.addTracksToQueue(selectedTracks);
+    toast(
+      added > 0 ? `Added ${added} song${added === 1 ? '' : 's'} to queue` : 'Already in your queue',
+      added > 0 ? 'success' : 'default'
+    );
+    selection.cancel();
+  };
+
   const remove = () => {
     if (count === 0) return;
     setConfirmRemoveOpen(false);
@@ -67,7 +82,7 @@ export function TrackSelectionFooter({
   return (
     <>
       <TrackSelectionBar
-        count={count}
+        tracks={selectedTracks}
         totalCount={tracks.length}
         allSelected={allSelected}
         onCancel={selection.cancel}
@@ -75,32 +90,36 @@ export function TrackSelectionFooter({
         onDeselectAll={selection.deselectAll}
         bottomInset={bottomInset}
       >
-        <PrimaryButton
-          compact
-          label="Add to playlist"
+        <QuickTile icon="play" label="Play" primary disabled={count === 0} onPress={play} />
+        <QuickTile
+          icon="list"
+          label="Queue"
+          accessibilityLabel="Add to queue"
+          disabled={count === 0}
+          onPress={() => void queue()}
+        />
+        <QuickTile
+          icon="add"
+          label="Playlist"
+          accessibilityLabel="Add to playlist"
           disabled={count === 0}
           onPress={() => setPlaylistOpen(true)}
-          style={{ flex: 1 }}
         />
         {showDownload ? (
-          <PrimaryButton
-            compact
-            variant="secondary"
-            label="Download"
-            loading={downloading}
-            disabled={count === 0}
+          <QuickTile
+            icon="arrow-down"
+            label={downloading ? 'Starting' : 'Download'}
+            disabled={count === 0 || downloading}
             onPress={() => void download()}
-            style={{ flex: 1 }}
           />
         ) : null}
         {onRemoveSelected ? (
-          <PrimaryButton
-            compact
-            variant="danger"
+          <QuickTile
+            icon="trash-outline"
             label={removeLabel}
+            danger
             disabled={count === 0}
             onPress={() => setConfirmRemoveOpen(true)}
-            style={{ flex: 1 }}
           />
         ) : null}
       </TrackSelectionBar>

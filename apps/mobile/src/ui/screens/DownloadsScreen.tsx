@@ -1,23 +1,17 @@
 import { useMemo, useState } from 'react';
-import {
-  ActivityIndicator,
-  FlatList,
-  Modal,
-  Pressable,
-  Share,
-  TextInput,
-  View,
-} from 'react-native';
+import { ActivityIndicator, FlatList, Pressable, Share, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation } from '@react-navigation/native';
-import { Screen } from '../components/Screen';
+import { PageHeader, Screen, SectionHeader } from '../components/Screen';
 import { Text } from '../components/Text';
 import { Artwork } from '../components/Artwork';
-import { IconButton, PrimaryButton, TextButton } from '../components/Buttons';
+import { GlassButton, IconButton, PrimaryButton, TextButton } from '../components/Buttons';
+import { Field } from '../components/Fields';
+import { PlayActions } from '../components/Rows';
 import { SongRow } from '../components/SongRow';
-import { ConfirmDialog, toast } from '../components/Overlays';
-import { EmptyState, Pill } from '../components/State';
+import { BottomSheet, ConfirmDialog, toast } from '../components/Overlays';
+import { EmptyState } from '../components/State';
 import { colors, radii, spacing } from '../theme';
 import {
   downloadFileName,
@@ -213,15 +207,15 @@ export function DownloadsScreen() {
       <View
         key={record.jobId}
         style={{
-          backgroundColor: colors.card,
-          borderRadius: radii.md,
+          backgroundColor: colors.glass,
+          borderRadius: 22,
           padding: spacing.sm,
           marginBottom: spacing.xs,
           gap: spacing.sm,
         }}
       >
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
-          <Artwork uri={record.track.artworkUrl} size={46} radius={7} />
+          <Artwork uri={record.track.artworkUrl} size={52} radius={8} />
           <View style={{ flex: 1 }}>
             <Text variant="bodyStrong" numberOfLines={1}>
               {record.track.title}
@@ -233,16 +227,15 @@ export function DownloadsScreen() {
           <IconButton
             icon={paused ? 'play' : 'pause'}
             label={paused ? 'Resume download' : 'Pause download'}
-            size={36}
-            background={colors.backgroundRaised}
+            size={40}
+            background={colors.glassStrong}
             onPress={() => void togglePause(record)}
           />
           <IconButton
             icon="close"
             label="Cancel download"
-            size={36}
-            background={colors.backgroundRaised}
-            color={colors.error}
+            size={40}
+            background={colors.glassStrong}
             onPress={() => setPendingRemove(record)}
           />
         </View>
@@ -251,12 +244,12 @@ export function DownloadsScreen() {
             <ActivityIndicator size="small" color={colors.accent} />
           </View>
         ) : (
-          <View style={{ height: 4, borderRadius: 2, backgroundColor: colors.border }}>
+          <View style={{ height: 6, borderRadius: 3, backgroundColor: colors.glassStrong }}>
             <View
               style={{
                 width: `${Math.min(100, Math.max(2, percent))}%`,
-                height: 4,
-                borderRadius: 2,
+                height: 6,
+                borderRadius: 3,
                 backgroundColor: paused ? colors.textMuted : colors.accent,
               }}
             />
@@ -268,89 +261,58 @@ export function DownloadsScreen() {
 
   const header = (
     <View>
-      <View
-        style={{
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: spacing.sm,
-          paddingTop: spacing.xs,
-          marginBottom: spacing.sm,
-        }}
-      >
-        <IconButton
-          icon="chevron-back"
-          label="Back"
-          size={38}
-          background={colors.card}
-          onPress={() => navigation.goBack()}
-        />
-        <View style={{ flex: 1 }}>
-          <Text variant="headline">Downloads</Text>
-          <Text variant="caption">
-            {completed.length} saved · {formatBytes(totalBytes)}
-          </Text>
-        </View>
-        <IconButton
-          icon="add"
-          label="Import from a link"
-          size={38}
-          background={colors.card}
-          onPress={() => setImportVisible(true)}
-        />
-      </View>
+      <PageHeader
+        title="Downloads"
+        subtitle={
+          completed.length > 0
+            ? `${completed.length} song${completed.length === 1 ? '' : 's'} saved · ${formatBytes(totalBytes)}`
+            : 'Songs you can play without a connection'
+        }
+        onBack={() => navigation.goBack()}
+        right={
+          <GlassButton
+            icon="link"
+            label="Import from a link"
+            onPress={() => setImportVisible(true)}
+          />
+        }
+      />
 
       {active.length > 0 ? (
-        <View style={{ marginTop: spacing.md }}>
-          <Text variant="micro" style={{ marginBottom: spacing.xs }}>
-            IN PROGRESS · {active.length}
-          </Text>
+        <View style={{ marginBottom: 32 }}>
+          <SectionHeader title="On the way" subtitle={`${active.length} downloading`} />
           {active.map((record) => renderDownloadCard(record))}
         </View>
       ) : null}
 
       {queued.length > 0 ? (
-        <View style={{ marginTop: spacing.md }}>
-          <Text variant="micro" style={{ marginBottom: spacing.xs }}>
-            QUEUED · {queued.length}
-          </Text>
+        <View style={{ marginBottom: 32 }}>
+          <SectionHeader title="Waiting" subtitle={`${queued.length} in line`} />
           {queued.map((record) => renderDownloadCard(record, true))}
         </View>
       ) : null}
 
       {failed.length > 0 ? (
-        <View style={{ marginTop: spacing.md }}>
-          <View
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: spacing.sm,
-              marginBottom: spacing.xs,
-            }}
-          >
-            <Text variant="micro">NEEDS ATTENTION · {failed.length}</Text>
-            <View style={{ flexDirection: 'row', gap: spacing.md }}>
-              <TextButton label="Retry all" onPress={retryAll} />
-              <TextButton
-                label="Cancel all"
-                color={colors.error}
-                onPress={() => setPendingCancelAll(true)}
-              />
-            </View>
-          </View>
+        <View style={{ marginBottom: 32 }}>
+          <SectionHeader
+            title="Needs a hand"
+            subtitle={`${failed.length} could not be saved`}
+            actionLabel="Retry all"
+            onAction={retryAll}
+          />
           {failed.map((record) => (
             <View
               key={record.jobId}
               style={{
-                backgroundColor: 'rgba(255, 91, 101, 0.08)',
-                borderRadius: radii.md,
+                backgroundColor: 'rgba(255, 91, 101, 0.1)',
+                borderRadius: 22,
                 padding: spacing.sm,
                 marginBottom: spacing.xs,
                 gap: spacing.xs,
               }}
             >
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
-                <Artwork uri={record.track.artworkUrl} size={46} radius={7} />
+                <Artwork uri={record.track.artworkUrl} size={52} radius={8} />
                 <View style={{ flex: 1 }}>
                   <Text variant="bodyStrong" numberOfLines={1}>
                     {record.track.title}
@@ -378,49 +340,39 @@ export function DownloadsScreen() {
               </View>
             </View>
           ))}
+          <PrimaryButton
+            label="Clear failed downloads"
+            variant="ghost"
+            compact
+            style={{ alignSelf: 'center' }}
+            onPress={() => setPendingCancelAll(true)}
+          />
         </View>
       ) : null}
 
       {completed.length > 0 ? (
-        <View
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            marginTop: spacing.lg,
-            marginBottom: spacing.xs,
-          }}
-        >
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs }}>
-            <Text variant="micro">OFFLINE MUSIC</Text>
-            <Pill
-              label={
-                completed.every((record) => record.verificationStatus === 'verified')
-                  ? 'Verified'
-                  : 'Some unverified'
-              }
-              tone={
-                completed.every((record) => record.verificationStatus === 'verified')
-                  ? 'accent'
-                  : 'neutral'
-              }
-            />
-          </View>
-          <View style={{ flexDirection: 'row', gap: spacing.md }}>
-            <TextButton label="Play" onPress={() => playAll(false)} />
-            <TextButton label="Shuffle" onPress={() => playAll(true)} />
-            <TextButton
-              label={selection.active ? 'Done' : 'Select'}
-              onPress={selection.active ? selection.cancel : () => selection.begin()}
-            />
-          </View>
+        <View style={{ marginBottom: spacing.md }}>
+          {active.length + queued.length + failed.length > 0 ? (
+            <SectionHeader title="On this device" />
+          ) : null}
+          <PlayActions
+            onPlay={() => playAll(false)}
+            onShuffle={() => playAll(true)}
+            selecting={selection.active}
+            onSelect={selection.active ? selection.cancel : () => selection.begin()}
+          />
+          {completed.every((record) => record.verificationStatus === 'verified') ? null : (
+            <Text variant="small" style={{ marginTop: spacing.sm }}>
+              Some of these files have not been fully checked yet.
+            </Text>
+          )}
         </View>
       ) : null}
     </View>
   );
 
   return (
-    <Screen padded>
+    <Screen light>
       <FlatList
         style={{ flex: 1 }}
         data={completed}
@@ -548,76 +500,33 @@ export function DownloadsScreen() {
         onCancel={() => setPendingCancelAll(false)}
         onConfirm={() => void cancelAll()}
       />
-      <Modal
+      <BottomSheet
         visible={importVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setImportVisible(false)}
+        onClose={() => setImportVisible(false)}
+        title="Save from a link"
+        subtitle="An audio file, or a YouTube, SoundCloud or Bandcamp page"
+        scroll
       >
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'flex-end' }}>
-          <Pressable style={{ flex: 1 }} onPress={() => setImportVisible(false)} />
-          <View
-            style={{
-              backgroundColor: colors.background,
-              borderTopLeftRadius: radii.xxl,
-              borderTopRightRadius: radii.xxl,
-              padding: spacing.lg,
-              paddingBottom: insets.bottom + spacing.lg,
-              gap: spacing.sm,
-            }}
-          >
-            <Text variant="headline">Import from a link</Text>
-            <Text variant="small">
-              A direct audio file, or a page supported by the on-device engine (YouTube, SoundCloud,
-              Bandcamp…). The same title, duration and audio checks apply.
-            </Text>
-            <TextInput
-              value={importUrl}
-              onChangeText={setImportUrl}
-              placeholder="https://…"
-              placeholderTextColor={colors.textMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              style={{
-                backgroundColor: colors.card,
-                borderRadius: radii.md,
-                borderWidth: 1,
-                borderColor: colors.borderSoft,
-                paddingHorizontal: spacing.md,
-                paddingVertical: spacing.sm,
-                color: colors.text,
-                fontSize: 15,
-              }}
-            />
-            <TextInput
-              value={importTitle}
-              onChangeText={setImportTitle}
-              placeholder="Title (optional)"
-              placeholderTextColor={colors.textMuted}
-              style={{
-                backgroundColor: colors.card,
-                borderRadius: radii.md,
-                borderWidth: 1,
-                borderColor: colors.borderSoft,
-                paddingHorizontal: spacing.md,
-                paddingVertical: spacing.sm,
-                color: colors.text,
-                fontSize: 15,
-              }}
-            />
-            <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs }}>
-              <PrimaryButton
-                label="Cancel"
-                variant="secondary"
-                style={{ flex: 1 }}
-                onPress={() => setImportVisible(false)}
-              />
-              <PrimaryButton label="Import" style={{ flex: 1 }} onPress={submitImport} />
-            </View>
-          </View>
+        <View style={{ paddingHorizontal: spacing.lg, gap: spacing.md }}>
+          <Field
+            label="Link"
+            value={importUrl}
+            onChangeText={setImportUrl}
+            placeholder="https://…"
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+          />
+          <Field
+            label="Title"
+            hint="Optional. Title, length and sound are checked as usual."
+            value={importTitle}
+            onChangeText={setImportTitle}
+            placeholder="Name of the song"
+          />
+          <PrimaryButton label="Save song" icon="download-outline" onPress={submitImport} />
         </View>
-      </Modal>
+      </BottomSheet>
     </Screen>
   );
 }
@@ -640,7 +549,7 @@ function AssetChip({ label, info }: { label: string; info?: OptionalAssetInfo })
         paddingHorizontal: 9,
         paddingVertical: 4,
         borderRadius: 999,
-        backgroundColor: colors.backgroundRaised,
+        backgroundColor: colors.glassStrong,
       }}
     >
       <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: TONE_COLORS[tone] }} />
@@ -684,8 +593,8 @@ function DownloadAssetsPanel({
         marginHorizontal: spacing.md,
         marginBottom: spacing.sm,
         padding: spacing.sm,
-        borderRadius: radii.md,
-        backgroundColor: colors.backgroundRaised,
+        borderRadius: radii.lg,
+        backgroundColor: colors.glass,
         gap: spacing.xs,
       }}
     >

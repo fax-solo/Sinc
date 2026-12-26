@@ -38,7 +38,7 @@ export function shouldShowReturnToCurrentLine(state: {
 }
 
 export function syncLevelLabel(level: LyricsSyncLevel): string {
-  if (level === 'word') return 'WORD SYNC';
-  if (level === 'line') return 'LINE SYNC';
-  return 'STATIC';
+  if (level === 'word') return 'Word by word';
+  if (level === 'line') return 'Line by line';
+  return 'Not timed';
 }

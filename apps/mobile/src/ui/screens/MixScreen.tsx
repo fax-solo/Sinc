@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { CollectionScaffold } from '../components/CollectionScaffold';
 
-import { IconButton } from '../components/Buttons';
+import { GlassButton } from '../components/Buttons';
 import { toast } from '../components/Overlays';
 
 import { musicApi, type DailyMix } from '../../api/music';
@@ -121,8 +121,7 @@ export function MixScreen({
   return (
     <CollectionScaffold
       label="Made for you"
-      title={mix?.name ?? 'Mix'}
-      subtitle={mix ? `${mix.genre} · ${mix.kind}` : undefined}
+      title={mix ? mix.name.replace(/^Made for you:\s*/i, '') || mix.name : 'Mix'}
       description={mix?.description}
       artworkUri={mix?.artworkUrl}
       meta={mix ? `${mix.tracks.length} songs` : undefined}
@@ -147,11 +146,9 @@ export function MixScreen({
       isPlaying={playing}
       headerRight={
         mix ? (
-          <IconButton
+          <GlassButton
             icon="share-outline"
             label="Share mix"
-            size={38}
-            background="rgba(255,255,255,0.08)"
             onPress={() =>
               void shareEntity({
                 type: 'mix',

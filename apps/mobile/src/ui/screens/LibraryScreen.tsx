@@ -1,18 +1,19 @@
-import { useEffect, useMemo, useState, type ComponentProps } from 'react';
-import { FlatList, Pressable, View } from 'react-native';
+import { useEffect, useMemo, useState } from 'react';
+import { FlatList, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { CanonicalAlbum, CanonicalArtist, CanonicalTrack } from '@sinc/shared';
-import { Screen } from '../components/Screen';
+import { PageTitle, Screen, SectionHeader } from '../components/Screen';
 import { Text } from '../components/Text';
 import { SearchInput, FilterChip } from '../components/Fields';
 import { SongRow } from '../components/SongRow';
-import { Artwork } from '../components/Artwork';
-import { IconButton, TextButton } from '../components/Buttons';
+import { GlassButton, IconButton } from '../components/Buttons';
+import { Springy } from '../components/Motion';
+import { MediaRow, PlayActions } from '../components/Rows';
 import { BottomSheet, ConfirmDialog, SheetRow, toast } from '../components/Overlays';
-import { EmptyState, Pill } from '../components/State';
-import { colors, radii, spacing } from '../theme';
+import { EmptyState } from '../components/State';
+import { colors, pageGutter, spacing } from '../theme';
 import { useLibraryStore, type LocalPlaylist } from '../../services/library/libraryStore';
 import { isDownloadInProgress, useDownloadsStore } from '../../services/library/downloadsStore';
 import { selectCurrentTrack, usePlayerStore } from '../../services/player/playerStore';
@@ -222,6 +223,26 @@ export function LibraryScreen() {
     navigation.navigate('LocalPlaylist', { id: playlist.id });
   };
 
+  const recentLabel =
+    category === 'Artists'
+      ? 'Most played'
+      : category === 'Albums'
+        ? 'Newest release'
+        : category === 'Downloads'
+          ? 'Newest download'
+          : category === 'Liked'
+            ? 'Recently liked'
+            : 'Recently updated';
+  const unit =
+    category === 'Playlists'
+      ? 'playlist'
+      : category === 'Albums'
+        ? 'album'
+        : category === 'Artists'
+          ? 'artist'
+          : 'song';
+  const hasSongs = (category === 'Downloads' || category === 'Liked') && visibleTracks.length > 0;
+
   const header = (
     <View>
       <View
@@ -229,16 +250,15 @@ export function LibraryScreen() {
           flexDirection: 'row',
           alignItems: 'center',
           justifyContent: 'space-between',
+          gap: spacing.sm,
           paddingTop: spacing.sm,
         }}
       >
-        <Text variant="display">Your Library</Text>
+        <PageTitle title="Your Library" style={{ flex: 1 }} />
         <View style={{ flexDirection: 'row', gap: spacing.xs }}>
-          <IconButton
-            icon="search"
+          <GlassButton
+            icon={searchOpen ? 'close' : 'search'}
             label={searchOpen ? 'Close library search' : 'Search your library'}
-            size={40}
-            background={colors.card}
             onPress={() => {
               if (searchOpen) setQuery('');
               setSearchOpen((open) => !open);
@@ -247,7 +267,8 @@ export function LibraryScreen() {
           <IconButton
             icon="add"
             label="Create playlist"
-            size={40}
+            size={44}
+            iconSize={26}
             background={colors.accent}
             color={colors.onAccent}
             onPress={() => navigation.navigate('PlaylistEditor', { mode: 'create' })}
@@ -259,7 +280,7 @@ export function LibraryScreen() {
         <SearchInput
           value={query}
           onChangeText={setQuery}
-          placeholder={`Search ${category.toLowerCase()}`}
+          placeholder={`Search ${category === 'Liked' ? 'liked songs' : category.toLowerCase()}`}
           containerStyle={{ marginTop: spacing.md }}
           autoFocus
         />
@@ -270,8 +291,8 @@ export function LibraryScreen() {
         showsHorizontalScrollIndicator={false}
         data={CATEGORIES}
         keyExtractor={(item) => item.key}
-        style={{ marginTop: spacing.md, marginBottom: spacing.md }}
-        contentContainerStyle={{ gap: spacing.xs }}
+        style={{ marginTop: spacing.md, marginBottom: 28, marginHorizontal: -pageGutter }}
+        contentContainerStyle={{ gap: spacing.xs, paddingHorizontal: pageGutter }}
         renderItem={({ item }) => (
           <FilterChip
             label={item.label}
@@ -282,68 +303,50 @@ export function LibraryScreen() {
       />
 
       {activeDownloads.length > 0 && category !== 'Downloads' ? (
-        <Pressable
+        <Springy
           onPress={() => navigation.navigate('Downloads')}
-          accessibilityRole="button"
+          label="Open downloads in progress"
+          give={0.97}
+          outerStyle={{ marginBottom: spacing.xl }}
           style={{
             flexDirection: 'row',
             alignItems: 'center',
             gap: spacing.sm,
             backgroundColor: colors.accentSoft,
-            borderRadius: radii.md,
+            borderRadius: 22,
             padding: spacing.md,
-            marginBottom: spacing.md,
           }}
         >
-          <Ionicons name="cloud-download" size={20} color={colors.accent} />
+          <Ionicons name="cloud-download" size={24} color={colors.accentBright} />
           <View style={{ flex: 1 }}>
-            <Text variant="bodyStrong" style={{ color: colors.accent }}>
-              {activeDownloads.length} download{activeDownloads.length === 1 ? '' : 's'} in progress
+            <Text variant="bodyStrong" style={{ color: colors.accentBright }}>
+              {activeDownloads.length} download{activeDownloads.length === 1 ? '' : 's'} on the way
             </Text>
-            <Text variant="caption">Open Downloads to pause, retry or cancel</Text>
+            <Text variant="small">Open to pause, retry or cancel</Text>
           </View>
-          <Ionicons name="chevron-forward" size={17} color={colors.accent} />
-        </Pressable>
+          <Ionicons name="chevron-forward" size={17} color={colors.accentBright} />
+        </Springy>
       ) : null}
 
-      <View
-        style={{
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          marginBottom: spacing.xs,
-        }}
-      >
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs }}>
-          <Text variant="bodyStrong">{category}</Text>
-          <Text variant="caption">{items.length}</Text>
-        </View>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
-          {(category === 'Downloads' || category === 'Liked') && visibleTracks.length > 0 ? (
-            <>
-              <TextButton label="Play" onPress={playSelected} />
-              <TextButton label="Shuffle" onPress={shuffleSelected} />
-              <TextButton
-                label={selection.active ? 'Done' : 'Select'}
-                onPress={selection.active ? selection.cancel : () => selection.begin()}
+      {items.length > 0 ? (
+        <>
+          <SectionHeader
+            title={`${items.length} ${unit}${items.length === 1 ? '' : 's'}`}
+            actionLabel={sort === 'az' ? 'A–Z' : recentLabel}
+            onAction={() => setSortOpen(true)}
+          />
+          {hasSongs ? (
+            <View style={{ marginBottom: spacing.md }}>
+              <PlayActions
+                onPlay={playSelected}
+                onShuffle={shuffleSelected}
+                selecting={selection.active}
+                onSelect={selection.active ? selection.cancel : () => selection.begin()}
               />
-            </>
+            </View>
           ) : null}
-          {category !== 'Playlists' ? (
-            <ToolbarButton
-              icon="swap-vertical"
-              label="Sort library"
-              onPress={() => setSortOpen(true)}
-            />
-          ) : (
-            <ToolbarButton
-              icon="swap-vertical"
-              label="Sort playlists"
-              onPress={() => setSortOpen(true)}
-            />
-          )}
-        </View>
-      </View>
+        </>
+      ) : null}
     </View>
   );
 
@@ -398,7 +401,7 @@ export function LibraryScreen() {
   );
 
   return (
-    <Screen padded={false}>
+    <Screen padded={false} light>
       <FlatList
         style={{ flex: 1 }}
         data={items}
@@ -412,16 +415,22 @@ export function LibraryScreen() {
                 : `track-${item.track.id}`
         }
         extraData={selection.active ? selection.selectedIds : false}
-        ListHeaderComponent={<View style={{ paddingHorizontal: 20 }}>{header}</View>}
-        ListEmptyComponent={<View style={{ paddingHorizontal: 20 }}>{empty}</View>}
+        ListHeaderComponent={<View style={{ paddingHorizontal: pageGutter }}>{header}</View>}
+        ListEmptyComponent={<View style={{ paddingHorizontal: pageGutter }}>{empty}</View>}
         contentContainerStyle={{ paddingBottom: spacing.xxl }}
         showsVerticalScrollIndicator={false}
         renderItem={({ item }) => {
           if (item.type === 'playlist') {
             return (
-              <View style={{ paddingHorizontal: 20 }}>
-                <PlaylistRow
-                  playlist={item.playlist}
+              <View style={{ paddingHorizontal: pageGutter }}>
+                <MediaRow
+                  title={item.playlist.name}
+                  subtitle={`${item.playlist.tracks.length} song${
+                    item.playlist.tracks.length === 1 ? '' : 's'
+                  }`}
+                  artworkUri={
+                    item.playlist.coverArtworkUrl ?? playlistArtworkUrl(item.playlist.tracks)
+                  }
                   onPress={() => openPlaylist(item.playlist)}
                   onMore={() => setPlaylistActions(item.playlist)}
                 />
@@ -430,10 +439,10 @@ export function LibraryScreen() {
           }
           if (item.type === 'album') {
             return (
-              <View style={{ paddingHorizontal: 20 }}>
-                <SavedMediaRow
+              <View style={{ paddingHorizontal: pageGutter }}>
+                <MediaRow
                   title={item.album.title}
-                  subtitle={`Album · ${item.album.artist.name}`}
+                  subtitle={item.album.artist.name}
                   artworkUri={item.album.artworkUrl}
                   onPress={() =>
                     navigation.navigate('Album', { id: item.album.id, title: item.album.title })
@@ -445,12 +454,12 @@ export function LibraryScreen() {
           }
           if (item.type === 'artist') {
             return (
-              <View style={{ paddingHorizontal: 20 }}>
-                <SavedMediaRow
+              <View style={{ paddingHorizontal: pageGutter }}>
+                <MediaRow
                   title={item.artist.name}
                   subtitle="Artist"
                   artworkUri={item.artist.artworkUrl}
-                  circular
+                  round
                   onPress={() =>
                     navigation.navigate('Artist', { id: item.artist.id, name: item.artist.name })
                   }
@@ -460,7 +469,7 @@ export function LibraryScreen() {
             );
           }
           return (
-            <View style={{ paddingHorizontal: 20 }}>
+            <View style={{ paddingHorizontal: pageGutter }}>
               <SongRow
                 track={item.track}
                 downloaded={downloadedIds.has(item.track.id)}
@@ -503,17 +512,7 @@ export function LibraryScreen() {
       <BottomSheet visible={sortOpen} onClose={() => setSortOpen(false)} title="Sort by">
         <SheetRow
           icon={sort === 'recent' ? 'checkmark' : 'time-outline'}
-          label={
-            category === 'Artists'
-              ? 'Most played'
-              : category === 'Albums'
-                ? 'Newest release'
-                : category === 'Downloads'
-                  ? 'Newest download'
-                  : category === 'Liked'
-                    ? 'Recently liked'
-                    : 'Recently updated'
-          }
+          label={recentLabel}
           onPress={() => {
             setSort('recent');
             setSortOpen(false);
@@ -660,129 +659,5 @@ export function LibraryScreen() {
         }}
       />
     </Screen>
-  );
-}
-
-function ToolbarButton({
-  icon,
-  label,
-  onPress,
-}: {
-  icon: ComponentProps<typeof Ionicons>['name'];
-  label: string;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      onPress={onPress}
-      hitSlop={8}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1, padding: 4 })}
-    >
-      <Ionicons name={icon} size={18} color={colors.textSecondary} />
-    </Pressable>
-  );
-}
-
-function PlaylistRow({
-  playlist,
-  onPress,
-  onMore,
-}: {
-  playlist: LocalPlaylist;
-  onPress: () => void;
-  onMore: () => void;
-}) {
-  const art = playlist.coverArtworkUrl ?? playlistArtworkUrl(playlist.tracks);
-  return (
-    <Pressable
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={`${playlist.name}, ${playlist.tracks.length} songs`}
-      style={({ pressed }) => ({
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: spacing.sm,
-        paddingVertical: spacing.xs,
-        opacity: pressed ? 0.68 : 1,
-      })}
-    >
-      <Artwork uri={art} size={58} radius={radii.sm} />
-      <View style={{ flex: 1, gap: 2 }}>
-        <Text variant="bodyLarge" numberOfLines={1}>
-          {playlist.name}
-        </Text>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs }}>
-          <Text variant="small">{playlist.tracks.length} songs · You</Text>
-          {playlist.description ? <Pill label="Notes" /> : null}
-        </View>
-      </View>
-      <Pressable
-        onPress={(event) => {
-          event.stopPropagation();
-          onMore();
-        }}
-        hitSlop={10}
-        accessibilityRole="button"
-        accessibilityLabel={`More options for ${playlist.name}`}
-        style={({ pressed }) => ({ padding: 6, opacity: pressed ? 0.5 : 1 })}
-      >
-        <Ionicons name="ellipsis-horizontal" size={20} color={colors.textMuted} />
-      </Pressable>
-    </Pressable>
-  );
-}
-
-function SavedMediaRow({
-  title,
-  subtitle,
-  artworkUri,
-  circular,
-  onPress,
-  onMore,
-}: {
-  title: string;
-  subtitle: string;
-  artworkUri?: string | null;
-  circular?: boolean;
-  onPress: () => void;
-  onMore: () => void;
-}) {
-  return (
-    <Pressable
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={`${title}, ${subtitle}`}
-      style={({ pressed }) => ({
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: spacing.sm,
-        paddingVertical: spacing.xs,
-        opacity: pressed ? 0.68 : 1,
-      })}
-    >
-      <Artwork uri={artworkUri} size={58} radius={circular ? 29 : radii.sm} />
-      <View style={{ flex: 1, gap: 2 }}>
-        <Text variant="bodyLarge" numberOfLines={1}>
-          {title}
-        </Text>
-        <Text variant="small" numberOfLines={1}>
-          {subtitle}
-        </Text>
-      </View>
-      <Pressable
-        onPress={(event) => {
-          event.stopPropagation();
-          onMore();
-        }}
-        hitSlop={10}
-        accessibilityRole="button"
-        accessibilityLabel={`More options for ${title}`}
-        style={({ pressed }) => ({ padding: 6, opacity: pressed ? 0.5 : 1 })}
-      >
-        <Ionicons name="ellipsis-horizontal" size={20} color={colors.textMuted} />
-      </Pressable>
-    </Pressable>
   );
 }

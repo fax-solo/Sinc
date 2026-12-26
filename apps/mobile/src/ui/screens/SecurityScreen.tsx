@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, Switch, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Ionicons from '@react-native-vector-icons/ionicons';
+import { KeyboardAvoidingView, Platform, View } from 'react-native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation } from '@react-navigation/native';
 import { Text } from '../components/Text';
-import { IconButton, PrimaryButton } from '../components/Buttons';
+import { PrimaryButton } from '../components/Buttons';
 import { Field } from '../components/Fields';
 import { ConfirmDialog, toast } from '../components/Overlays';
-import { colors, radii, spacing } from '../theme';
+import { SettingsGroup, SettingsPage, SettingsRow, Toggle } from '../components/Settings';
+import { colors, spacing } from '../theme';
 import { useLockStore } from '../../features/lock/lockStore';
 import {
   biometricSupported,
@@ -24,9 +23,29 @@ import { usePersonalizationStore } from '../../services/local/personalizationSto
 import { useLibraryStore } from '../../services/library/libraryStore';
 import type { RootStackParamList } from '../../app/navigation/types';
 
+const DISCOVERY_MODES = [
+  {
+    mode: 'familiar',
+    label: 'Familiar',
+    detail: 'Mostly songs and artists you know',
+    icon: 'heart-outline',
+  },
+  {
+    mode: 'balanced',
+    label: 'Balanced',
+    detail: 'Favorites with some new ones',
+    icon: 'options-outline',
+  },
+  {
+    mode: 'exploration',
+    label: 'Exploration',
+    detail: 'New genres and bolder picks',
+    icon: 'compass-outline',
+  },
+] as const;
+
 export function SecurityScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const insets = useSafeAreaInsets();
   const enabled = useLockStore((state) => state.enabled);
   const setPin = useLockStore((state) => state.setPin);
   const disable = useLockStore((state) => state.disable);
@@ -112,354 +131,209 @@ export function SecurityScreen() {
     }
   };
 
-  const showPinFields = !enabled || changingPin;
+  const showPinFields = changingPin;
 
   return (
     <KeyboardAvoidingView
       style={{ flex: 1, backgroundColor: colors.background }}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <ScrollView
-        contentContainerStyle={{
-          paddingTop: insets.top + spacing.xs,
-          paddingHorizontal: spacing.lg,
-          paddingBottom: insets.bottom + spacing.xxl,
-        }}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
+      <SettingsPage
+        title="Privacy and security"
+        subtitle="Your library stays on this device"
+        onBack={() => navigation.goBack()}
       >
-        <View
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: spacing.sm,
-            marginBottom: spacing.lg,
-          }}
+        <SettingsGroup
+          title="App lock"
+          note="Sinc locks whenever you leave it. The PIN is kept as a salted hash on this device, never in plain text."
         >
-          <IconButton
-            icon="chevron-back"
-            label="Back"
-            size={38}
-            background={colors.card}
-            onPress={() => navigation.goBack()}
-          />
-          <View style={{ flex: 1 }}>
-            <Text variant="headline">Privacy & security</Text>
-            <Text variant="caption">Your library is local to this device</Text>
-          </View>
-        </View>
-
-        <View
-          style={{
-            backgroundColor: colors.card,
-            borderRadius: radii.lg,
-            padding: spacing.md,
-            gap: spacing.md,
-          }}
-        >
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.md }}>
-            <View
-              style={{
-                width: 42,
-                height: 42,
-                borderRadius: 21,
-                backgroundColor: enabled ? colors.accentSoft : colors.input,
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <Ionicons
-                name={enabled ? 'lock-closed' : 'lock-open-outline'}
-                size={20}
-                color={enabled ? colors.accent : colors.textSecondary}
-              />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text variant="bodyStrong">App lock</Text>
-              <Text variant="caption">
-                {enabled ? 'A PIN is required when Sinc opens.' : 'No PIN is set.'}
-              </Text>
-            </View>
-            <Switch
-              value={enabled || changingPin}
-              onValueChange={(value) => {
-                if (!value) {
-                  setDisableOpen(true);
-                } else {
-                  setChangingPin(true);
-                  setError(null);
-                }
-              }}
-              trackColor={{ true: colors.accent, false: colors.input }}
-              thumbColor={colors.white}
-              accessibilityLabel="Toggle app lock"
-            />
-          </View>
-
-          <Text variant="small" color="textSecondary">
-            Sinc locks whenever the app leaves the foreground. The PIN is stored as a salted hash on
-            this device, never in plain text.
-          </Text>
-
-          {enabled && !changingPin ? (
-            <View style={{ flexDirection: 'row', gap: spacing.sm }}>
-              <PrimaryButton
-                label="Change PIN"
-                variant="secondary"
-                compact
-                style={{ flex: 1 }}
-                onPress={() => {
-                  resetFields();
-                  setChangingPin(true);
-                }}
-              />
-              <PrimaryButton
-                label="Disable lock"
-                variant="danger"
-                compact
-                style={{ flex: 1 }}
-                onPress={() => setDisableOpen(true)}
-              />
-            </View>
-          ) : null}
-
-          {showPinFields ? (
-            <View style={{ gap: spacing.sm }}>
-              <Field
-                label={enabled ? 'New PIN' : 'Create PIN'}
-                value={pin}
-                onChangeText={(value) => setPinValue(value.replace(/\D/g, ''))}
-                placeholder="4–6 digits"
-                keyboardType="number-pad"
-                secureTextEntry
-                maxLength={6}
-                accessibilityLabel="New PIN"
-              />
-              <Field
-                label="Confirm PIN"
-                value={confirm}
-                onChangeText={(value) => setConfirm(value.replace(/\D/g, ''))}
-                placeholder="Enter it again"
-                keyboardType="number-pad"
-                secureTextEntry
-                maxLength={6}
-                accessibilityLabel="Confirm PIN"
-                onSubmitEditing={() => void savePin()}
-              />
-              {error ? (
-                <Text variant="small" style={{ color: colors.error }}>
-                  {error}
-                </Text>
-              ) : null}
-              <PrimaryButton
-                label={enabled ? 'Save new PIN' : 'Enable app lock'}
-                onPress={() => void savePin()}
-                disabled={pin.length < 4 || confirm.length < 4}
-              />
-              {changingPin ? (
-                <PrimaryButton
-                  label="Cancel"
-                  variant="ghost"
-                  compact
-                  onPress={() => {
+          <SettingsRow
+            icon={enabled ? 'lock-closed' : 'lock-open-outline'}
+            title="Lock with a PIN"
+            detail={enabled ? 'Asked for when Sinc opens' : 'No PIN is set'}
+            right={
+              <Toggle
+                value={enabled || changingPin}
+                label="Toggle app lock"
+                onChange={(value) => {
+                  if (!value && !enabled) {
+                    // Nothing was locked yet: put the PIN fields away again.
                     resetFields();
                     setChangingPin(false);
-                  }}
+                  } else if (!value) {
+                    setDisableOpen(true);
+                  } else {
+                    setChangingPin(true);
+                    setError(null);
+                  }
+                }}
+              />
+            }
+          />
+          {bioAvailable && enabled ? (
+            <SettingsRow
+              icon="finger-print-outline"
+              title="Fingerprint or face"
+              detail="Instead of typing your PIN"
+              right={
+                <Toggle
+                  value={bioEnabled}
+                  disabled={bioBusy}
+                  label="Toggle biometric unlock"
+                  onChange={(value) => void toggleBiometric(value)}
                 />
+              }
+            />
+          ) : null}
+          {enabled || changingPin ? (
+            <View style={{ paddingHorizontal: 14, paddingTop: 6, paddingBottom: 10 }}>
+              {enabled && !changingPin ? (
+                <View style={{ flexDirection: 'row', gap: spacing.sm }}>
+                  <PrimaryButton
+                    label="Change PIN"
+                    variant="secondary"
+                    compact
+                    style={{ flex: 1 }}
+                    onPress={() => {
+                      resetFields();
+                      setChangingPin(true);
+                    }}
+                  />
+                  <PrimaryButton
+                    label="Disable lock"
+                    variant="danger"
+                    compact
+                    style={{ flex: 1 }}
+                    onPress={() => setDisableOpen(true)}
+                  />
+                </View>
+              ) : null}
+
+              {showPinFields ? (
+                <View style={{ gap: spacing.sm }}>
+                  <Field
+                    label={enabled ? 'New PIN' : 'Create PIN'}
+                    value={pin}
+                    onChangeText={(value) => setPinValue(value.replace(/\D/g, ''))}
+                    placeholder="4–6 digits"
+                    keyboardType="number-pad"
+                    secureTextEntry
+                    maxLength={6}
+                    accessibilityLabel="New PIN"
+                  />
+                  <Field
+                    label="Confirm PIN"
+                    value={confirm}
+                    onChangeText={(value) => setConfirm(value.replace(/\D/g, ''))}
+                    placeholder="Enter it again"
+                    keyboardType="number-pad"
+                    secureTextEntry
+                    maxLength={6}
+                    accessibilityLabel="Confirm PIN"
+                    onSubmitEditing={() => void savePin()}
+                  />
+                  {error ? (
+                    <Text variant="small" style={{ color: colors.error }}>
+                      {error}
+                    </Text>
+                  ) : null}
+                  <PrimaryButton
+                    label={enabled ? 'Save new PIN' : 'Enable app lock'}
+                    onPress={() => void savePin()}
+                    disabled={pin.length < 4 || confirm.length < 4}
+                  />
+                  {changingPin ? (
+                    <PrimaryButton
+                      label="Cancel"
+                      variant="ghost"
+                      compact
+                      onPress={() => {
+                        resetFields();
+                        setChangingPin(false);
+                      }}
+                    />
+                  ) : null}
+                </View>
               ) : null}
             </View>
           ) : null}
-        </View>
+        </SettingsGroup>
 
-        {bioAvailable && enabled ? (
-          <View
-            style={{
-              marginTop: spacing.md,
-              backgroundColor: colors.card,
-              borderRadius: radii.lg,
-              padding: spacing.md,
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: spacing.md,
-            }}
-          >
-            <Ionicons name="finger-print-outline" size={22} color={colors.textSecondary} />
-            <View style={{ flex: 1 }}>
-              <Text variant="bodyStrong">Biometric unlock</Text>
-              <Text variant="caption">
-                Use the OS fingerprint or face prompt instead of typing your PIN.
-              </Text>
-            </View>
-            <Switch
-              value={bioEnabled}
-              disabled={bioBusy}
-              onValueChange={(value) => void toggleBiometric(value)}
-              trackColor={{ true: colors.accent, false: colors.input }}
-              thumbColor={colors.white}
-              accessibilityLabel="Toggle biometric unlock"
-            />
-          </View>
-        ) : null}
-
-        {/* Personalization & Music Recommendation Settings */}
-        <View
-          style={{
-            marginTop: spacing.md,
-            backgroundColor: colors.card,
-            borderRadius: radii.lg,
-            padding: spacing.md,
-            gap: spacing.md,
-          }}
-        >
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.md }}>
-            <Ionicons name="sparkles-outline" size={22} color={colors.accent} />
-            <View style={{ flex: 1 }}>
-              <Text variant="bodyStrong">Music Personalization</Text>
-              <Text variant="caption">
-                Local-only music intelligence. Generates custom mixes and recommendations based on
-                your listening habits.
-              </Text>
-            </View>
-            <Switch
-              value={personalizationEnabled}
-              onValueChange={(val) => {
-                setPersonalizationEnabled(val);
-                toast(val ? 'Personalization enabled' : 'Personalization disabled', 'default');
-              }}
-              trackColor={{ true: colors.accent, false: colors.input }}
-              thumbColor={colors.white}
-              accessibilityLabel="Toggle music personalization"
-            />
-          </View>
-
-          {personalizationEnabled ? (
-            <View
-              style={{
-                gap: spacing.sm,
-                paddingTop: spacing.xs,
-                borderTopWidth: 1,
-                borderTopColor: colors.borderSoft,
-              }}
-            >
-              <Text variant="bodyStrong">Recommendation Discovery Mode</Text>
-              <Text variant="caption">
-                Controls how adventurous mixes and discovery suggestions should be.
-              </Text>
-
-              <View style={{ flexDirection: 'row', gap: spacing.xs, marginTop: spacing.xs }}>
-                {(
-                  [
-                    {
-                      mode: 'familiar',
-                      label: 'Familiar',
-                      desc: 'Focus on favorite & familiar tracks',
-                    },
-                    {
-                      mode: 'balanced',
-                      label: 'Balanced',
-                      desc: 'Blend favorites with discoveries',
-                    },
-                    {
-                      mode: 'exploration',
-                      label: 'Exploration',
-                      desc: 'Adventurous picks & new genres',
-                    },
-                  ] as const
-                ).map(({ mode, label }) => {
-                  const active = discoveryMode === mode;
-                  return (
-                    <PrimaryButton
-                      key={mode}
-                      label={label}
-                      variant={active ? 'primary' : 'secondary'}
-                      compact
-                      style={{ flex: 1 }}
-                      onPress={() => {
-                        setDiscoveryMode(mode);
-                        toast(`Discovery mode set to ${label}`, 'default');
-                      }}
-                    />
-                  );
-                })}
-              </View>
-
-              <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }}>
-                <PrimaryButton
-                  label="Reset Taste Profile"
-                  variant="secondary"
-                  compact
-                  style={{ flex: 1 }}
-                  onPress={() => setResetTasteOpen(true)}
-                />
-                <PrimaryButton
-                  label="Clear Feedback"
-                  variant="secondary"
-                  compact
-                  style={{ flex: 1 }}
-                  onPress={() => setClearFeedbackOpen(true)}
-                />
-              </View>
-            </View>
-          ) : null}
-        </View>
-
-        <View
-          style={{
-            marginTop: spacing.md,
-            backgroundColor: colors.card,
-            borderRadius: radii.lg,
-            padding: spacing.md,
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: spacing.md,
-          }}
-        >
-          <Ionicons name="bar-chart-outline" size={22} color={colors.textSecondary} />
-          <View style={{ flex: 1 }}>
-            <Text variant="bodyStrong">Anonymous usage stats</Text>
-            <Text variant="caption">
-              Optional, privacy-clean events. Search text and personal data are never sent.
-            </Text>
-          </View>
-          <Switch
-            value={analyticsOn}
-            onValueChange={(value) => {
-              setAnalyticsOn(value);
-              void setAnalyticsPreference(value);
-            }}
-            trackColor={{ true: colors.accent, false: colors.input }}
-            thumbColor={colors.white}
-            accessibilityLabel="Toggle anonymous usage stats"
+        <SettingsGroup title="Recommendations" order={1}>
+          <SettingsRow
+            icon="sparkles-outline"
+            title="Learn my taste"
+            detail="Builds mixes from what you play, on this device only"
+            right={
+              <Toggle
+                value={personalizationEnabled}
+                label="Toggle music personalization"
+                onChange={(value) => {
+                  setPersonalizationEnabled(value);
+                  toast(value ? 'Personalization enabled' : 'Personalization disabled', 'default');
+                }}
+              />
+            }
           />
-        </View>
+          {personalizationEnabled ? (
+            <>
+              {DISCOVERY_MODES.map(({ mode, label, detail, icon }) => (
+                <SettingsRow
+                  key={mode}
+                  icon={icon}
+                  title={label}
+                  detail={detail}
+                  role="radio"
+                  selected={discoveryMode === mode}
+                  onPress={() => {
+                    setDiscoveryMode(mode);
+                    toast(`Discovery mode set to ${label}`, 'default');
+                  }}
+                />
+              ))}
+              <SettingsRow
+                icon="thumbs-down-outline"
+                title="Clear feedback"
+                detail="Thumbs, and the artists and songs you hid"
+                onPress={() => setClearFeedbackOpen(true)}
+              />
+              <SettingsRow
+                icon="refresh-outline"
+                title="Start my taste over"
+                tone="danger"
+                onPress={() => setResetTasteOpen(true)}
+              />
+            </>
+          ) : null}
+        </SettingsGroup>
 
-        <View
-          style={{
-            marginTop: spacing.md,
-            backgroundColor: colors.card,
-            borderRadius: radii.lg,
-            padding: spacing.md,
-            flexDirection: 'row',
-            alignItems: 'flex-start',
-            gap: spacing.md,
-          }}
+        <SettingsGroup
+          title="What Sinc shares"
+          order={2}
+          note="Sinc has no account and no cloud library. Your music, playlists and downloads stay on your device."
         >
-          <Ionicons name="shield-half-outline" size={22} color={colors.textSecondary} />
-          <View style={{ flex: 1 }}>
-            <Text variant="bodyStrong">Install diagnostics</Text>
-            <Text variant="caption">
-              Sinc shares a random install id, app version and your profile name with the developer
-              to keep releases healthy and block abusive installs. No listening history, searches or
-              files are sent.
-            </Text>
-          </View>
-        </View>
-
-        <Text variant="caption" style={{ marginTop: spacing.lg, lineHeight: 17 }}>
-          Sinc has no account and no cloud library. Your music, playlists and downloads stay on your
-          device.
-        </Text>
-      </ScrollView>
+          <SettingsRow
+            icon="bar-chart-outline"
+            title="Anonymous usage stats"
+            detail="Optional. Never what you search for or anything personal."
+            right={
+              <Toggle
+                value={analyticsOn}
+                label="Toggle anonymous usage stats"
+                onChange={(value) => {
+                  setAnalyticsOn(value);
+                  void setAnalyticsPreference(value);
+                }}
+              />
+            }
+          />
+          <SettingsRow
+            icon="shield-half-outline"
+            title="Install diagnostics"
+            detail="Sinc shares a random install id, app version and your profile name with the developer to keep releases healthy and block abusive installs. No listening history, searches or files are sent."
+          />
+        </SettingsGroup>
+      </SettingsPage>
 
       <ConfirmDialog
         visible={resetTasteOpen}

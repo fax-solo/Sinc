@@ -91,7 +91,6 @@ export function AddToPlaylistSheet({ visible, tracks, onClose, onDone }: AddToPl
           onPress={() => undefined}
         />
       ) : null}
-      <SheetRow icon="close" label="Cancel" onPress={onClose} />
     </BottomSheet>
   );
 }

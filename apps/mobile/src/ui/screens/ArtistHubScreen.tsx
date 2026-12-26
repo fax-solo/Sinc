@@ -18,14 +18,16 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { ArtistDetail, ArtistFollowState, CanonicalArtist, ExternalLinks } from '@sinc/shared';
 import { formatCompactNumber } from '@sinc/shared';
 import { Text } from '../components/Text';
-import { IconButton, PrimaryButton } from '../components/Buttons';
+import { GlassButton, IconButton, PrimaryButton } from '../components/Buttons';
+import { Rise, Springy } from '../components/Motion';
 import { FilterChip } from '../components/Fields';
 import { SongRow } from '../components/SongRow';
 import { MediaCard, ArtistCard, SectionRail } from '../components/Cards';
+import { PillButton } from '../components/Rows';
 import { SectionHeader } from '../components/Screen';
 import { ErrorState, ListSkeleton, SkeletonBlock } from '../components/State';
 import { BottomSheet, SheetRow, toast } from '../components/Overlays';
-import { colors, radii, spacing } from '../theme';
+import { colors, pageGutter, radii, spacing } from '../theme';
 import { musicApi } from '../../api/music';
 import { getArtistStatisticsClient } from '../../api/artistStatistics';
 import { useLibraryStore } from '../../services/library/libraryStore';
@@ -164,16 +166,18 @@ function FollowButton({
 }) {
   return (
     <View style={{ alignItems: 'flex-start' }}>
-      <Pressable
+      <Springy
         onPress={onPress}
         disabled={pending}
-        accessibilityRole="button"
-        accessibilityLabel={following ? 'Unfollow artist' : 'Follow artist'}
-        accessibilityState={{ busy: pending, selected: following }}
-        style={({ pressed }) => [
+        label={following ? 'Unfollow artist' : 'Follow artist'}
+        state={{ busy: pending, selected: following }}
+        give={0.92}
+        style={[
           styles.followButton,
-          following ? styles.followingButton : styles.notFollowingButton,
-          { opacity: pending ? 0.6 : pressed ? 0.75 : 1 },
+          {
+            backgroundColor: following ? colors.accentSoft : colors.glassStrong,
+            opacity: pending ? 0.6 : 1,
+          },
         ]}
       >
         {pending ? (
@@ -192,7 +196,7 @@ function FollowButton({
         >
           {pending ? 'Saving…' : following ? 'Following' : 'Follow'}
         </Text>
-      </Pressable>
+      </Springy>
       {typeof followerCount === 'number' ? (
         <Text variant="caption" style={{ marginTop: 3 }}>
           {formatCompactNumber(followerCount)} followers
@@ -328,13 +332,7 @@ export function ArtistHubScreen({ route, navigation }: Props) {
     return (
       <View style={[styles.root, { paddingTop: insets.top }]}>
         <View style={styles.topBarStatic}>
-          <IconButton
-            icon="chevron-back"
-            label="Back"
-            size={40}
-            background={colors.card}
-            onPress={() => navigation.goBack()}
-          />
+          <GlassButton icon="chevron-back" label="Back" onPress={() => navigation.goBack()} />
         </View>
         <View style={{ height: Math.round(hero * 0.55), overflow: 'hidden' }}>
           <SkeletonBlock height={Math.round(hero * 0.55)} radius={0} />
@@ -353,13 +351,7 @@ export function ArtistHubScreen({ route, navigation }: Props) {
     return (
       <View style={[styles.root, { paddingTop: insets.top }]}>
         <View style={styles.topBarStatic}>
-          <IconButton
-            icon="chevron-back"
-            label="Back"
-            size={40}
-            background={colors.card}
-            onPress={() => navigation.goBack()}
-          />
+          <GlassButton icon="chevron-back" label="Back" onPress={() => navigation.goBack()} />
         </View>
         <ErrorState
           title="Artist unavailable"
@@ -380,6 +372,18 @@ export function ArtistHubScreen({ route, navigation }: Props) {
   const biography = detail.biography?.trim();
   const canExpandBio = isLongBiography(biography);
   const genres = artist?.genres ?? [];
+  const years = detail.lifeSpan?.begin
+    ? `${detail.lifeSpan.begin.slice(0, 4)}${
+        detail.lifeSpan.end ? `–${detail.lifeSpan.end.slice(0, 4)}` : ''
+      }`
+    : null;
+  const facts = [
+    detail.country,
+    releases > 0 ? `${releases} release${releases === 1 ? '' : 's'}` : null,
+    years,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   return (
     <View style={styles.root}>
@@ -437,16 +441,16 @@ export function ArtistHubScreen({ route, navigation }: Props) {
             <IconButton
               icon="chevron-back"
               label="Back"
-              size={40}
-              background="rgba(0,0,0,0.45)"
+              size={44}
+              background="rgba(0,0,0,0.4)"
               onPress={() => navigation.goBack()}
             />
             <View style={{ flexDirection: 'row', gap: spacing.xs }}>
               <IconButton
                 icon="share-outline"
                 label="Share artist"
-                size={40}
-                background="rgba(0,0,0,0.45)"
+                size={44}
+                background="rgba(0,0,0,0.4)"
                 onPress={() =>
                   void shareEntity({
                     type: 'artist',
@@ -458,17 +462,14 @@ export function ArtistHubScreen({ route, navigation }: Props) {
               <IconButton
                 icon="ellipsis-horizontal"
                 label="More artist options"
-                size={40}
-                background="rgba(0,0,0,0.45)"
+                size={44}
+                background="rgba(0,0,0,0.4)"
                 onPress={() => setMoreOpen(true)}
               />
             </View>
           </View>
 
-          <View style={styles.heroContent}>
-            <Text variant="micro" style={styles.heroEyebrow}>
-              Artist
-            </Text>
+          <Rise style={styles.heroContent}>
             <Text
               variant="display"
               numberOfLines={2}
@@ -480,33 +481,7 @@ export function ArtistHubScreen({ route, navigation }: Props) {
               {artist?.name ?? route.params.name ?? 'Artist'}
             </Text>
 
-            <View style={styles.metaRow}>
-              {detail.country ? (
-                <View style={styles.metaChip}>
-                  <Ionicons name="location-outline" size={12} color={colors.textSecondary} />
-                  <Text variant="caption" style={{ color: colors.textSecondary }}>
-                    {detail.country}
-                  </Text>
-                </View>
-              ) : null}
-              {releases > 0 ? (
-                <View style={styles.metaChip}>
-                  <Ionicons name="albums-outline" size={12} color={colors.textSecondary} />
-                  <Text variant="caption" style={{ color: colors.textSecondary }}>
-                    {releases} release{releases === 1 ? '' : 's'}
-                  </Text>
-                </View>
-              ) : null}
-              {detail.lifeSpan?.begin ? (
-                <View style={styles.metaChip}>
-                  <Ionicons name="calendar-outline" size={12} color={colors.textSecondary} />
-                  <Text variant="caption" style={{ color: colors.textSecondary }}>
-                    {detail.lifeSpan.begin.slice(0, 4)}
-                    {detail.lifeSpan.end ? `–${detail.lifeSpan.end.slice(0, 4)}` : ''}
-                  </Text>
-                </View>
-              ) : null}
-            </View>
+            {facts ? <Text style={styles.facts}>{facts}</Text> : null}
 
             {genres.length > 0 ? (
               <View style={styles.genreRow}>
@@ -519,37 +494,30 @@ export function ArtistHubScreen({ route, navigation }: Props) {
                 ))}
               </View>
             ) : null}
-          </View>
+          </Rise>
         </View>
 
         {/* ---------------------------------------------------------------- */}
         {/* Actions                                                          */}
         {/* ---------------------------------------------------------------- */}
         <View style={styles.actionRow}>
-          <Pressable
+          <Springy
             onPress={() => playQueue(0)}
             disabled={tracks.length === 0}
-            accessibilityRole="button"
-            accessibilityLabel="Play popular songs"
-            accessibilityState={{ disabled: tracks.length === 0 }}
-            style={({ pressed }) => [
-              styles.playButton,
-              {
-                opacity: tracks.length === 0 ? 0.4 : pressed ? 0.8 : 1,
-              },
-            ]}
+            label="Play popular songs"
+            state={{ disabled: tracks.length === 0 }}
+            give={0.9}
+            style={[styles.playButton, { opacity: tracks.length === 0 ? 0.4 : 1 }]}
           >
-            <Ionicons name="play" size={19} color={colors.onAccent} />
-            <Text variant="bodyLarge" style={{ color: colors.onAccent, fontWeight: '800' }}>
-              Play
-            </Text>
-          </Pressable>
+            <Ionicons name="play" size={22} color={colors.onAccent} />
+            <Text style={styles.playLabel}>Play</Text>
+          </Springy>
 
           <IconButton
             icon="shuffle"
             label="Shuffle popular songs"
-            size={44}
-            background={colors.card}
+            size={52}
+            background={colors.glassStrong}
             onPress={() => playQueue(0, true)}
             disabled={tracks.length === 0}
           />
@@ -560,16 +528,6 @@ export function ArtistHubScreen({ route, navigation }: Props) {
             error={follow.error}
             followerCount={follow.followerCount}
             onPress={follow.toggle}
-          />
-
-          <View style={{ flex: 1 }} />
-
-          <IconButton
-            icon="ellipsis-horizontal"
-            label="More artist options"
-            size={44}
-            background={colors.card}
-            onPress={() => setMoreOpen(true)}
           />
         </View>
 
@@ -617,8 +575,22 @@ export function ArtistHubScreen({ route, navigation }: Props) {
           <SectionHeader
             title="Popular"
             subtitle={tracks.length > 0 ? `${tracks.length} songs` : undefined}
-            actionLabel={selection.active ? 'Done' : undefined}
-            onAction={selection.active ? selection.cancel : undefined}
+            actionLabel={
+              selection.active
+                ? 'Done'
+                : tracks.length === 0
+                  ? undefined
+                  : downloadBusy
+                    ? 'Queuing…'
+                    : 'Download'
+            }
+            onAction={
+              selection.active
+                ? selection.cancel
+                : () => {
+                    if (!downloadBusy) void downloadPopular();
+                  }
+            }
           />
 
           {tracks.length > 0 ? (
@@ -664,26 +636,14 @@ export function ArtistHubScreen({ route, navigation }: Props) {
               </View>
 
               {tracks.length > 5 ? (
-                <Pressable
+                <PrimaryButton
+                  label={showAllTracks ? 'Show less' : `Show all ${tracks.length}`}
+                  variant="secondary"
+                  compact
+                  style={{ alignSelf: 'center', marginTop: spacing.sm }}
                   onPress={() => setShowAllTracks((prev) => !prev)}
-                  style={styles.showMoreButton}
-                  accessibilityRole="button"
-                >
-                  <Text variant="small" style={{ color: colors.accent, fontWeight: '700' }}>
-                    {showAllTracks ? 'Show less' : `Show all ${tracks.length} songs`}
-                  </Text>
-                </Pressable>
+                />
               ) : null}
-
-              <PrimaryButton
-                label={downloadBusy ? 'Queuing downloads…' : 'Download popular songs'}
-                icon="download-outline"
-                variant="secondary"
-                compact
-                onPress={() => void downloadPopular()}
-                disabled={downloadBusy}
-                style={{ marginTop: spacing.sm }}
-              />
             </>
           ) : (
             <View style={styles.inlineEmpty}>
@@ -704,11 +664,18 @@ export function ArtistHubScreen({ route, navigation }: Props) {
                 ? `${counts.all} release${counts.all === 1 ? '' : 's'}`
                 : 'Albums, singles and compilations'
             }
+            actionLabel={counts.all > 1 ? SORT_LABELS[sortOrder] : undefined}
+            onAction={() =>
+              setSortOrder((current) =>
+                current === 'newest' ? 'oldest' : current === 'oldest' ? 'az' : 'newest'
+              )
+            }
           />
 
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
+            style={{ marginHorizontal: -pageGutter }}
             contentContainerStyle={styles.filterTabsRow}
           >
             {(Object.keys(TAB_LABELS) as DiscographyTab[]).map((tab) => (
@@ -722,29 +689,11 @@ export function ArtistHubScreen({ route, navigation }: Props) {
             ))}
           </ScrollView>
 
-          <View style={styles.sortRow}>
-            <Text variant="caption">Sort</Text>
-            <Pressable
-              onPress={() =>
-                setSortOrder((current) =>
-                  current === 'newest' ? 'oldest' : current === 'oldest' ? 'az' : 'newest'
-                )
-              }
-              accessibilityRole="button"
-              accessibilityLabel={`Sort releases, currently ${SORT_LABELS[sortOrder]}`}
-              style={styles.sortButton}
-            >
-              <Text variant="caption" style={{ color: colors.accent, fontWeight: '700' }}>
-                {SORT_LABELS[sortOrder]}
-              </Text>
-              <Ionicons name="swap-vertical" size={13} color={colors.accent} />
-            </Pressable>
-          </View>
-
           {discographyItems.length > 0 ? (
-            <SectionRail>
+            <SectionRail bleed={pageGutter}>
               {discographyItems.map((album) => (
                 <MediaCard
+                  kind="record"
                   key={album.id}
                   title={album.title}
                   subtitle={albumSubtitle(album)}
@@ -775,22 +724,21 @@ export function ArtistHubScreen({ route, navigation }: Props) {
               <>
                 <Text
                   variant="body"
-                  numberOfLines={bioExpanded ? undefined : 3}
-                  style={{ color: colors.textSecondary, lineHeight: 21 }}
+                  numberOfLines={bioExpanded ? undefined : 4}
+                  style={{ color: 'rgba(255,255,255,0.82)', fontSize: 15, lineHeight: 23 }}
                 >
                   {biography}
                 </Text>
                 {canExpandBio ? (
-                  <Pressable
-                    onPress={() => setBioExpanded((prev) => !prev)}
-                    accessibilityRole="button"
-                    accessibilityLabel={bioExpanded ? 'Show less biography' : 'Read more biography'}
-                    style={{ alignSelf: 'flex-start', marginTop: spacing.xs }}
-                  >
-                    <Text variant="small" style={{ color: colors.accent, fontWeight: '700' }}>
-                      {bioExpanded ? 'Show less' : 'Read more'}
-                    </Text>
-                  </Pressable>
+                  <View style={{ alignSelf: 'flex-start', marginTop: spacing.xs }}>
+                    <PillButton
+                      label={bioExpanded ? 'Show less' : 'Read more'}
+                      accessibilityLabel={
+                        bioExpanded ? 'Show less biography' : 'Read more biography'
+                      }
+                      onPress={() => setBioExpanded((prev) => !prev)}
+                    />
+                  </View>
                 ) : null}
               </>
             ) : (
@@ -867,8 +815,8 @@ export function ArtistHubScreen({ route, navigation }: Props) {
         {/* ---------------------------------------------------------------- */}
         {detail.relatedArtists.length > 0 ? (
           <View style={styles.section}>
-            <SectionHeader title="Similar artists" subtitle="Related artists from the catalog" />
-            <SectionRail>
+            <SectionHeader title="Similar artists" />
+            <SectionRail bleed={pageGutter}>
               {detail.relatedArtists.map((related) => (
                 <ArtistCard
                   key={related.id}
@@ -886,10 +834,11 @@ export function ArtistHubScreen({ route, navigation }: Props) {
         {/* ---------------------------------------------------------------- */}
         {detail.playlists.length > 0 ? (
           <View style={styles.section}>
-            <SectionHeader title="Playlists" subtitle="Featuring this artist" />
-            <SectionRail>
+            <SectionHeader title="Playlists" />
+            <SectionRail bleed={pageGutter}>
               {detail.playlists.map((playlist) => (
                 <MediaCard
+                  kind="record"
                   key={playlist.id}
                   title={playlist.name}
                   subtitle={`${playlist.trackCount} songs · ${playlist.owner.name}`}

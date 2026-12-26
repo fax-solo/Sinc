@@ -6,10 +6,12 @@
  */
 import {
   fallbackQueryFor,
+  isSearchStopword,
   isSuccessStatus,
   normalizeText,
   rankTracksForQuery,
   scoreEntityName,
+  tokenSimilarity,
   trackTextIdentity,
   type CanonicalArtist,
   type CanonicalTrack,
@@ -67,8 +69,8 @@ export function poolFromOutcomes<T>(
   nonLatin: boolean
 ): T[] {
   const order: MusicProviderId[] = nonLatin
-    ? ['deezer', 'audius', 'itunes']
-    : ['itunes', 'deezer', 'audius'];
+    ? ['youtube', 'deezer', 'audius', 'itunes']
+    : ['youtube', 'itunes', 'deezer', 'audius'];
   const pool: T[] = [];
   for (const provider of order) {
     // A search may have a literal outcome and a relaxed fallback outcome for
@@ -206,6 +208,19 @@ export function trackRelevance(row: RankedTrack): number {
 /** How well an artist's name fits the query, 0..1. */
 export function artistRelevance(row: { baseScore: number }): number {
   return row.baseScore >= 85 && row.baseScore < 90 ? 0.9 : Math.min(1, row.baseScore / 100);
+}
+
+/**
+ * How much of the query an artist's name accounts for, 0..1. A name that shares
+ * no word with it was matched some other way (another script, an alias).
+ */
+export function shareOfWords(words: string[], name: string): number {
+  const typed = words.filter((word) => !isSearchStopword(word));
+  const parts = normalizeText(name).split(' ');
+  const found = typed.filter((word) =>
+    parts.some((part) => part.startsWith(word) || tokenSimilarity(word, part) >= 0.8)
+  ).length;
+  return found === 0 ? 1 : found / typed.length;
 }
 
 /**

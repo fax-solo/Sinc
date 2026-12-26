@@ -1,15 +1,17 @@
 /** On-device playlist detail screen. */
 import { useState, type ComponentProps } from 'react';
-import { Pressable, View } from 'react-native';
+import { View } from 'react-native';
 
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { CollectionScaffold } from '../components/CollectionScaffold';
 import { Text } from '../components/Text';
-import { IconButton } from '../components/Buttons';
+import { GlassButton, IconButton } from '../components/Buttons';
+import { Springy } from '../components/Motion';
+import { Notice } from '../components/Rows';
 import { BottomSheet, ConfirmDialog, SheetRow, toast } from '../components/Overlays';
 import { EmptyState } from '../components/State';
-import { colors, radii, spacing } from '../theme';
+import { colors, spacing } from '../theme';
 
 import { useLibraryStore } from '../../services/library/libraryStore';
 
@@ -73,13 +75,7 @@ export function LocalPlaylistScreen({
     return (
       <View style={{ flex: 1, backgroundColor: colors.background, paddingHorizontal: spacing.lg }}>
         <View style={{ flexDirection: 'row', paddingTop: spacing.xxl }}>
-          <IconButton
-            icon="chevron-back"
-            label="Back"
-            size={38}
-            background={colors.card}
-            onPress={() => navigation.goBack()}
-          />
+          <GlassButton icon="chevron-back" label="Back" onPress={() => navigation.goBack()} />
         </View>
         <EmptyState
           icon="list-outline"
@@ -102,7 +98,7 @@ export function LocalPlaylistScreen({
       <CollectionScaffold
         label="Playlist"
         title={playlist.name}
-        subtitle={`Created by you · ${playlist.tracks.length} songs`}
+        subtitle="Made by you"
         description={playlist.description}
         artworkUri={cover}
         meta={`${downloadedCount} of ${playlist.tracks.length} downloaded`}
@@ -133,11 +129,9 @@ export function LocalPlaylistScreen({
         }}
         selectionRemoveLabel="Remove"
         headerRight={
-          <IconButton
+          <GlassButton
             icon="ellipsis-horizontal"
             label="Playlist options"
-            size={38}
-            background="rgba(255,255,255,0.08)"
             onPress={() => setActionsOpen(true)}
           />
         }
@@ -174,21 +168,9 @@ export function LocalPlaylistScreen({
               />
             </View>
             {reorderMode ? (
-              <View
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: spacing.xs,
-                  backgroundColor: colors.accentSoft,
-                  borderRadius: radii.sm,
-                  padding: spacing.sm,
-                }}
-              >
-                <Ionicons name="swap-vertical" size={16} color={colors.accent} />
-                <Text variant="caption" style={{ color: colors.accentBright, flex: 1 }}>
-                  Use the arrows to move songs. Changes save immediately.
-                </Text>
-              </View>
+              <Notice icon="swap-vertical" tone="accent">
+                Use the arrows to move songs. Changes save immediately.
+              </Notice>
             ) : null}
           </View>
         }
@@ -199,16 +181,16 @@ export function LocalPlaylistScreen({
                   <IconButton
                     icon="chevron-up"
                     label={`Move ${_track.title} up`}
-                    size={30}
-                    background={colors.card}
+                    size={34}
+                    background={colors.glassStrong}
                     disabled={index === 0}
                     onPress={() => reorderPlaylistTracks(playlist.id, index, index - 1)}
                   />
                   <IconButton
                     icon="chevron-down"
                     label={`Move ${_track.title} down`}
-                    size={30}
-                    background={colors.card}
+                    size={34}
+                    background={colors.glassStrong}
                     disabled={index === tracks.length - 1}
                     onPress={() => reorderPlaylistTracks(playlist.id, index, index + 1)}
                   />
@@ -312,32 +294,31 @@ function SmallAction({
   disabled?: boolean;
 }) {
   return (
-    <Pressable
+    <Springy
       onPress={onPress}
       disabled={disabled}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ selected: Boolean(active), disabled: Boolean(disabled) }}
-      style={({ pressed }) => ({
-        flex: 1,
-        flexDirection: 'row',
+      label={label}
+      state={{ selected: Boolean(active), disabled: Boolean(disabled) }}
+      give={0.92}
+      outerStyle={{ flex: 1 }}
+      style={{
         alignItems: 'center',
         justifyContent: 'center',
         gap: 5,
-        minHeight: 36,
-        borderRadius: radii.full,
-        backgroundColor: active ? colors.accentSoft : colors.card,
-        opacity: disabled ? 0.4 : pressed ? 0.68 : 1,
-      })}
+        height: 66,
+        borderRadius: 20,
+        backgroundColor: active ? colors.accentSoft : colors.glass,
+        opacity: disabled ? 0.4 : 1,
+      }}
     >
-      <Ionicons name={icon} size={15} color={active ? colors.accent : colors.textSecondary} />
+      <Ionicons name={icon} size={20} color={active ? colors.accentBright : colors.text} />
       <Text
-        variant="caption"
+        variant="small"
         numberOfLines={1}
-        style={{ color: active ? colors.accent : colors.textSecondary, fontWeight: '700' }}
+        style={{ color: active ? colors.accentBright : colors.text, fontWeight: '700' }}
       >
         {label}
       </Text>
-    </Pressable>
+    </Springy>
   );
 }

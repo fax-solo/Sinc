@@ -9,30 +9,82 @@ export interface AvatarPreset {
   backgroundColor: string;
 }
 
+/** Music photos from Unsplash (free license), cropped square by its image server. */
+const musicPhoto = (id: string): string =>
+  `https://images.unsplash.com/photo-${id}?w=400&h=400&fit=crop&crop=entropy&auto=format&q=80`;
+
 export const AVATAR_PRESETS: AvatarPreset[] = [
   {
     id: 'avatar-1',
-    name: 'Twilight Anime',
-    url: 'https://images.unsplash.com/photo-1534447677768-be436bb09401?w=400&auto=format&fit=crop&q=80',
-    backgroundColor: '#3b2d54',
+    name: 'Singer',
+    url: musicPhoto('1526218626217-dc65a29bb444'),
+    backgroundColor: '#1f5c3a',
   },
   {
     id: 'avatar-2',
-    name: 'Sunset Boy',
-    url: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=400&auto=format&fit=crop&q=80',
-    backgroundColor: '#543b2d',
+    name: 'Cool Pineapple',
+    url: musicPhoto('1788080139024-0281c436f4b3'),
+    backgroundColor: '#cfc6ea',
   },
   {
     id: 'avatar-3',
-    name: 'City Skyline',
-    url: 'https://images.unsplash.com/photo-1509198397868-475647b2a1e5?w=400&auto=format&fit=crop&q=80',
-    backgroundColor: '#2d3b54',
+    name: 'Color Vinyl',
+    url: musicPhoto('1619983081563-430f63602796'),
+    backgroundColor: '#7a1f63',
   },
   {
     id: 'avatar-4',
-    name: 'Cyberpunk Neon',
-    url: 'https://images.unsplash.com/photo-1578632767115-351597cf2477?w=400&auto=format&fit=crop&q=80',
-    backgroundColor: '#4a2d54',
+    name: 'Mixtape',
+    url: musicPhoto('1571330735066-03aaa9429d89'),
+    backgroundColor: '#e8590c',
+  },
+  {
+    id: 'avatar-5',
+    name: 'Electric Guitar',
+    url: musicPhoto('1590381801398-a032736f951f'),
+    backgroundColor: '#3a2350',
+  },
+  {
+    id: 'avatar-6',
+    name: 'DJ Night',
+    url: musicPhoto('1470225620780-dba8ba36b745'),
+    backgroundColor: '#3b1150',
+  },
+  {
+    id: 'avatar-7',
+    name: 'Classic Record',
+    url: musicPhoto('1580656449278-e8381933522c'),
+    backgroundColor: '#c9a13b',
+  },
+  {
+    id: 'avatar-8',
+    name: 'Microphone',
+    url: musicPhoto('1516280440614-37939bbacd81'),
+    backgroundColor: '#1f3a3d',
+  },
+  {
+    id: 'avatar-9',
+    name: 'Blue Stage',
+    url: musicPhoto('1630713815198-17ff8a8a7103'),
+    backgroundColor: '#1a1f8c',
+  },
+  {
+    id: 'avatar-10',
+    name: 'Red Turntable',
+    url: musicPhoto('1651065699236-6a6885503943'),
+    backgroundColor: '#8c1220',
+  },
+  {
+    id: 'avatar-11',
+    name: 'Amber Record',
+    url: musicPhoto('1616714109948-c74fe5029a4d'),
+    backgroundColor: '#8a4b0c',
+  },
+  {
+    id: 'avatar-12',
+    name: 'Blue Cassette',
+    url: musicPhoto('1589128995173-e1cd084b3db9'),
+    backgroundColor: '#8fb0dc',
   },
 ];
 

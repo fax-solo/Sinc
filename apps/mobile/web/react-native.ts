@@ -5,6 +5,7 @@
 import { useWindowDimensions as useBrowserDimensions } from 'react-native-web';
 
 export * from 'react-native-web';
+export { Pressable } from './Pressable';
 
 /** Width of the phone column; keep in sync with body in index.html. */
 const PHONE_WIDTH = 430;

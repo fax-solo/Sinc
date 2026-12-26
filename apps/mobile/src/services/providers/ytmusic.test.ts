@@ -11,8 +11,11 @@ vi.mock('./http', async (original) => ({
 vi.mock('../native', () => ({ nativeBridge: {} }));
 
 import { ProviderError } from './http';
+import { storage, STORAGE_KEYS } from '../../utils/storage';
 import {
   DirectRefusedError,
+  forgetMatch,
+  forgetVisitorInMemory,
   isSameRecording,
   matchingSongs,
   NoDirectMatchError,
@@ -20,6 +23,7 @@ import {
   resetRefusals,
   resolveDirect,
   type SongCandidate,
+  videoAsSong,
 } from './ytmusic';
 
 function track(artist: string, title: string, seconds: number, explicit = false): CanonicalTrack {
@@ -180,6 +184,7 @@ describe('isSameRecording', () => {
 describe('resolveDirect', () => {
   beforeEach(() => {
     resetRefusals();
+    storage.remove(STORAGE_KEYS.YT_MATCHES);
     fetchJson.mockReset();
     fetchText.mockReset().mockResolvedValue('');
   });
@@ -204,6 +209,114 @@ describe('resolveDirect', () => {
     const [, request] = fetchJson.mock.calls[1];
     expect(request.headers['X-Goog-Visitor-Id']).toBe('visitor');
     expect(JSON.parse(request.body)).toMatchObject({ videoId: 'v1' });
+  });
+
+  it('plays the exact recording of a playlist song without searching', async () => {
+    const listed = { ...wanted, providerIds: { ytmusic: 'known' } };
+    fetchJson.mockResolvedValueOnce(
+      playable({ itag: 140, url: 'https://a/known', mimeType: 'audio/mp4' })
+    );
+    await expect(resolveDirect(listed)).resolves.toMatchObject({ uri: 'https://a/known' });
+    expect(fetchJson).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetchJson.mock.calls[0][1].body)).toMatchObject({ videoId: 'known' });
+  });
+
+  const found = () => searchAnswer(row('v1', 'BIRDS OF A FEATHER', details));
+  const audio = (url: string) => playable({ itag: 140, url, mimeType: 'audio/mp4' });
+  const bodies = () => fetchJson.mock.calls.map(([, request]) => JSON.parse(request.body));
+
+  it('remembers the recording of a song, also after a restart', async () => {
+    forgetVisitorInMemory();
+    fetchJson.mockResolvedValueOnce(found()).mockResolvedValueOnce(audio('https://a/1'));
+    await resolveDirect(wanted);
+    forgetVisitorInMemory();
+    fetchJson.mockReset().mockResolvedValueOnce(audio('https://a/2'));
+    await expect(resolveDirect(wanted)).resolves.toMatchObject({ uri: 'https://a/2' });
+    expect(bodies()).toEqual([expect.objectContaining({ videoId: 'v1' })]);
+
+    forgetMatch(wanted.id);
+    fetchJson
+      .mockReset()
+      .mockResolvedValueOnce(found())
+      .mockResolvedValueOnce(audio('https://a/3'));
+    await resolveDirect(wanted);
+    expect(bodies()[0]).toHaveProperty('query');
+  });
+
+  it('searches again when the remembered recording is gone', async () => {
+    fetchJson.mockResolvedValueOnce(found()).mockResolvedValueOnce(audio('https://a/1'));
+    await resolveDirect(wanted);
+    fetchJson
+      .mockResolvedValueOnce({ playabilityStatus: { status: 'UNPLAYABLE' } })
+      .mockResolvedValueOnce(searchAnswer(row('v2', 'BIRDS OF A FEATHER', details)))
+      .mockResolvedValueOnce(audio('https://a/2'));
+    await expect(resolveDirect(wanted)).resolves.toMatchObject({ uri: 'https://a/2' });
+    expect(bodies().at(-1)).toMatchObject({ videoId: 'v2' });
+  });
+
+  it('gets a new visitor when the one from the last run is refused', async () => {
+    forgetVisitorInMemory();
+    fetchJson.mockResolvedValueOnce(found()).mockResolvedValueOnce(audio('https://a/1'));
+    await resolveDirect(wanted);
+    forgetVisitorInMemory();
+    fetchJson
+      .mockResolvedValueOnce({ playabilityStatus: { status: 'LOGIN_REQUIRED' } })
+      .mockResolvedValueOnce(found())
+      .mockResolvedValueOnce(audio('https://a/2'));
+    await expect(resolveDirect(wanted)).resolves.toMatchObject({ uri: 'https://a/2' });
+  });
+
+  it('looks among videos only when asked, and only takes the same song', async () => {
+    const video = (id: string, title: string, by: string, length: string) =>
+      row(id, title, [by, ' • ', '12M views', ' • ', length]);
+    const answers = () =>
+      fetchJson
+        .mockReset()
+        .mockResolvedValueOnce(searchAnswer())
+        .mockResolvedValueOnce(searchAnswer())
+        .mockResolvedValueOnce(
+          searchAnswer(
+            video('live', 'Billie Eilish - BIRDS OF A FEATHER (Live)', 'Fan', '3:30'),
+            video('long', 'Billie Eilish - BIRDS OF A FEATHER (Official Video)', 'VEVO', '3:52'),
+            video('yes', 'Billie Eilish - BIRDS OF A FEATHER (Official Audio)', 'VEVO', '3:31')
+          )
+        )
+        .mockResolvedValueOnce(audio('https://a/video'));
+    answers();
+    await expect(resolveDirect(wanted)).rejects.toBeInstanceOf(NoDirectMatchError);
+    answers();
+    await expect(resolveDirect(wanted, undefined, { videos: true })).resolves.toMatchObject({
+      uri: 'https://a/video',
+    });
+    expect(bodies().at(-1)).toMatchObject({ videoId: 'yes' });
+  });
+
+  it('understands a video named song first, artist second', async () => {
+    const swapped = row('v9', 'BIRDS OF A FEATHER - Billie Eilish (Lyrics)', [
+      'Fan',
+      ' • ',
+      '9K views',
+      ' • ',
+      '3:30',
+    ]);
+    fetchJson
+      .mockResolvedValueOnce(searchAnswer())
+      .mockResolvedValueOnce(searchAnswer())
+      .mockResolvedValueOnce(searchAnswer(swapped))
+      .mockResolvedValueOnce(audio('https://a/video'));
+    await expect(resolveDirect(wanted, undefined, { videos: true })).resolves.toMatchObject({
+      uri: 'https://a/video',
+    });
+  });
+
+  it('reads the song out of a video title', () => {
+    expect(
+      videoAsSong(song('VEVO', 'Drake - One Dance (Official Music Video)', 174))
+    ).toMatchObject({ artists: 'Drake', title: 'One Dance', album: '' });
+    expect(videoAsSong(song('Drake', 'One Dance [Lyrics]', 174))).toMatchObject({
+      artists: 'Drake',
+      title: 'One Dance',
+    });
   });
 
   it('asks for a new address when the audio server refuses the first', async () => {

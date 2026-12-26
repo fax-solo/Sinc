@@ -1,21 +1,19 @@
 import { useMemo, useState } from 'react';
-import {
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  ScrollView,
-  View,
-} from 'react-native';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '../components/Text';
 import { Artwork } from '../components/Artwork';
-import { IconButton, PrimaryButton } from '../components/Buttons';
+import { GlassButton, PrimaryButton } from '../components/Buttons';
+import { Rise } from '../components/Motion';
+import { RoomLight } from '../components/RoomLight';
+import { PageHeader, SectionHeader } from '../components/Screen';
+import { Sleeve } from '../components/Sleeve';
 import { Field } from '../components/Fields';
 import { toast } from '../components/Overlays';
 import { EmptyState } from '../components/State';
-import { colors, radii, spacing } from '../theme';
+import { colors, pageGutter, radii, spacing } from '../theme';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import { playlistArtworkUrl } from '../../components/PlaylistCover';
 import type { RootStackParamList } from '../../app/navigation/types';
@@ -31,15 +29,11 @@ export function PlaylistEditorScreen({
   const addPlaylist = useLibraryStore((state) => state.addPlaylist);
   const updatePlaylist = useLibraryStore((state) => state.updatePlaylist);
   const setPlaylistCover = useLibraryStore((state) => state.setPlaylistCover);
-  const playlist = playlistId
-    ? playlists.find((item) => item.id === playlistId)
-    : undefined;
+  const playlist = playlistId ? playlists.find((item) => item.id === playlistId) : undefined;
 
   const [name, setName] = useState(playlist?.name ?? '');
   const [description, setDescription] = useState(playlist?.description ?? '');
-  const [coverChoice, setCoverChoice] = useState<string | null>(
-    playlist?.coverArtworkUrl ?? null
-  );
+  const [coverChoice, setCoverChoice] = useState<string | null>(playlist?.coverArtworkUrl ?? null);
   const [error, setError] = useState<string | null>(null);
 
   const tracks = useMemo(() => playlist?.tracks ?? [], [playlist?.tracks]);
@@ -60,13 +54,7 @@ export function PlaylistEditorScreen({
     return (
       <View style={{ flex: 1, backgroundColor: colors.background, paddingHorizontal: spacing.lg }}>
         <View style={{ flexDirection: 'row', paddingTop: insets.top + spacing.xs }}>
-          <IconButton
-            icon="chevron-back"
-            label="Back"
-            size={38}
-            background={colors.card}
-            onPress={() => navigation.goBack()}
-          />
+          <GlassButton icon="chevron-back" label="Back" onPress={() => navigation.goBack()} />
         </View>
         <EmptyState
           icon="list-outline"
@@ -113,52 +101,32 @@ export function PlaylistEditorScreen({
       style={{ flex: 1, backgroundColor: colors.background }}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
+      <RoomLight uri={coverChoice ?? automaticCover} />
       <ScrollView
         contentContainerStyle={{
           paddingTop: insets.top + spacing.xs,
-          paddingHorizontal: spacing.lg,
+          paddingHorizontal: pageGutter,
           paddingBottom: insets.bottom + spacing.xxl,
         }}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
-        <View
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: spacing.sm,
-            marginBottom: spacing.xl,
-          }}
-        >
-          <IconButton
-            icon="chevron-back"
-            label="Back"
-            size={38}
-            background={colors.card}
-            onPress={() => navigation.goBack()}
-          />
-          <View style={{ flex: 1 }}>
-            <Text variant="headline">
-              {mode === 'create' ? 'New playlist' : 'Edit playlist'}
-            </Text>
-            <Text variant="caption">
-              {mode === 'create' ? 'Name it now, add music next' : `${tracks.length} songs`}
-            </Text>
-          </View>
-        </View>
+        <PageHeader
+          title={mode === 'create' ? 'New playlist' : 'Edit playlist'}
+          subtitle={
+            mode === 'create' ? 'Name it now, add the music next' : `${tracks.length} songs`
+          }
+          onBack={() => navigation.goBack()}
+        />
 
-        <View style={{ alignItems: 'center', gap: spacing.sm, marginBottom: spacing.xl }}>
-          <Artwork
+        <Rise style={{ marginBottom: spacing.xl }}>
+          <Sleeve
             uri={coverChoice ?? automaticCover}
             size={180}
-            radius={radii.lg}
-            accessibilityLabel="Playlist cover preview"
-            style={{ borderWidth: 1, borderColor: colors.borderSoft }}
+            playing={false}
+            label="Playlist cover preview"
           />
-          <Text variant="caption">
-            {coverChoice ? 'Custom cover selected' : 'Automatic cover'}
-          </Text>
-        </View>
+        </Rise>
 
         <View style={{ gap: spacing.md }}>
           <Field
@@ -186,9 +154,7 @@ export function PlaylistEditorScreen({
 
         {coverOptions.length > 0 ? (
           <View style={{ marginTop: spacing.xl }}>
-            <Text variant="micro" style={{ marginBottom: spacing.xs }}>
-              COVER
-            </Text>
+            <SectionHeader title="Cover" subtitle="Pick one from the songs, or let Sinc choose" />
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
               <Pressable
                 onPress={() => setCoverChoice(null)}
@@ -199,9 +165,9 @@ export function PlaylistEditorScreen({
                   width: 74,
                   height: 74,
                   borderRadius: radii.md,
-                  backgroundColor: colors.card,
+                  backgroundColor: colors.glassStrong,
                   borderWidth: 2,
-                  borderColor: coverChoice == null ? colors.accent : colors.borderSoft,
+                  borderColor: coverChoice == null ? colors.accent : 'transparent',
                   alignItems: 'center',
                   justifyContent: 'center',
                   gap: 3,
@@ -209,7 +175,7 @@ export function PlaylistEditorScreen({
                 })}
               >
                 <Ionicons name="sparkles-outline" size={19} color={colors.textSecondary} />
-                <Text variant="caption" style={{ fontSize: 9 }}>
+                <Text variant="small" style={{ fontWeight: '700' }}>
                   Auto
                 </Text>
               </Pressable>
@@ -232,9 +198,6 @@ export function PlaylistEditorScreen({
                 </Pressable>
               ))}
             </View>
-            <Text variant="caption" style={{ marginTop: spacing.xs }}>
-              Covers come from songs in this playlist. Sinc does not upload or generate artwork.
-            </Text>
           </View>
         ) : null}
 

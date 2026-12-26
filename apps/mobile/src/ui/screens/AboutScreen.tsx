@@ -1,19 +1,18 @@
-import type { ComponentProps } from 'react';
-import { Linking, Pressable, ScrollView, View } from 'react-native';
-import Ionicons from '@react-native-vector-icons/ionicons';
+import { Linking, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '../components/Text';
-import { AppButton } from '../../components/AppButton';
+import { PrimaryButton } from '../components/Buttons';
 import { toast } from '../components/Overlays';
-import { colors, radii, spacing } from '../theme';
+import { CoverRecord, useRecordTints } from '../components/Record';
+import { SettingsGroup, SettingsPage, SettingsRow } from '../components/Settings';
+import { colors, spacing } from '../theme';
 import { APP_VERSION } from '../../services/updates/appUpdates';
 import { useUpdateStore } from '../../features/updates/updateStore';
 import { updateActionLabel, updateProgressMessage } from '../../features/updates/AboutUpdatesView';
 
 export function AboutScreen() {
   const navigation = useNavigation();
-  const insets = useSafeAreaInsets();
+  const tints = useRecordTints();
   const softStatus = useUpdateStore((state) => state.softStatus);
   const checkSoft = useUpdateStore((state) => state.checkSoft);
   const latest = useUpdateStore((state) => state.latest);
@@ -33,139 +32,39 @@ export function AboutScreen() {
   };
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.background }}>
-      {/* Header */}
-      <View
-        style={{
-          paddingTop: insets.top + spacing.sm,
-          paddingHorizontal: spacing.lg,
-          paddingBottom: spacing.md,
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-        }}
-      >
-        <Pressable
-          onPress={() => navigation.goBack()}
-          hitSlop={12}
-          style={({ pressed }) => ({
-            width: 40,
-            height: 40,
-            borderRadius: 20,
-            backgroundColor: colors.card,
-            alignItems: 'center',
-            justifyContent: 'center',
-            opacity: pressed ? 0.7 : 1,
-          })}
-        >
-          <Ionicons name="chevron-back" size={20} color={colors.text} />
-        </Pressable>
-        <Text style={{ fontSize: 18, fontWeight: '700', color: colors.text }}>About</Text>
-        <View style={{ width: 40 }} />
-      </View>
-
-      <ScrollView
-        contentContainerStyle={{
-          paddingHorizontal: spacing.lg,
-          paddingBottom: insets.bottom + spacing.xxl,
-        }}
-        showsVerticalScrollIndicator={false}
-      >
-        {/* App Hero */}
-        <View style={{ alignItems: 'center', marginVertical: spacing.xl }}>
-          <View
-            style={{
-              width: 80,
-              height: 80,
-              borderRadius: radii.xl,
-              backgroundColor: 'rgba(30, 215, 96, 0.16)',
-              borderWidth: 2,
-              borderColor: 'rgba(30, 215, 96, 0.35)',
-              alignItems: 'center',
-              justifyContent: 'center',
-              marginBottom: spacing.md,
-              shadowColor: colors.accent,
-              shadowOffset: { width: 0, height: 4 },
-              shadowOpacity: 0.3,
-              shadowRadius: 12,
-              elevation: 8,
-            }}
-          >
-            <Ionicons name="musical-notes" size={40} color={colors.accent} />
+    <SettingsPage title="About" onBack={() => navigation.goBack()}>
+      <SettingsGroup plain>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.lg }}>
+          <CoverRecord size={116} spinning tints={tints} />
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 30, lineHeight: 35, fontWeight: '900', letterSpacing: -0.9 }}>
+              Sinc
+            </Text>
+            <Text variant="bodyStrong" style={{ color: colors.accentBright }}>
+              Version {APP_VERSION}
+            </Text>
+            <Text variant="small" style={{ marginTop: 4 }}>
+              Listen. Discover. Enjoy.
+            </Text>
           </View>
-
-          <Text style={{ fontSize: 24, fontWeight: '800', color: colors.text }}>Sinc Music</Text>
-          <Text style={{ fontSize: 13, color: colors.textMuted, marginTop: 4 }}>
-            Version {APP_VERSION}
-          </Text>
-          <Text style={{ fontSize: 14, color: colors.textSecondary, marginTop: 8 }}>
-            Listen. Discover. Enjoy.
-          </Text>
         </View>
+      </SettingsGroup>
 
-        {/* Menu Options */}
-        <View
-          style={{
-            backgroundColor: colors.card,
-            borderRadius: radii.md,
-            borderWidth: 1,
-            borderColor: colors.borderSoft,
-            overflow: 'hidden',
-            marginBottom: spacing.xl,
-          }}
-        >
-          <AboutRow
-            icon="document-text-outline"
-            title="Terms of Service"
-            onPress={() => openLink('https://github.com/fax-solo/Sinc/blob/main/README.md')}
-          />
-          <AboutRow
-            icon="shield-outline"
-            title="Privacy Policy"
-            onPress={() => openLink('https://github.com/fax-solo/Sinc/blob/main/README.md')}
-          />
-          <AboutRow
-            icon="code-slash-outline"
-            title="Open Source Licenses"
-            onPress={() => openLink('https://github.com/fax-solo/Sinc')}
-          />
-          <AboutRow
-            icon="chatbubble-outline"
-            title="Contact Support"
-            onPress={() => openLink('https://github.com/fax-solo/Sinc/issues')}
-          />
-          <AboutRow
-            icon="star-outline"
-            title="Check for Updates"
-            detail={
-              checking
-                ? 'Checking…'
-                : softStatus === 'available'
-                  ? 'Update available!'
-                  : 'Up to date'
-            }
-            onPress={() => void checkSoft()}
-          />
-        </View>
-
-        {/* Available update card */}
-        {latest && softStatus === 'available' ? (
+      {latest && softStatus === 'available' ? (
+        <SettingsGroup plain order={1}>
           <View
             style={{
-              backgroundColor: colors.card,
-              borderRadius: radii.lg,
-              borderWidth: 1,
-              borderColor: 'rgba(30,215,96,0.24)',
-              padding: spacing.md,
-              marginBottom: spacing.xl,
+              backgroundColor: colors.accentSoft,
+              borderRadius: 24,
+              padding: spacing.lg,
               gap: spacing.sm,
             }}
           >
-            <Text style={{ fontSize: 15, fontWeight: '700', color: colors.text }}>
-              Update available: {latest.versionName}
+            <Text style={{ fontSize: 20, lineHeight: 25, fontWeight: '900', letterSpacing: -0.5 }}>
+              Sinc {latest.versionName} is here
             </Text>
             {latest.notes ? (
-              <Text style={{ fontSize: 13, color: colors.textSecondary }} numberOfLines={5}>
+              <Text variant="body" color="textSecondary" numberOfLines={5}>
                 {latest.notes}
               </Text>
             ) : null}
@@ -174,7 +73,7 @@ export function AboutScreen() {
                 style={{
                   height: 6,
                   borderRadius: 3,
-                  backgroundColor: colors.input,
+                  backgroundColor: colors.glassStrong,
                   overflow: 'hidden',
                 }}
               >
@@ -187,75 +86,59 @@ export function AboutScreen() {
                 />
               </View>
             ) : null}
-            {updateMessage ? (
-              <Text style={{ fontSize: 12, color: colors.textSecondary }}>{updateMessage}</Text>
-            ) : (
-              <Text style={{ fontSize: 12, color: colors.textMuted }}>
-                Installs in place over the current app and keeps your data.
-              </Text>
-            )}
-            <AppButton
+            <Text variant="small">
+              {updateMessage ?? 'Installs over the app you have and keeps your data.'}
+            </Text>
+            <PrimaryButton
               label={updateActionLabel(installStatus, downloadPercent, latest.versionName)}
               onPress={() => void startUpdate()}
               disabled={updateBusy}
             />
           </View>
-        ) : null}
-
-        {/* Made with love footer */}
-        <View style={{ alignItems: 'center', marginTop: spacing.md }}>
-          <Text style={{ fontSize: 13, color: colors.textMuted, textAlign: 'center' }}>
-            Made with ❤️ for music lovers
-          </Text>
-          <Ionicons
-            name="musical-note"
-            size={16}
-            color={colors.accent}
-            style={{ marginTop: spacing.xs }}
-          />
-        </View>
-      </ScrollView>
-    </View>
-  );
-}
-
-function AboutRow({
-  icon,
-  title,
-  detail,
-  onPress,
-}: {
-  icon: ComponentProps<typeof Ionicons>['name'];
-  title: string;
-  detail?: string;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      onPress={onPress}
-      style={({ pressed }) => ({
-        minHeight: 52,
-        flexDirection: 'row',
-        alignItems: 'center',
-        paddingHorizontal: spacing.md,
-        borderBottomWidth: 1,
-        borderBottomColor: colors.borderSoft,
-        opacity: pressed ? 0.7 : 1,
-      })}
-    >
-      <Ionicons
-        name={icon}
-        size={20}
-        color={colors.textSecondary}
-        style={{ marginRight: spacing.md }}
-      />
-      <Text style={{ flex: 1, fontSize: 15, fontWeight: '600', color: colors.text }}>{title}</Text>
-      {detail ? (
-        <Text style={{ fontSize: 13, color: colors.accent, marginRight: spacing.xs }}>
-          {detail}
-        </Text>
+        </SettingsGroup>
       ) : null}
-      <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
-    </Pressable>
+
+      <SettingsGroup order={2}>
+        <SettingsRow
+          icon="rocket-outline"
+          title="Check for updates"
+          value={
+            checking
+              ? 'Checking…'
+              : softStatus === 'available'
+                ? 'Update available'
+                : softStatus === 'error'
+                  ? 'Could not check'
+                  : softStatus === 'up-to-date'
+                    ? 'Up to date'
+                    : undefined
+          }
+          onPress={() => void checkSoft()}
+        />
+        <SettingsRow
+          icon="chatbubble-outline"
+          title="Contact support"
+          onPress={() => openLink('https://github.com/fax-solo/Sinc/issues')}
+        />
+      </SettingsGroup>
+
+      <SettingsGroup title="The small print" order={3} note="Made with ❤️ for music lovers">
+        <SettingsRow
+          icon="document-text-outline"
+          title="Terms of service"
+          onPress={() => openLink('https://github.com/fax-solo/Sinc/blob/main/README.md')}
+        />
+        <SettingsRow
+          icon="shield-outline"
+          title="Privacy policy"
+          onPress={() => openLink('https://github.com/fax-solo/Sinc/blob/main/README.md')}
+        />
+        <SettingsRow
+          icon="code-slash-outline"
+          title="Open source licenses"
+          onPress={() => openLink('https://github.com/fax-solo/Sinc')}
+        />
+      </SettingsGroup>
+    </SettingsPage>
   );
 }

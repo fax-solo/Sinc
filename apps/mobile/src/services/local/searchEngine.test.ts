@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CanonicalArtist, CanonicalTrack } from '@sinc/shared';
+import type { CanonicalArtist, CanonicalPlaylist, CanonicalTrack } from '@sinc/shared';
 import { clearAllProviderCaches, PROVIDER_CACHE_TTL_MS } from '../providers/cache';
+import { ytmusicPlaylists } from '../providers/ytmusicPlaylists';
 import { audius } from '../providers/audius';
 import { deezer } from '../providers/deezer';
 import { itunes } from '../providers/itunes';
@@ -96,6 +97,94 @@ describe('searchEngine', () => {
   beforeEach(() => {
     clearAllProviderCaches();
     resetSearchEngineState();
+    vi.spyOn(ytmusicPlaylists, 'search').mockResolvedValue([]);
+    vi.spyOn(ytmusicPlaylists, 'searchOfficial').mockResolvedValue([]);
+  });
+
+  it('makes a viral song the top result, not an unknown artist of that name', async () => {
+    const mocks = categoryMocks();
+    const song = (id: string, name: string, title: string, deezerRank: number): CanonicalTrack => ({
+      ...track(id, 'deezer', title),
+      artists: [{ id: `deezer:${name}`, name, providerIds: {}, genres: [] }],
+      providerMetadata: { deezerRank },
+    });
+    mocks.tracks.itunes.mockResolvedValue([]);
+    mocks.tracks.deezer.mockResolvedValue([
+      song('1', 'Jason Derulo', 'It Girl', 625_795),
+      song('2', "Aliyah's Interlude", 'IT GIRL (Sped up Version)', 598_814),
+      song('3', "Aliyah's Interlude", 'IT GIRL', 461_554),
+    ]);
+    mocks.artists.itunes.mockResolvedValue([]);
+    mocks.artists.deezer.mockResolvedValue([
+      { ...artist('9', 'deezer', 'It Girl'), providerMetadata: { deezerFans: 1_128 } },
+    ]);
+    const results = await searchCatalog('it girl', 'all', undefined, { mode: 'live' });
+    expect(results.topResult).toMatchObject({ type: 'track', id: 'deezer:3' });
+  });
+
+  describe('playlists', () => {
+    const playlist = (name: string, extra: Partial<CanonicalPlaylist> = {}): CanonicalPlaylist => ({
+      id: name,
+      name,
+      owner: { id: 'u', name: 'Someone' },
+      isCollaborative: false,
+      trackCount: 0,
+      providerIds: {},
+      createdAt: '',
+      updatedAt: '',
+      ...extra,
+    });
+    const names = async (query: string, mode: 'live' | 'full' = 'full'): Promise<string[]> =>
+      ((await searchCatalog(query, 'playlists', undefined, { mode })).playlists?.data ?? []).map(
+        (entry) => entry.id
+      );
+
+    it('puts what everyone opens first and keeps only the best copies of a name', async () => {
+      vi.spyOn(audius, 'searchPlaylists').mockResolvedValue([]);
+      vi.spyOn(deezer, 'searchPlaylists').mockResolvedValue([
+        playlist('short', { name: 'rap caviar', trackCount: 14 }),
+        playlist('full', { name: 'rap caviar', trackCount: 198 }),
+        playlist('other', { name: 'rap caviar 2021', trackCount: 30 }),
+      ]);
+      vi.mocked(ytmusicPlaylists.search).mockResolvedValue([
+        playlist('unseen', { name: 'Rap Caviar', viewCount: 3 }),
+        playlist('hit', { name: 'RapCaviar', viewCount: 8_600_000 }),
+        playlist('charts', { name: 'Top Rap Songs - RapCaviar', viewCount: 6_700_000 }),
+      ]);
+      expect(await names('rap caviar playlist')).toEqual(['hit', 'full', 'charts', 'other']);
+    });
+
+    it("offers YouTube Music's own picks although their names differ", async () => {
+      vi.spyOn(audius, 'searchPlaylists').mockResolvedValue([]);
+      vi.spyOn(deezer, 'searchPlaylists').mockResolvedValue([]);
+      vi.mocked(ytmusicPlaylists.searchOfficial).mockResolvedValue([
+        playlist('Beast Mode Hip-Hop', { trackCount: 134 }),
+      ]);
+      vi.mocked(ytmusicPlaylists.search).mockResolvedValue([
+        playlist('GYM MUSIC', { viewCount: 1_800_000 }),
+        playlist('Songs for the gym', { viewCount: 34_000 }),
+      ]);
+      expect(await names('gym')).toEqual(['GYM MUSIC', 'Beast Mode Hip-Hop', 'Songs for the gym']);
+    });
+
+    it('asks YouTube only once typing pauses, and never for a replaced search', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.spyOn(audius, 'searchPlaylists').mockResolvedValue([]);
+        vi.spyOn(deezer, 'searchPlaylists').mockResolvedValue([]);
+        const typing = new AbortController();
+        const replaced = searchCatalog('gy', 'playlists', typing.signal, { mode: 'live' });
+        await vi.advanceTimersByTimeAsync(300);
+        typing.abort();
+        await replaced;
+        const settled = searchCatalog('gym', 'playlists', undefined, { mode: 'live' });
+        await vi.advanceTimersByTimeAsync(1_000);
+        await settled;
+        expect(vi.mocked(ytmusicPlaylists.search).mock.calls).toEqual([['gym']]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   afterEach(() => {

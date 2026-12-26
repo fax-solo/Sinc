@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Pressable, StyleSheet, TextInput, View } from 'react-native';
-import Ionicons from '@react-native-vector-icons/ionicons';
+import { StyleSheet, TextInput, View } from 'react-native';
 import { Text } from '../../ui/components/Text';
-import { PrimaryButton } from '../../ui/components/Buttons';
+import { IconButton, PrimaryButton } from '../../ui/components/Buttons';
+import { CoverRecord, useRecordTints } from '../../ui/components/Record';
+import { RoomLight } from '../../ui/components/RoomLight';
 import { colors, radii, spacing } from '../../ui/theme';
 import { useLockStore } from './lockStore';
 import {
@@ -27,6 +28,8 @@ function mmss(ms: number): string {
 export function LockScreen() {
   const verifyPin = useLockStore((s) => s.verifyPin);
   const unlock = useLockStore((s) => s.unlock);
+
+  const tints = useRecordTints();
 
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -107,49 +110,50 @@ export function LockScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <View
+      <RoomLight height={520} />
+      <CoverRecord size={150} spinning={false} tints={tints} />
+      <Text
+        accessibilityRole="header"
         style={{
-          width: 78,
-          height: 78,
-          borderRadius: 39,
-          backgroundColor: colors.accentSoft,
-          borderWidth: 1,
-          borderColor: 'rgba(30, 215, 96, 0.24)',
-          alignItems: 'center',
-          justifyContent: 'center',
-          marginBottom: spacing.lg,
+          marginTop: spacing.xl,
+          fontSize: 34,
+          lineHeight: 39,
+          fontWeight: '900',
+          letterSpacing: -1.1,
         }}
       >
-        <Ionicons name="musical-notes" size={38} color={colors.accent} />
-      </View>
-      <Text variant="display">Sinc</Text>
-      <Text variant="body" color="textSecondary" style={{ marginTop: spacing.xs }}>
-        Enter your PIN to continue
+        Welcome back
+      </Text>
+      <Text variant="body" color="textSecondary" style={{ marginTop: spacing.xxs }}>
+        Enter your PIN to open Sinc
       </Text>
 
-      <TextInput
-        value={pin}
-        onChangeText={(text) => {
-          setPin(text.replace(/\D/g, ''));
-          setError(null);
-        }}
-        keyboardType="number-pad"
-        secureTextEntry
-        maxLength={6}
-        autoFocus
-        accessibilityLabel="PIN"
-        placeholder="••••"
-        placeholderTextColor={colors.textMuted}
-        style={[
-          styles.pinInput,
-          {
-            backgroundColor: colors.input,
-            borderRadius: radii.md,
-            color: colors.text,
-            borderColor: error ? colors.error : colors.border,
-          },
-        ]}
-      />
+      {/* The wrapper keeps the field in front of the light in a browser too. */}
+      <View style={{ alignSelf: 'stretch' }}>
+        <TextInput
+          value={pin}
+          onChangeText={(text) => {
+            setPin(text.replace(/\D/g, ''));
+            setError(null);
+          }}
+          keyboardType="number-pad"
+          secureTextEntry
+          maxLength={6}
+          autoFocus
+          accessibilityLabel="PIN"
+          placeholder="••••"
+          placeholderTextColor={colors.textMuted}
+          style={[
+            styles.pinInput,
+            {
+              backgroundColor: colors.glassStrong,
+              borderRadius: radii.xl,
+              color: colors.text,
+              borderColor: error ? colors.error : 'transparent',
+            },
+          ]}
+        />
+      </View>
 
       {error ? (
         <Text variant="body" style={{ color: colors.error, marginTop: spacing.sm }}>
@@ -166,27 +170,17 @@ export function LockScreen() {
       />
 
       {bioAvailable && !locked ? (
-        <Pressable
-          onPress={() => void attemptBiometric()}
+        <IconButton
+          icon="finger-print"
+          label="Unlock with biometrics"
+          size={60}
+          iconSize={30}
+          color={colors.accentBright}
+          background={colors.glassStrong}
           disabled={busy}
-          hitSlop={8}
-          accessibilityRole="button"
-          accessibilityLabel="Unlock with biometrics"
-          style={{
-            marginTop: spacing.md,
-            width: 46,
-            height: 46,
-            borderRadius: 23,
-            borderWidth: 1,
-            borderColor: colors.border,
-            backgroundColor: colors.card,
-            alignItems: 'center',
-            justifyContent: 'center',
-            opacity: busy ? 0.5 : 1,
-          }}
-        >
-          <Ionicons name="finger-print" size={25} color={colors.accentBright} />
-        </Pressable>
+          style={{ marginTop: spacing.lg }}
+          onPress={() => void attemptBiometric()}
+        />
       ) : null}
     </View>
   );
@@ -203,10 +197,10 @@ const styles = StyleSheet.create({
     alignSelf: 'stretch',
     marginTop: 24,
     paddingHorizontal: 16,
-    paddingVertical: 14,
-    fontSize: 22,
+    paddingVertical: 16,
+    fontSize: 26,
     textAlign: 'center',
     letterSpacing: 10,
-    borderWidth: 1,
+    borderWidth: 1.5,
   },
 });

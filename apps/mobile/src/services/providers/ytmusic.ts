@@ -6,6 +6,7 @@
  */
 import type { CanonicalTrack } from '@sinc/shared';
 import type { PlaybackSource } from '../../api/music';
+import { storage, STORAGE_KEYS } from '../../utils/storage';
 import { matchVariantIdentity, normalizeVariantText } from '../library/trackVariant';
 import { searchTitle } from './download-source';
 import { ProviderError, providerFetchJson, providerFetchText } from './http';
@@ -22,6 +23,9 @@ const CHECK_TIMEOUT_MS = 2_500;
 
 /** Search results limited to official songs: no videos, covers or uploads. */
 const SONGS_ONLY = 'EgWKAQIIAWoKEAkQBRAKEAMQBA==';
+/** The same for videos, where songs missing from the official list turn up. */
+const VIDEOS_ONLY = 'EgWKAQIQAWoKEAkQChAFEAMQBA==';
+const MAX_VIDEO_DURATION_DIFFERENCE_SECONDS = 2;
 const SEARCH_CLIENT = { clientName: 'WEB_REMIX', clientVersion: '1.20260707.12.00', hl: 'en' };
 const PLAYER_USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15';
@@ -104,6 +108,54 @@ export function resetRefusals(): void {
 
 /** Ties the player request to the search; YouTube refuses it without one. */
 let visitorId: string | null = null;
+/** True while visitorId comes from an earlier run and has not been confirmed. */
+let visitorRestored = false;
+const VISITOR_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_REMEMBERED = 500;
+
+interface RememberedMatches {
+  visitor?: { id: string; at: number };
+  /** Song id to video id, oldest first. */
+  videos: [string, string][];
+}
+
+function readMatches(): RememberedMatches {
+  const saved = storage.getObject<Partial<RememberedMatches>>(STORAGE_KEYS.YT_MATCHES);
+  return { visitor: saved?.visitor, videos: Array.isArray(saved?.videos) ? saved.videos : [] };
+}
+
+function rememberMatch(trackId: string, videoId: string | null): void {
+  const saved = readMatches();
+  const videos = saved.videos.filter(([id]) => id !== trackId);
+  if (videoId) videos.push([trackId, videoId]);
+  storage.setObject(STORAGE_KEYS.YT_MATCHES, { ...saved, videos: videos.slice(-MAX_REMEMBERED) });
+}
+
+/** Searches for this song again next time, e.g. after its recording failed. */
+export function forgetMatch(trackId: string): void {
+  if (readMatches().videos.some(([id]) => id === trackId)) rememberMatch(trackId, null);
+}
+
+function setVisitor(id: string): void {
+  visitorRestored = false;
+  if (id === visitorId) return;
+  visitorId = id;
+  storage.setObject(STORAGE_KEYS.YT_MATCHES, { ...readMatches(), visitor: { id, at: Date.now() } });
+}
+
+function restoreVisitor(): void {
+  if (visitorId) return;
+  const saved = readMatches().visitor;
+  if (!saved || Date.now() - saved.at > VISITOR_TTL_MS) return;
+  visitorId = saved.id;
+  visitorRestored = true;
+}
+
+/** Starts over as after a restart (tests). */
+export function forgetVisitorInMemory(): void {
+  visitorId = null;
+  visitorRestored = false;
+}
 
 function collectRows(node: unknown, rows: SongRow[]): void {
   if (Array.isArray(node)) {
@@ -257,16 +309,76 @@ async function post<T>(
   }
 }
 
-async function searchSongs(query: string, signal?: AbortSignal): Promise<SongCandidate[]> {
-  const response = await post<{ responseContext?: { visitorData?: string } }>(
-    'https://music.youtube.com/youtubei/v1/search',
-    SEARCH_CLIENT,
-    { query, params: SONGS_ONLY },
-    { Origin: 'https://music.youtube.com', 'User-Agent': PLAYER_USER_AGENT },
+export interface CatalogAnswer {
+  responseContext?: { visitorData?: string };
+}
+
+/**
+ * One request to YouTube Music's catalog, unless YouTube asked for a pause.
+ * The next page of a list needs the visitor of the first one; without it
+ * YouTube starts the list over.
+ */
+export async function askYouTubeMusic(
+  endpoint: 'search' | 'browse',
+  body: Record<string, unknown>,
+  options: { signal?: AbortSignal; visitor?: string } = {}
+): Promise<CatalogAnswer> {
+  if (Date.now() < refusedUntil) throw new DirectRefusedError();
+  const { signal, visitor } = options;
+  const response = await post<CatalogAnswer>(
+    `https://music.youtube.com/youtubei/v1/${endpoint}`,
+    visitor ? { ...SEARCH_CLIENT, visitorData: visitor } : SEARCH_CLIENT,
+    body,
+    {
+      Origin: 'https://music.youtube.com',
+      'User-Agent': PLAYER_USER_AGENT,
+      ...(visitor ? { 'X-Goog-Visitor-Id': visitor } : {}),
+    },
     signal
   );
-  visitorId = response.responseContext?.visitorData ?? visitorId;
-  return parseSongs(response);
+  const answered = response.responseContext?.visitorData;
+  if (answered) setVisitor(answered);
+  return response;
+}
+
+async function searchSongs(
+  query: string,
+  signal?: AbortSignal,
+  params = SONGS_ONLY
+): Promise<SongCandidate[]> {
+  return parseSongs(await askYouTubeMusic('search', { query, params }, { signal }));
+}
+
+/** Reads "Artist - Song (Official Audio)" the way a song row would say it. */
+export function videoAsSong(video: SongCandidate): SongCandidate {
+  const title = video.title
+    .replace(
+      /\s*[([](?:official\s*)?(?:hd\s*|4k\s*)?(?:music\s*|lyrics?\s*)?(?:video|audio|visuali[sz]er|lyrics?)(?:\s*(?:hd|4k))?[)\]]/gi,
+      ''
+    )
+    .trim();
+  const named = /^(.+?)\s+[-–—]\s+(.+)$/.exec(title);
+  return {
+    ...video,
+    title: named ? named[2] : title,
+    artists: named ? named[1] : video.artists,
+    // The middle column counts views; it names no album.
+    album: '',
+  };
+}
+
+function matchingVideos(track: CanonicalTrack, videos: SongCandidate[]): SongCandidate[] {
+  if (track.durationMs <= 0) return [];
+  // Uploaders write both "Artist - Song" and "Song - Artist".
+  const readings = videos.map(videoAsSong).flatMap((song, index) => {
+    const swapped = { ...song, title: song.artists, artists: song.title };
+    return song.artists === videos[index]?.artists ? [song] : [song, swapped];
+  });
+  return matchingSongs(track, readings).filter(
+    (video) =>
+      Math.abs(video.durationSeconds - track.durationMs / 1000) <=
+      MAX_VIDEO_DURATION_DIFFERENCE_SECONDS
+  );
 }
 
 /** The audio address of one video, or null when it cannot be played. */
@@ -339,20 +451,58 @@ async function workingAudioOf(
  */
 export async function resolveDirect(
   track: CanonicalTrack,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: {
+    /** Also look among videos, where no other tool can take over. */
+    videos?: boolean;
+  }
 ): Promise<PlaybackSource> {
   if (Date.now() < refusedUntil) throw new DirectRefusedError();
   const artist = track.artists[0]?.name ?? '';
   const title = searchTitle(track.title);
+  // Songs from a YouTube Music playlist already name their recording.
+  // Songs found before are remembered.
+  const known =
+    track.providerIds.ytmusic ?? readMatches().videos.find(([id]) => id === track.id)?.[1];
+  if (known) restoreVisitor();
+  if (known && visitorId) {
+    try {
+      const source = await workingAudioOf(known, signal);
+      if (source) return source;
+      forgetMatch(track.id);
+    } catch (error) {
+      // Only the old visitor was refused; the search below gets a new one.
+      if (!(error instanceof DirectRefusedError && visitorRestored)) throw error;
+      if (Date.now() < refusedUntil) throw error;
+      refusals = 0;
+      visitorId = null;
+      visitorRestored = false;
+    }
+  }
+  const needsKnown = Boolean(known) && !visitorId;
   let songs = matchingSongs(track, await searchSongs(`${artist} ${title}`.trim(), signal));
+  // After a restart only the search above could open the door for it.
+  if (needsKnown && known) {
+    const source = await workingAudioOf(known, signal);
+    if (source) return source;
+  }
   // The same search does not always return the same songs; a second one with the
   // words swapped often finds what the first left out.
   if (songs.length === 0 && artist) {
     songs = matchingSongs(track, await searchSongs(`${title} ${artist}`, signal));
   }
+  if (songs.length === 0 && options?.videos) {
+    songs = matchingVideos(
+      track,
+      await searchSongs(`${artist} ${title}`.trim(), signal, VIDEOS_ONLY)
+    );
+  }
   for (const song of songs.slice(0, MAX_ATTEMPTS)) {
     const source = await workingAudioOf(song.videoId, signal);
-    if (source) return source;
+    if (source) {
+      rememberMatch(track.id, song.videoId);
+      return source;
+    }
   }
   throw new NoDirectMatchError();
 }

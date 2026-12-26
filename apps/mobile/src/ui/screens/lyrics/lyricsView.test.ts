@@ -37,8 +37,8 @@ describe('lyrics view decisions', () => {
   });
 
   it('names the actual synchronization type', () => {
-    expect(syncLevelLabel('word')).toBe('WORD SYNC');
-    expect(syncLevelLabel('line')).toBe('LINE SYNC');
-    expect(syncLevelLabel('static')).toBe('STATIC');
+    expect(syncLevelLabel('word')).toBe('Word by word');
+    expect(syncLevelLabel('line')).toBe('Line by line');
+    expect(syncLevelLabel('static')).toBe('Not timed');
   });
 });

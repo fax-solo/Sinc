@@ -4,6 +4,6 @@
     "lib": ["ES2020", "DOM", "DOM.Iterable"],
     "types": ["react-native", "vite/client"]
   },
-  "include": ["web/**/*", "src/**/*.web.ts", "src/**/*.web.tsx"],
+  "include": ["web/**/*", "src/**/*.web.ts", "src/**/*.web.tsx", "src/**/*.web.test.ts"],
   "exclude": ["node_modules"]
 }

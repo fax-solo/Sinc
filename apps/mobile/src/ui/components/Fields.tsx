@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import { colors, radii, spacing } from '../theme';
+import { Springy } from './Motion';
 import { Text } from './Text';
 
 interface SearchInputProps extends Omit<TextInputProps, 'style'> {
@@ -27,15 +28,13 @@ export const SearchInput = forwardRef<TextInput, SearchInputProps>(function Sear
     <View
       style={[
         {
-          minHeight: 48,
+          minHeight: 54,
           flexDirection: 'row',
           alignItems: 'center',
           gap: spacing.sm,
-          paddingHorizontal: spacing.md,
-          borderRadius: radii.md,
-          backgroundColor: colors.input,
-          borderWidth: 1,
-          borderColor: colors.borderSoft,
+          paddingHorizontal: 18,
+          borderRadius: radii.full,
+          backgroundColor: colors.glassStrong,
         },
         containerStyle,
       ]}
@@ -46,7 +45,7 @@ export const SearchInput = forwardRef<TextInput, SearchInputProps>(function Sear
         value={value}
         onChangeText={onChangeText}
         autoFocus={autoFocus}
-        placeholderTextColor={colors.textMuted}
+        placeholderTextColor={colors.textSecondary}
         selectionColor={colors.accent}
         accessibilityLabel="Search"
         returnKeyType="search"
@@ -56,8 +55,8 @@ export const SearchInput = forwardRef<TextInput, SearchInputProps>(function Sear
           flex: 1,
           color: colors.text,
           fontFamily: 'sans-serif',
-          fontSize: 15,
-          paddingVertical: 12,
+          fontSize: 16,
+          paddingVertical: 14,
         }}
         {...rest}
       />
@@ -87,26 +86,25 @@ interface FilterChipProps {
 
 export function FilterChip({ label, active, onPress, count }: FilterChipProps) {
   return (
-    <Pressable
+    <Springy
       onPress={onPress}
-      accessibilityRole="button"
-      accessibilityState={{ selected: Boolean(active) }}
-      style={({ pressed }) => ({
+      label={typeof count === 'number' ? `${label}, ${count}` : label}
+      state={{ selected: Boolean(active) }}
+      give={0.92}
+      style={{
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 5,
-        paddingHorizontal: 14,
-        minHeight: 34,
+        gap: 6,
+        paddingHorizontal: 16,
+        minHeight: 40,
         borderRadius: radii.full,
-        backgroundColor: active ? colors.accent : colors.card,
-        opacity: pressed ? 0.75 : 1,
-      })}
+        backgroundColor: active ? colors.accent : colors.glassStrong,
+      }}
     >
       <Text
-        variant="small"
+        variant="bodyStrong"
         style={{
-          color: active ? colors.onAccent : colors.textSecondary,
-          fontWeight: '700',
+          color: active ? colors.onAccent : colors.text,
         }}
       >
         {label}
@@ -119,7 +117,7 @@ export function FilterChip({ label, active, onPress, count }: FilterChipProps) {
           {count}
         </Text>
       ) : null}
-    </Pressable>
+    </Springy>
   );
 }
 
@@ -132,27 +130,23 @@ interface FieldProps extends Omit<TextInputProps, 'style'> {
 
 export function Field({ label, hint, error, multiline, ...rest }: FieldProps) {
   return (
-    <View style={{ gap: 6 }}>
-      {label ? (
-        <Text variant="micro" style={{ color: colors.textSecondary }}>
-          {label}
-        </Text>
-      ) : null}
+    <View style={{ gap: 8 }}>
+      {label ? <Text variant="bodyStrong">{label}</Text> : null}
       <TextInput
-        placeholderTextColor={colors.textMuted}
+        placeholderTextColor={colors.textSecondary}
         selectionColor={colors.accent}
         multiline={multiline}
         style={{
-          minHeight: multiline ? 96 : 48,
-          borderRadius: radii.md,
-          backgroundColor: colors.input,
-          borderWidth: 1,
-          borderColor: error ? colors.error : colors.borderSoft,
+          minHeight: multiline ? 104 : 54,
+          borderRadius: 20,
+          backgroundColor: colors.glassStrong,
+          borderWidth: 1.5,
+          borderColor: error ? colors.error : 'transparent',
           color: colors.text,
-          paddingHorizontal: 14,
-          paddingVertical: multiline ? 12 : 0,
+          paddingHorizontal: 18,
+          paddingVertical: multiline ? 14 : 0,
           fontFamily: 'sans-serif',
-          fontSize: 15,
+          fontSize: 16,
           textAlignVertical: multiline ? 'top' : 'center',
         }}
         {...rest}

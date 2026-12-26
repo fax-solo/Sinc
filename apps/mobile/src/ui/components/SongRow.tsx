@@ -1,11 +1,16 @@
-import { memo, type ReactNode } from 'react';
-import { Pressable, View } from 'react-native';
+import { memo, useEffect, useRef, type ReactNode } from 'react';
+import { Platform, Pressable, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { CanonicalTrack } from '@sinc/shared';
 import { colors, radii, spacing } from '../theme';
 import { Text } from './Text';
 import { Artwork } from './Artwork';
+import { SelectMark } from './SelectMark';
 import { formatDuration } from '../../utils/format';
+import { playerService } from '../../services/player/PlayerService';
+
+/** A finger that only starts a scroll has moved on by then. Browsers already wait 50 ms. */
+const TOUCH_SETTLE_MS = Platform.OS === 'web' ? 0 : 40;
 
 interface SongRowProps {
   track: CanonicalTrack;
@@ -44,10 +49,18 @@ export const SongRow = memo(function SongRow({
   const artistLine =
     subtitle || track.artists.map((artist) => artist.name).join(', ') || 'Unknown artist';
   const artSize = compact ? 44 : 52;
+  const touch = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(touch.current), []);
 
   return (
     <Pressable
       onPress={onPress}
+      onPressIn={() => {
+        if (selectionMode || isCurrent) return;
+        clearTimeout(touch.current);
+        touch.current = setTimeout(() => playerService.warmTouched(track), TOUCH_SETTLE_MS);
+      }}
+      onPressOut={() => clearTimeout(touch.current)}
       onLongPress={onLongPress ?? onMore}
       delayLongPress={350}
       accessibilityRole="button"
@@ -62,7 +75,9 @@ export const SongRow = memo(function SongRow({
         marginHorizontal: -6,
         paddingVertical: compact ? 7 : 8,
         paddingHorizontal: 6,
-        borderRadius: radii.sm,
+        borderRadius: radii.lg,
+        // Rounded panes that touch would read as one block.
+        marginVertical: selectionMode ? 1 : 0,
         backgroundColor: selectionMode && selected ? colors.accentSoft : 'transparent',
         opacity: pressed ? 0.7 : 1,
       })}
@@ -141,13 +156,7 @@ export const SongRow = memo(function SongRow({
       </View>
 
       {selectionMode ? (
-        <View style={{ width: 32, alignItems: 'center' }}>
-          <Ionicons
-            name={selected ? 'checkmark-circle' : 'ellipse-outline'}
-            size={24}
-            color={selected ? colors.accent : colors.textMuted}
-          />
-        </View>
+        <SelectMark selected={Boolean(selected)} />
       ) : (
         <>
           {trailing}

@@ -41,14 +41,18 @@ import {
   planSearch,
   rankArtistsForQuery,
   rankNamedEntities,
+  playlistPopularity,
   scorePlaylist,
   selectTopResult,
   trackPopularitySignals,
+  type NamedEntityRankingOptions,
   type QueryCorrection,
 } from '@sinc/shared';
 import { audius } from '../providers/audius';
 import { deezer } from '../providers/deezer';
+import { getProviderCache } from '../providers/cache';
 import { itunes } from '../providers/itunes';
+import { ytmusicPlaylists } from '../providers/ytmusicPlaylists';
 import { deduplicateArtists } from './artistIdentity';
 import type { SearchResults, SearchType } from './searchTypes';
 import { callList, resetSearchProviderInFlight, summarizeOutcomes } from './searchProviders';
@@ -61,6 +65,7 @@ import {
   metaFor,
   poolFromOutcomes,
   rankTracks,
+  shareOfWords,
   respondedEmpty,
   trackProviderPositionOf,
   trackRelevance,
@@ -72,6 +77,83 @@ const MIN_FETCH_LIMIT = 25;
 const PROVIDER_TIMEOUT_MS = 4500;
 /** Popularity assumed when nothing is known, as for albums and playlists. */
 const UNKNOWN_PROMINENCE = 0.2;
+
+/** How long typing must pause before YouTube is asked; it blocks busy callers. */
+const YOUTUBE_TYPING_PAUSE_MS = 700;
+/** YouTube Music's own best answers count even when the words differ. */
+const OFFICIAL_PICKS = 5;
+const OFFICIAL_PICK_SCORE = 70;
+/** YouTube shows no views for its own playlists; they stand with the hits. */
+const OFFICIAL_PICK_POPULARITY = 0.75;
+
+const officialPicks = new WeakSet<CanonicalPlaylist>();
+
+const PLAYLIST_RANKING: NamedEntityRankingOptions<CanonicalPlaylist> = {
+  namesOf: (playlist) => [playlist.name, playlist.owner?.name],
+  baseScoreOf: (playlist, value) =>
+    Math.max(scorePlaylist(value, playlist), officialPicks.has(playlist) ? OFFICIAL_PICK_SCORE : 0),
+  popularityOf: (playlist) =>
+    officialPicks.has(playlist) ? OFFICIAL_PICK_POPULARITY : playlistPopularity(playlist),
+  popularityWeight: 1.2,
+};
+
+/** Dozens of listeners use the same name; more copies only hide other lists. */
+const MAX_SAME_NAME = 2;
+
+function rankPlaylists(
+  playlists: CanonicalPlaylist[],
+  query: string,
+  correctedQuery?: string
+): RankedNamedEntity<CanonicalPlaylist>[] {
+  const seen = new Map<string, number>();
+  return rankNamedEntities(playlists, query, { ...PLAYLIST_RANKING, correctedQuery }).filter(
+    ({ item }) => {
+      const name = normalizeText(item.name).replace(/ /g, '') || item.id;
+      const count = (seen.get(name) ?? 0) + 1;
+      seen.set(name, count);
+      return count <= MAX_SAME_NAME;
+    }
+  );
+}
+
+/** Resolves false when the search was replaced before the pause was over. */
+function typingPaused(signal?: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    const done = (paused: boolean): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      resolve(paused);
+    };
+    const onAbort = (): void => done(false);
+    const timer = setTimeout(() => done(true), YOUTUBE_TYPING_PAUSE_MS);
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function youtubePlaylists(
+  query: string,
+  normalized: string,
+  kind: 'listeners' | 'official',
+  typing: boolean,
+  signal?: AbortSignal
+): Promise<ProviderOutcome<CanonicalPlaylist[]>> {
+  const key = `playlists:${kind}:${normalized}`;
+  if (typing && !getProviderCache('youtube', key) && !(await typingPaused(signal))) {
+    return { provider: 'youtube', status: 'SUCCESS_EMPTY', data: [] };
+  }
+  const outcome = await callList(
+    'youtube',
+    key,
+    () =>
+      kind === 'official' ? ytmusicPlaylists.searchOfficial(query) : ytmusicPlaylists.search(query),
+    signal
+  );
+  if (kind === 'official') {
+    for (const playlist of outcome.data.slice(0, OFFICIAL_PICKS)) officialPicks.add(playlist);
+  }
+  return outcome;
+}
 
 /**
  * Category-specific relevance floors. Rows below them are not "results":
@@ -151,6 +233,7 @@ export * from './searchHeuristics';
 
 /** The one entity shown on top, chosen among the best row of every category. */
 function pickTop(
+  words: string[],
   intent: SearchIntent,
   tasteOf: SearchTaste['of'] | undefined,
   leaders: {
@@ -162,7 +245,15 @@ function pickTop(
 ): TopResult | null {
   const topCandidates: TopResultCandidate[] = [];
   const trackLeader = leaders.track;
+  // An upload nobody plays must not take the card from the star it names.
+  const isKnownSong = (trackLeader?.hitLevel ?? 0) > 0;
   if (trackLeader) {
+    const hit = trackLeader.hitLevel ?? UNKNOWN_PROMINENCE;
+    // Title and singer both typed: the song is meant, however small it is.
+    const isNamedInFull =
+      isKnownSong &&
+      trackLeader.features.tokenCoverage === 1 &&
+      trackLeader.matchReasons.some((reason) => reason.startsWith('artist_and_title_combo'));
     topCandidates.push({
       type: 'track' as const,
       id: trackLeader.track.id,
@@ -171,7 +262,7 @@ function pickTop(
       score: trackLeader.baseScore,
       relevance: trackRelevance(trackLeader),
       prominence:
-        (trackLeader.hitLevel ?? UNKNOWN_PROMINENCE) +
+        (isNamedInFull ? Math.max(hit, UNKNOWN_PROMINENCE) : hit) +
         0.3 * (tasteOf?.(trackLeader.track.artists[0]?.name ?? '') ?? 0),
     });
   }
@@ -182,7 +273,13 @@ function pickTop(
       id: artistLeader.item.id,
       title: artistLeader.item.name,
       score: artistLeader.baseScore,
-      relevance: artistRelevance(artistLeader),
+      // "embrace it sexyy red" is not about a band called Embrace when a known
+      // song accounts for every word of it.
+      relevance:
+        artistRelevance(artistLeader) *
+        (isKnownSong && trackLeader?.features.tokenCoverage === 1
+          ? shareOfWords(words, artistLeader.item.name)
+          : 1),
       prominence: artistLeader.prominence,
     });
   }
@@ -256,6 +353,14 @@ export async function searchCatalog(
   let needAlbums = type === 'albums' || (full && type === 'all');
   const needPlaylists = type === 'playlists' || (full && type === 'all');
 
+  // Deezer answers with popularity, so one extra list tells how big a song is.
+  const songsNamed = (name: string): Promise<ProviderOutcome<CanonicalTrack[]>> =>
+    callList(
+      'deezer',
+      `tracks:${normalizeText(name)}:1:${fetchLimit}`,
+      () => deezer.searchTracks(name, fetchLimit, { timeoutMs: PROVIDER_TIMEOUT_MS, offset: 0 }),
+      signal
+    );
   const trackTasks: Array<Promise<ProviderOutcome<CanonicalTrack[]>>> = [];
   const artistTasks: Array<Promise<ProviderOutcome<CanonicalArtist[]>>> = [];
   const albumTasks: Array<Promise<ProviderOutcome<CanonicalAlbum[]>>> = [];
@@ -282,6 +387,11 @@ export async function searchCatalog(
         signal
       )
     );
+    // Asked for "savage remix", catalogs list songs with exactly that title and
+    // leave out "Savage Remix (feat. Beyoncé)". Looking for the song itself
+    // finds its versions, and shows which "Savage" is the famous one.
+    const songOnly = page === 1 ? plannedQuery('version') : null;
+    if (songOnly) trackTasks.push(songsNamed(songOnly));
   }
 
   if (needArtists) {
@@ -353,6 +463,13 @@ export async function searchCatalog(
         signal
       )
     );
+    // YouTube answers with everything it has at once: nothing is left for page 2.
+    if (page === 1) {
+      playlistTasks.push(youtubePlaylists(trimmed, normalized, 'listeners', !full, signal));
+      if (full && type === 'playlists') {
+        playlistTasks.push(youtubePlaylists(trimmed, normalized, 'official', false, signal));
+      }
+    }
   }
 
   const tasteOf = options?.taste?.of;
@@ -378,7 +495,7 @@ export async function searchCatalog(
       partial: hasPartialFailure(settled),
       interim: true,
     };
-    const leaders: Parameters<typeof pickTop>[2] = {};
+    const leaders: Parameters<typeof pickTop>[3] = {};
     if (needTracks) {
       const ranking = pickRelevant(
         rankTracks(
@@ -436,10 +553,7 @@ export async function searchCatalog(
     if (needPlaylists) {
       const pool = poolFromOutcomes(partialPlaylists, nonLatin);
       const ranking = pickRelevant(
-        rankNamedEntities(uniqueById(pool), trimmed, {
-          namesOf: (playlist) => [playlist.name, playlist.owner?.name],
-          baseScoreOf: (playlist, value) => scorePlaylist(value, playlist),
-        }),
+        rankPlaylists(uniqueById(pool), trimmed),
         RELEVANCE_FLOOR.playlists
       );
       if (ranking.weak) result.lowConfidence = true;
@@ -464,7 +578,7 @@ export async function searchCatalog(
       (!needTracks || deezerAnswered(partialTracks)) &&
       (!needArtists || deezerAnswered(partialArtists))
     ) {
-      const top = pickTop(plan.intent, tasteOf, leaders);
+      const top = pickTop(plan.tokens, plan.intent, tasteOf, leaders);
       if (top) result.topResult = top;
     }
     onPartial(result);
@@ -492,6 +606,22 @@ export async function searchCatalog(
   // its own fallback so a playlist outage cannot suppress track recovery.
   const categoryFailed = (outcomes: ReadonlyArray<ProviderOutcome<unknown>>): boolean =>
     outcomes.some((outcome) => !isSuccessStatus(outcome.status));
+
+  // "embrace it sexyy red": no catalog finds a song by its title and a guest.
+  // When nothing covers every typed word, look for the first words as a title.
+  if (needTracks && page === 1 && plan.tokens.length >= 3 && !categoryFailed(trackOutcomes)) {
+    const covered = rankTracks(poolFromOutcomes(trackOutcomes, nonLatin), trimmed).some(
+      (row) => row.baseScore > 0 && row.features.tokenCoverage === 1
+    );
+    if (!covered) {
+      const titles = [1, 2]
+        .map((guestWords) => plan.tokens.slice(0, -guestWords))
+        .filter((words) => words.length >= 2)
+        .map((words) => songsNamed(words.join(' ')));
+      trackOutcomes.push(...(await Promise.all(titles)));
+      if (signal?.aborted) return {};
+    }
+  }
 
   const trackPool = poolFromOutcomes(trackOutcomes, nonLatin);
   const artistPool = poolFromOutcomes(artistOutcomes, nonLatin);
@@ -633,12 +763,7 @@ export async function searchCatalog(
     hasProviderFailure: categoryFailed(albumOutcomes),
   });
 
-  const literalPlaylistRanking = needPlaylists
-    ? rankNamedEntities(dedupedPlaylistPool, trimmed, {
-        namesOf: (playlist) => [playlist.name, playlist.owner?.name],
-        baseScoreOf: (playlist, value) => scorePlaylist(value, playlist),
-      })
-    : [];
+  const literalPlaylistRanking = needPlaylists ? rankPlaylists(dedupedPlaylistPool, trimmed) : [];
   const playlistQuality = assessCandidateQuality({
     scores: literalPlaylistRanking.slice(0, 10).map((row) => row.baseScore),
     exactMatches: literalPlaylistRanking.filter((row) => row.baseScore >= 90).length,
@@ -900,11 +1025,7 @@ export async function searchCatalog(
   const playlistRanking = pickRelevant(
     !fallbackPlaylistQuery && !playlistCorrection
       ? literalPlaylistRanking
-      : rankNamedEntities(finalPlaylistPool, trimmed, {
-          namesOf: (playlist) => [playlist.name, playlist.owner?.name],
-          baseScoreOf: (playlist, value) => scorePlaylist(value, playlist),
-          correctedQuery: playlistCorrection?.corrected,
-        }),
+      : rankPlaylists(finalPlaylistPool, trimmed, playlistCorrection?.corrected),
     RELEVANCE_FLOOR.playlists
   );
   const rankedPlaylists = needPlaylists
@@ -930,7 +1051,7 @@ export async function searchCatalog(
     };
   }
 
-  const topResult = pickTop(plan.intent, tasteOf, {
+  const topResult = pickTop(plan.tokens, plan.intent, tasteOf, {
     track: needTracks ? trackRanking.rows[0] : undefined,
     artist: needArtists ? artistRanking.rows[0] : undefined,
     album: needAlbums ? albumRanking.rows[0] : undefined,

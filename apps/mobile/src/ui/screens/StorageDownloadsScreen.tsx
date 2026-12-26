@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, Switch, View } from 'react-native';
-import Ionicons from '@react-native-vector-icons/ionicons';
+import { View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '../components/Text';
-import { colors, radii, spacing } from '../theme';
+import { SettingsGroup, SettingsPage, SettingsRow, ToggleRow } from '../components/Settings';
+import { colors, spacing } from '../theme';
 import { useProfileStore } from '../../features/profile/profileStore';
 import { nativeBridge } from '../../services/native';
 import {
@@ -39,7 +38,6 @@ type PendingAssetRemoval = 'lyrics' | 'canvas' | null;
 
 export function StorageDownloadsScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const insets = useSafeAreaInsets();
   const profile = useProfileStore();
   const downloadPrefs = useDownloadPreferences();
   const downloads = useDownloadsStore((state) => state.downloads);
@@ -284,541 +282,160 @@ export function StorageDownloadsScreen() {
   const handleRestoreNow = () => startStorageAction('restore');
   const handleScanMusic = () => startStorageAction('scan');
 
+  const offline = [
+    { label: 'Music', bytes: audioBytes, color: colors.accent },
+    { label: 'Lyrics', bytes: lyricsBytes, color: '#B27BFF' },
+    { label: 'Canvas', bytes: canvasStats.canvasBytes, color: '#3DD9F5' },
+  ];
+
   return (
-    <View style={{ flex: 1, backgroundColor: colors.background }}>
-      {/* Header */}
-      <View
-        style={{
-          paddingTop: insets.top + spacing.sm,
-          paddingHorizontal: spacing.lg,
-          paddingBottom: spacing.md,
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-        }}
-      >
-        <Pressable
-          onPress={() => navigation.goBack()}
-          hitSlop={12}
-          style={({ pressed }) => ({
-            width: 40,
-            height: 40,
-            borderRadius: 20,
-            backgroundColor: colors.card,
-            alignItems: 'center',
-            justifyContent: 'center',
-            opacity: pressed ? 0.7 : 1,
-          })}
+    <SettingsPage title="Storage and backup" onBack={() => navigation.goBack()}>
+      <SettingsGroup plain>
+        <View
+          style={{
+            borderRadius: 24,
+            backgroundColor: colors.glass,
+            padding: spacing.lg,
+            gap: spacing.md,
+          }}
         >
-          <Ionicons name="chevron-back" size={20} color={colors.text} />
-        </Pressable>
-        <Text style={{ fontSize: 18, fontWeight: '700', color: colors.text }}>
-          Storage & Downloads
-        </Text>
-        <View style={{ width: 40 }} />
-      </View>
-
-      <ScrollView
-        contentContainerStyle={{
-          paddingHorizontal: spacing.lg,
-          paddingBottom: insets.bottom + spacing.xxl,
-        }}
-        showsVerticalScrollIndicator={false}
-      >
-        {/* Storage Usage Card */}
-        <View style={{ marginBottom: spacing.xl }}>
-          <View
-            style={{
-              backgroundColor: colors.card,
-              borderRadius: radii.lg,
-              borderWidth: 1,
-              borderColor: colors.borderSoft,
-              padding: spacing.lg,
-            }}
-          >
-            <View
-              style={{
-                flexDirection: 'row',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                marginBottom: spacing.sm,
-              }}
-            >
-              <Text style={{ fontSize: 15, fontWeight: '700', color: colors.text }}>
-                Storage Usage
-              </Text>
-              <Text style={{ fontSize: 15, fontWeight: '700', color: colors.accent }}>
-                {hasStorageStats ? `${percentage}%` : '--'}
-              </Text>
-            </View>
-
-            {/* Progress Bar */}
-            <View
-              style={{
-                height: 8,
-                backgroundColor: colors.input,
-                borderRadius: 4,
-                overflow: 'hidden',
-                marginBottom: spacing.sm,
-              }}
-            >
-              <View
-                style={{
-                  width: `${percentage}%`,
-                  height: '100%',
-                  backgroundColor: colors.accent,
-                  borderRadius: 4,
-                }}
-              />
-            </View>
-
-            <Text style={{ fontSize: 13, color: colors.textMuted }}>
-              {hasStorageStats
-                ? `${formatBytes(storageStats.usedBytes)} / ${formatBytes(
-                    storageStats.totalBytes
-                  )} · ${formatBytes(storageStats.freeBytes)} free`
-                : 'Storage information unavailable'}
+          <View>
+            <Text style={{ fontSize: 40, lineHeight: 46, fontWeight: '900', letterSpacing: -1.4 }}>
+              {formatBytes(totalOfflineBytes)}
+            </Text>
+            <Text variant="body" color="textSecondary">
+              saved by Sinc on this device
             </Text>
           </View>
-        </View>
-
-        {/* Download settings entry */}
-        <View style={{ marginBottom: spacing.xl }}>
-          <Text
-            style={{
-              fontSize: 15,
-              fontWeight: '700',
-              color: colors.text,
-              marginBottom: spacing.md,
-            }}
-          >
-            Downloads
-          </Text>
           <View
             style={{
-              backgroundColor: colors.card,
-              borderRadius: radii.md,
-              borderWidth: 1,
-              borderColor: colors.borderSoft,
+              flexDirection: 'row',
+              gap: 3,
+              height: 12,
+              borderRadius: 6,
               overflow: 'hidden',
+              backgroundColor: colors.glassStrong,
             }}
           >
-            <Pressable
-              onPress={() => navigation.navigate('DownloadSettings')}
-              accessibilityRole="button"
-              accessibilityLabel="Open download settings"
-              style={({ pressed }) => ({
-                flexDirection: 'row',
-                alignItems: 'center',
-                paddingHorizontal: spacing.md,
-                paddingVertical: spacing.md,
-                opacity: pressed ? 0.7 : 1,
-              })}
-            >
-              <Ionicons
-                name="settings-outline"
-                size={20}
-                color={colors.textSecondary}
-                style={{ marginRight: spacing.md }}
-              />
-              <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
-                  Download settings
-                </Text>
-                <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 2 }}>
-                  {describeAudioQuality(downloadPrefs.audioQuality)} · Lyrics{' '}
-                  {downloadPrefs.downloadLyrics ? 'on' : 'off'} · Canvas{' '}
-                  {downloadPrefs.downloadCanvas ? 'on' : 'off'}
-                </Text>
-              </View>
-              <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
-            </Pressable>
+            {totalOfflineBytes > 0
+              ? offline
+                  .filter((part) => part.bytes > 0)
+                  .map((part) => (
+                    <View
+                      key={part.label}
+                      style={{ flex: part.bytes, minWidth: 4, backgroundColor: part.color }}
+                    />
+                  ))
+              : null}
           </View>
-        </View>
-
-        {/* Offline storage */}
-        <View style={{ marginBottom: spacing.xl }}>
-          <Text
-            style={{
-              fontSize: 15,
-              fontWeight: '700',
-              color: colors.text,
-              marginBottom: spacing.md,
-            }}
-          >
-            Offline Storage
-          </Text>
-          <View
-            style={{
-              backgroundColor: colors.card,
-              borderRadius: radii.md,
-              borderWidth: 1,
-              borderColor: colors.borderSoft,
-              overflow: 'hidden',
-              marginBottom: spacing.sm,
-            }}
-          >
-            {[
-              { icon: 'musical-notes-outline' as const, label: 'Audio', bytes: audioBytes },
-              { icon: 'document-text-outline' as const, label: 'Lyrics', bytes: lyricsBytes },
-              {
-                icon: 'videocam-outline' as const,
-                label: 'Canvas',
-                bytes: canvasStats.canvasBytes,
-              },
-            ].map((row) => (
-              <View
-                key={row.label}
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  paddingHorizontal: spacing.md,
-                  paddingVertical: spacing.sm,
-                  borderBottomWidth: 1,
-                  borderBottomColor: colors.borderSoft,
-                }}
-              >
-                <Ionicons
-                  name={row.icon}
-                  size={18}
-                  color={colors.textSecondary}
-                  style={{ marginRight: spacing.md }}
-                />
-                <Text style={{ flex: 1, fontSize: 14, fontWeight: '600', color: colors.text }}>
-                  {row.label}
-                </Text>
-                <Text style={{ fontSize: 13, color: colors.textMuted }}>
-                  {formatBytes(row.bytes)}
-                </Text>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+            {offline.map((part) => (
+              <View key={part.label} style={{ gap: 1 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <View
+                    style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: part.color }}
+                  />
+                  <Text variant="small">{part.label}</Text>
+                </View>
+                <Text variant="bodyStrong">{formatBytes(part.bytes)}</Text>
               </View>
             ))}
-            <View
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                paddingHorizontal: spacing.md,
-                paddingVertical: spacing.sm,
-              }}
-            >
-              <Text style={{ flex: 1, fontSize: 14, fontWeight: '700', color: colors.text }}>
-                Total offline
-              </Text>
-              <Text style={{ fontSize: 14, fontWeight: '700', color: colors.accent }}>
-                {formatBytes(totalOfflineBytes)}
-              </Text>
-            </View>
           </View>
-          <View
-            style={{
-              backgroundColor: colors.card,
-              borderRadius: radii.md,
-              borderWidth: 1,
-              borderColor: colors.borderSoft,
-              overflow: 'hidden',
-            }}
-          >
-            <Pressable
-              onPress={() => setPendingAssetRemoval('lyrics')}
-              disabled={downloadedLyricsCount === 0}
-              accessibilityRole="button"
-              accessibilityLabel="Remove saved lyrics"
-              style={({ pressed }) => ({
-                flexDirection: 'row',
-                alignItems: 'center',
-                paddingHorizontal: spacing.md,
-                paddingVertical: spacing.md,
-                borderBottomWidth: 1,
-                borderBottomColor: colors.borderSoft,
-                opacity: downloadedLyricsCount === 0 ? 0.4 : pressed ? 0.7 : 1,
-              })}
-            >
-              <Ionicons
-                name="document-text-outline"
-                size={20}
-                color={colors.textSecondary}
-                style={{ marginRight: spacing.md }}
-              />
-              <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
-                  Remove saved lyrics
-                </Text>
-                <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 2 }}>
-                  Keeps audio · user-imported lyrics are preserved
-                </Text>
-              </View>
-              <Ionicons name="trash-outline" size={16} color={colors.textMuted} />
-            </Pressable>
-            <Pressable
-              onPress={() => setPendingAssetRemoval('canvas')}
-              disabled={canvasStats.count === 0}
-              accessibilityRole="button"
-              accessibilityLabel="Remove downloaded Canvas videos"
-              style={({ pressed }) => ({
-                flexDirection: 'row',
-                alignItems: 'center',
-                paddingHorizontal: spacing.md,
-                paddingVertical: spacing.md,
-                borderBottomWidth: 1,
-                borderBottomColor: colors.borderSoft,
-                opacity: canvasStats.count === 0 ? 0.4 : pressed ? 0.7 : 1,
-              })}
-            >
-              <Ionicons
-                name="videocam-outline"
-                size={20}
-                color={colors.textSecondary}
-                style={{ marginRight: spacing.md }}
-              />
-              <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
-                  Remove downloaded Canvas
-                </Text>
-                <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 2 }}>
-                  {canvasStats.count} saved · keeps audio and lyrics
-                </Text>
-              </View>
-              <Ionicons name="trash-outline" size={16} color={colors.textMuted} />
-            </Pressable>
-            <Pressable
-              onPress={() => navigation.navigate('Downloads')}
-              accessibilityRole="button"
-              accessibilityLabel="Manage offline packages"
-              style={({ pressed }) => ({
-                flexDirection: 'row',
-                alignItems: 'center',
-                paddingHorizontal: spacing.md,
-                paddingVertical: spacing.md,
-                opacity: pressed ? 0.7 : 1,
-              })}
-            >
-              <Ionicons
-                name="albums-outline"
-                size={20}
-                color={colors.textSecondary}
-                style={{ marginRight: spacing.md }}
-              />
-              <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
-                  Manage offline packages
-                </Text>
-                <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 2 }}>
-                  Retry extras or remove a complete package
-                </Text>
-              </View>
-              <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
-            </Pressable>
-          </View>
-        </View>
-
-        {/* Manage Downloads & Persistent Backup */}
-        <View style={{ marginBottom: spacing.xl }}>
-          <Text
-            style={{
-              fontSize: 15,
-              fontWeight: '700',
-              color: colors.text,
-              marginBottom: spacing.md,
-            }}
-          >
-            Manage Downloads & Backup
+          <Text variant="small">
+            {hasStorageStats
+              ? `Phone is ${percentage}% full, with ${formatBytes(storageStats.freeBytes)} free of ${formatBytes(
+                  storageStats.totalBytes
+                )}`
+              : 'Phone storage information is unavailable'}
           </Text>
-          <View
-            style={{
-              backgroundColor: colors.card,
-              borderRadius: radii.md,
-              borderWidth: 1,
-              borderColor: colors.borderSoft,
-              overflow: 'hidden',
-            }}
-          >
-            <Pressable
-              onPress={handleClearCache}
-              style={({ pressed }) => ({
-                flexDirection: 'row',
-                alignItems: 'center',
-                paddingHorizontal: spacing.md,
-                paddingVertical: spacing.md,
-                borderBottomWidth: 1,
-                borderBottomColor: colors.borderSoft,
-                opacity: pressed ? 0.7 : 1,
-              })}
-            >
-              <Ionicons
-                name="trash-outline"
-                size={20}
-                color={colors.textSecondary}
-                style={{ marginRight: spacing.md }}
-              />
-              <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
-                  Clear Download Cache
-                </Text>
-                <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 2 }}>
-                  {formatBytes(storageStats.sincBytes)} temporary data
-                </Text>
-              </View>
-              <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
-            </Pressable>
-
-            <Pressable
-              onPress={() => void handleBackupNow()}
-              style={({ pressed }) => ({
-                flexDirection: 'row',
-                alignItems: 'center',
-                paddingHorizontal: spacing.md,
-                paddingVertical: spacing.md,
-                borderBottomWidth: 1,
-                borderBottomColor: colors.borderSoft,
-                opacity: pressed ? 0.7 : 1,
-              })}
-            >
-              <Ionicons
-                name="shield-checkmark-outline"
-                size={20}
-                color={colors.accent}
-                style={{ marginRight: spacing.md }}
-              />
-              <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
-                  {isSaving ? 'Backing Up…' : 'Back Up to Phone Storage'}
-                </Text>
-                <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 2 }}>
-                  {lastBackupTime
-                    ? 'Saved to Music/Sinc · Survives reinstalls'
-                    : 'Save profile, playlists & songs to device'}
-                </Text>
-              </View>
-              <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
-            </Pressable>
-
-            <Pressable
-              onPress={() => void handleRestoreNow()}
-              style={({ pressed }) => ({
-                flexDirection: 'row',
-                alignItems: 'center',
-                paddingHorizontal: spacing.md,
-                paddingVertical: spacing.md,
-                borderBottomWidth: 1,
-                borderBottomColor: colors.borderSoft,
-                opacity: pressed ? 0.7 : 1,
-              })}
-            >
-              <Ionicons
-                name="refresh-circle-outline"
-                size={20}
-                color={colors.textSecondary}
-                style={{ marginRight: spacing.md }}
-              />
-              <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
-                  {isRestoring ? 'Restoring…' : 'Restore from Phone Storage'}
-                </Text>
-                <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 2 }}>
-                  Restore previous library, liked songs and downloads
-                </Text>
-              </View>
-              <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
-            </Pressable>
-
-            <View
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                paddingHorizontal: spacing.md,
-                paddingVertical: spacing.md,
-                borderBottomWidth: 1,
-                borderBottomColor: colors.borderSoft,
-              }}
-            >
-              <Ionicons
-                name="time-outline"
-                size={20}
-                color={colors.textSecondary}
-                style={{ marginRight: spacing.md }}
-              />
-              <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
-                  Include listening history
-                </Text>
-                <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 2 }}>
-                  Taste events and the journal. Backups are plain files in Music/Sinc – anyone with
-                  storage access can read them.
-                </Text>
-              </View>
-              <Switch
-                value={includeHistory}
-                onValueChange={(value) => {
-                  setIncludeHistory(value);
-                  setBackupIncludesHistory(value);
-                }}
-                trackColor={{ false: colors.input, true: colors.accent }}
-                thumbColor={colors.white}
-              />
-            </View>
-
-            <Pressable
-              onPress={() => navigation.navigate('DownloadSettings')}
-              accessibilityRole="button"
-              accessibilityLabel="Open download settings"
-              style={({ pressed }) => ({
-                flexDirection: 'row',
-                alignItems: 'center',
-                paddingHorizontal: spacing.md,
-                paddingVertical: spacing.md,
-                borderBottomWidth: 1,
-                borderBottomColor: colors.borderSoft,
-                opacity: pressed ? 0.7 : 1,
-              })}
-            >
-              <Ionicons
-                name="folder-outline"
-                size={20}
-                color={colors.textSecondary}
-                style={{ marginRight: spacing.md }}
-              />
-              <Text style={{ flex: 1, fontSize: 15, fontWeight: '600', color: colors.text }}>
-                Download folder
-              </Text>
-              <Text style={{ fontSize: 14, color: colors.textMuted }}>
-                {profile.downloadFolder}
-              </Text>
-              <Ionicons
-                name="chevron-forward"
-                size={16}
-                color={colors.textMuted}
-                style={{ marginLeft: 6 }}
-              />
-            </Pressable>
-
-            <Pressable
-              onPress={() => void handleScanMusic()}
-              style={({ pressed }) => ({
-                flexDirection: 'row',
-                alignItems: 'center',
-                paddingHorizontal: spacing.md,
-                paddingVertical: spacing.md,
-                opacity: pressed ? 0.7 : 1,
-              })}
-            >
-              <Ionicons
-                name="search-outline"
-                size={20}
-                color={colors.textSecondary}
-                style={{ marginRight: spacing.md }}
-              />
-              <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
-                  Scan download folders
-                </Text>
-                <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 2 }}>
-                  Reconnect existing audio files in Music, Downloads or Documents/Sinc
-                </Text>
-              </View>
-              <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
-            </Pressable>
-          </View>
         </View>
-      </ScrollView>
+      </SettingsGroup>
+
+      <SettingsGroup
+        title="Backup"
+        order={1}
+        note="Backups are plain files in Music/Sinc. Anyone with access to this phone's storage can read them."
+      >
+        <SettingsRow
+          icon="shield-checkmark-outline"
+          tone="accent"
+          title={isSaving ? 'Backing up…' : 'Back up now'}
+          detail={
+            lastBackupTime
+              ? 'Saved to Music/Sinc, survives reinstalling'
+              : 'Profile, playlists and songs, saved on this phone'
+          }
+          onPress={() => void handleBackupNow()}
+        />
+        <SettingsRow
+          icon="refresh-circle-outline"
+          title={isRestoring ? 'Restoring…' : 'Restore a backup'}
+          detail="Library, liked songs and downloads"
+          onPress={() => void handleRestoreNow()}
+        />
+        <ToggleRow
+          icon="time-outline"
+          title="Include listening history"
+          detail="What you played and what Sinc learned from it"
+          value={includeHistory}
+          onChange={(value) => {
+            setIncludeHistory(value);
+            setBackupIncludesHistory(value);
+          }}
+        />
+      </SettingsGroup>
+
+      <SettingsGroup title="Downloads" order={2}>
+        <SettingsRow
+          icon="albums-outline"
+          title="Manage downloads"
+          detail="Retry lyrics or Canvas, or remove a song"
+          onPress={() => navigation.navigate('Downloads')}
+        />
+        <SettingsRow
+          icon="options-outline"
+          title="Download settings"
+          detail={`${describeAudioQuality(downloadPrefs.audioQuality)} · Lyrics ${
+            downloadPrefs.downloadLyrics ? 'on' : 'off'
+          } · Canvas ${downloadPrefs.downloadCanvas ? 'on' : 'off'}`}
+          onPress={() => navigation.navigate('DownloadSettings')}
+        />
+        <SettingsRow
+          icon="folder-outline"
+          title="Download folder"
+          detail={profile.downloadFolder}
+          onPress={() => navigation.navigate('DownloadSettings')}
+        />
+        <SettingsRow
+          icon="search-outline"
+          title="Find songs already on this phone"
+          detail="Reconnects files in Music, Downloads or Documents/Sinc"
+          onPress={() => void handleScanMusic()}
+        />
+      </SettingsGroup>
+
+      <SettingsGroup title="Free up space" order={3}>
+        <SettingsRow
+          icon="sparkles-outline"
+          title="Clear temporary files"
+          detail={formatBytes(storageStats.sincBytes)}
+          onPress={() => void handleClearCache()}
+        />
+        <SettingsRow
+          icon="document-text-outline"
+          title="Remove saved lyrics"
+          detail="Keeps the music, and lyrics you imported"
+          disabled={downloadedLyricsCount === 0}
+          onPress={() => setPendingAssetRemoval('lyrics')}
+        />
+        <SettingsRow
+          icon="videocam-outline"
+          title="Remove Canvas videos"
+          detail={`${canvasStats.count} saved. Keeps the music and lyrics`}
+          disabled={canvasStats.count === 0}
+          onPress={() => setPendingAssetRemoval('canvas')}
+        />
+      </SettingsGroup>
 
       <ConfirmDialog
         visible={permissionAction !== null}
@@ -853,6 +470,6 @@ export function StorageDownloadsScreen() {
           else setPendingAssetRemoval(null);
         }}
       />
-    </View>
+    </SettingsPage>
   );
 }

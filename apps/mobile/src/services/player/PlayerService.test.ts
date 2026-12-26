@@ -1148,6 +1148,17 @@ describe('quick lookups and warming', () => {
     expect(usePlayerStore.getState().status).toBe('playing');
   });
 
+  it('looks a song up while it is touched, sparing YouTube a burst of touches', async () => {
+    const [touched, next] = [track('itunes:w1'), track('itunes:w2')];
+    playerService.warmTouched(touched);
+    playerService.warmTouched(next);
+    await flush();
+    expect(resolvePlayback).toHaveBeenCalledTimes(1);
+    await playerService.playTrack(touched);
+    expect(resolvePlayback).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fakePlayer.load).mock.calls[0][1]).toBe(quick(touched.id).uri);
+  });
+
   it('does a full lookup when the quick one found nothing', async () => {
     const song = track('itunes:w1');
     resolvePlayback.mockImplementation(async (t: CanonicalTrack, _signal, options) => {

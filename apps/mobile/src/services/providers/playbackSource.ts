@@ -5,8 +5,10 @@
 import type { CanonicalTrack } from '@sinc/shared';
 import type { PlaybackSource } from '../../api/music';
 import { nativeBridge } from '../native';
-import { resolveByQuery } from './yt';
-import { NoDirectMatchError, resolveDirect } from './ytmusic';
+import { audius } from './audius';
+import { resolvePreviewUrl } from './preview';
+import { resolveByQuery, resolveStream } from './yt';
+import { forgetMatch, NoDirectMatchError, resolveDirect } from './ytmusic';
 
 /** How long the fast lookup gets before the tool starts alongside it. */
 const BACKUP_DELAY_MS = 3_500;
@@ -18,6 +20,7 @@ const misses = new Map<string, number>();
 
 /** Sends this song to the tool for a while, e.g. after its address failed. */
 export function markDirectFailed(trackId: string): void {
+  forgetMatch(trackId);
   misses.delete(trackId);
   misses.set(trackId, Date.now());
   const oldest = misses.keys().next().value;
@@ -33,10 +36,24 @@ function missedRecently(trackId: string): boolean {
   return at !== undefined && Date.now() - at < MISS_TTL_MS;
 }
 
+/** An Audius song is its own stream: there is nothing to look up. */
+function audiusSource(track: CanonicalTrack): PlaybackSource | null {
+  const id = track.providerIds.audiusPublicId;
+  if (!id || track.providerMetadata?.audiusStreamable !== true) return null;
+  return {
+    uri: audius.streamUrl(id),
+    mimeType: 'audio/mpeg',
+    quality: 'high',
+    provider: 'audius',
+  };
+}
+
 async function direct(track: CanonicalTrack, signal?: AbortSignal): Promise<PlaybackSource> {
   if (missedRecently(track.id)) throw new NoDirectMatchError();
+  const own = audiusSource(track);
+  if (own) return own;
   try {
-    return await resolveDirect(track, signal);
+    return await resolveDirect(track, signal, { videos: nativeBridge.yt.previewOnly });
   } catch (error) {
     if (error instanceof NoDirectMatchError) markDirectFailed(track.id);
     throw error;
@@ -44,14 +61,28 @@ async function direct(track: CanonicalTrack, signal?: AbortSignal): Promise<Play
 }
 
 async function withTool(track: CanonicalTrack, signal: AbortSignal): Promise<PlaybackSource> {
-  const source = await resolveByQuery(
+  if (nativeBridge.yt.previewOnly) {
+    // The song itself knows its preview; searching by name often misses it.
+    const preview = await resolvePreviewUrl(track);
+    if (!preview) throw new Error('No playable source found');
+    // A short preview must not be remembered in place of the full song.
+    return { ...(await resolveStream(preview, signal)), preview: true };
+  }
+  const videoId = track.providerIds.ytmusic;
+  if (videoId) {
+    try {
+      return await resolveStream(`https://music.youtube.com/watch?v=${videoId}`, signal);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      // The video is gone: look for the same song elsewhere.
+    }
+  }
+  return resolveByQuery(
     track.artists[0]?.name ?? '',
     track.title,
     track.durationMs > 0 ? track.durationMs : null,
     signal
   );
-  // A short preview must not be remembered in place of the full song.
-  return nativeBridge.yt.previewOnly ? { ...source, preview: true } : source;
 }
 
 function abortError(): Error {
@@ -68,10 +99,15 @@ export function resolveSpeculatively(
   return direct(track, signal);
 }
 
-/** The first of the two routes to deliver wins; the other one is cancelled. */
+/**
+ * The first of the two routes to deliver wins; the other one is cancelled.
+ * [underway] is a quick lookup that already had its head start: it is joined,
+ * and the tool starts next to it at once.
+ */
 export function resolvePlaybackSource(
   track: CanonicalTrack,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  underway?: Promise<PlaybackSource | null>
 ): Promise<PlaybackSource> {
   if (signal?.aborted) return Promise.reject(abortError());
   return new Promise<PlaybackSource>((resolve, reject) => {
@@ -108,9 +144,14 @@ export function resolvePlaybackSource(
     };
 
     // A preview is quick to find and would always beat a slow full song.
-    const timer = nativeBridge.yt.previewOnly ? undefined : setTimeout(startTool, BACKUP_DELAY_MS);
+    const timer = nativeBridge.yt.previewOnly
+      ? undefined
+      : setTimeout(startTool, underway ? 0 : BACKUP_DELAY_MS);
     signal?.addEventListener('abort', onAbort, { once: true });
-    direct(track, fast.signal).then(
+    const quick = underway
+      ? underway.then((source) => source ?? direct(track, fast.signal))
+      : direct(track, fast.signal);
+    quick.then(
       (source) => settle(() => resolve(source)),
       () => {
         fastFailed = true;

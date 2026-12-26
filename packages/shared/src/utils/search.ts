@@ -72,8 +72,10 @@ function containsWholePhrase(value: string, phrase: string): boolean {
  */
 export function detectVersions(text: string): string[] {
   if (!text) return [];
-  const norm = normalizeText(text);
-  const groups = [...text.matchAll(/[([{]([^)\]}]*)[)\]}]/g)].map((match) =>
+  // "Savage Remix (feat. Beyoncé)": the guest hides that the title ends there.
+  const { name } = splitTitleCredits(text);
+  const norm = normalizeText(name);
+  const groups = [...name.matchAll(/[([{]([^)\]}]*)[)\]}]/g)].map((match) =>
     normalizeText(match[1] ?? '')
   );
   const dashIndex = norm.lastIndexOf(' - ');
@@ -102,12 +104,37 @@ export function detectVersion(text: string): string | null {
   return detectVersions(text)[0] ?? null;
 }
 
+/** "(feat. A & B)", "[with C]" */
+const BRACKETED_CREDIT = /[([]\s*(?:feat|ft|featuring|with)\b\.?\s+([^)\]]*)[)\]]/gi;
+/** "Song feat. A" without brackets, up to a bracket or a dash. */
+const OPEN_CREDIT = /\s(?:feat|ft|featuring)\b\.?\s+([^()[\]]+?)(?=\s*[([]|\s+[-–—]\s|$)/gi;
+
+/**
+ * Separates a title from the guests named in it: "Embrace It (feat. Sexyy Red)
+ * (Remix)" is the song "Embrace It (Remix)" with Sexyy Red. The names say who
+ * sings, so they must not make the title look like a different one.
+ */
+export function splitTitleCredits(title: string): { name: string; credits: string[] } {
+  const credits: string[] = [];
+  const take = (_match: string, names: string): string => {
+    credits.push(...names.split(/\s*(?:,|&|\+)\s*|\s+(?:and|x)\s+/i).filter(Boolean));
+    return ' ';
+  };
+  const name = title
+    .replace(BRACKETED_CREDIT, take)
+    .replace(OPEN_CREDIT, take)
+    .replace(/\s+/g, ' ')
+    .trim();
+  // A title that is nothing but a credit keeps its text.
+  return name ? { name, credits } : { name: title, credits: [] };
+}
+
 /**
  * Strips parentheticals and every trailing version tag to extract the core
  * stem. Unlike a blind keyword strip, "Live Forever" keeps its title.
  */
 export function extractBaseStem(title: string): string {
-  const withoutParens = title.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ');
+  const withoutParens = splitTitleCredits(title).name.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ');
   let norm = normalizeText(withoutParens);
   let changed = true;
   while (changed) {
@@ -849,6 +876,16 @@ const WHOLE_WORD_SHARE = 0.8;
 /** Popularity from which a song counts as a hit. */
 const HIT_THRESHOLD = 0.4;
 const SONG_TASTE_POINTS = 40;
+/**
+ * Artists release their own sped up or slowed version when a song goes viral.
+ * When that version is a hit too, the song is what people look for right now,
+ * and it passes an older song of the same name that is about as popular.
+ */
+const VIRAL_POINTS = 40;
+const VIRAL_VERSION_POPULARITY = 0.5;
+/** Keeps an unknown artist of the same name off the top result. */
+const VIRAL_HIT_LEVEL = 0.15;
+const SPEED_VERSION = /\b(sped up|speed up|slowed)\b/;
 
 function isExactArtistMatch(matchReasons: string[]): boolean {
   return matchReasons.includes('exact_artist') || matchReasons.includes('exact_artist_alias');
@@ -892,14 +929,47 @@ export function rankTracksForQuery(
   const songKeyOf = (track: CanonicalTrack): string =>
     `${extractBaseStem(track.title)}|${normalizeText(track.artists[0]?.name ?? '')}`;
   const songPopularity = new Map<string, number>();
+  const isPlainCopy = (track: CanonicalTrack): boolean =>
+    normalizeText(splitTitleCredits(track.title).name) === extractBaseStem(track.title);
+  // The sped up version of a hit can be listed as more popular than the hit.
+  const versionPopularity = new Map<string, number>();
+  const viralSongs = new Set<string>();
   for (const track of merged) {
     const value = globalTrackPopularity(track);
     if (value === null) continue;
     const key = songKeyOf(track);
     songPopularity.set(key, Math.max(songPopularity.get(key) ?? 0, value));
+    if (value >= VIRAL_VERSION_POPULARITY && SPEED_VERSION.test(normalizeText(track.title)))
+      viralSongs.add(key);
+    if (!isPlainCopy(track))
+      versionPopularity.set(key, Math.max(versionPopularity.get(key) ?? 0, value));
   }
 
-  const literalScores = merged.map((track) => scoreTrack(parsedQuery, track));
+  // A song without any signal counts as an ordinary result of this search: it
+  // must not pass a song whose popularity is known to be higher than usual.
+  const known = [...songPopularity.values()].sort((a, b) => a - b);
+  const unknownPopularity = Math.min(0.5, known[Math.floor(known.length / 2)] ?? 0.5);
+
+  // Labels often release a remix as the same song "(feat. Someone)" without
+  // calling it one. It is the remix when the artist also has the song alone.
+  const soloSongs = new Set(
+    parsedQuery.requestedVersion === 'remix'
+      ? merged
+          .filter((track) => splitTitleCredits(track.title).credits.length === 0)
+          .filter(isPlainCopy)
+          .map(songKeyOf)
+      : []
+  );
+  const isUnlabelledRemix = (track: CanonicalTrack): boolean =>
+    soloSongs.has(songKeyOf(track)) &&
+    isPlainCopy(track) &&
+    splitTitleCredits(track.title).credits.length > 0 &&
+    detectVersions(track.title).length === 0;
+  const literalScores = merged.map((track) =>
+    isUnlabelledRemix(track)
+      ? { ...scoreTrack(parsedQuery, { ...track, title: `${track.title} (Remix)` }), track }
+      : scoreTrack(parsedQuery, track)
+  );
   // "Metallica" returns mostly songs by Metallica, "Halo" mostly songs called
   // Halo: what the providers found tells which of the two was meant.
   const byArtist = literalScores.filter((row) => isExactArtistMatch(row.matchReasons)).length;
@@ -909,7 +979,14 @@ export function rankTracksForQuery(
   // finished. Every song with that title shares the bonus, so it decides against
   // longer titles only and not between an original and its covers.
   const isFullTitle = (row: ScoredTrack): boolean =>
-    row.matchReasons.includes('exact_title') || row.matchReasons.includes('exact_base_title');
+    row.matchReasons.includes('exact_title') ||
+    row.matchReasons.includes('exact_version_title') ||
+    row.matchReasons.includes('exact_base_title');
+  // A requested version is as wanted as its song is known: "embrace it remix"
+  // means the remix of the hit, not an unknown song with that exact title.
+  const isRequestedVersion = (row: ScoredTrack): boolean =>
+    isFullTitle(row) &&
+    row.matchReasons.some((reason) => reason.startsWith('requested_version_match'));
   const hitShare = (value: number | undefined): number =>
     Math.max(0, ((value ?? 0) - HIT_THRESHOLD) / (1 - HIT_THRESHOLD));
   const fullTitleHit = literalScores.reduce(
@@ -924,7 +1001,7 @@ export function rankTracksForQuery(
     let baseScore = literal.score;
     let confidence = literal.confidence;
 
-    const titleNorm = normalizeText(track.title);
+    const titleNorm = normalizeText(splitTitleCredits(track.title).name);
     const artistNorms = track.artists.map((artist) => normalizeText(artist.name));
     let correctedTitle = false;
     let correctedTitleArtistConfirmed = false;
@@ -968,23 +1045,34 @@ export function rankTracksForQuery(
       }
     }
 
-    // A song without any signal is neutral, never penalized.
-    const knownPopularity = globalTrackPopularity(track) ?? songPopularity.get(songKeyOf(track));
-    const popularity = knownPopularity ?? 0.5;
     // How big the song is does not depend on which copy of it this is: the
     // plain "Let It Be" is as famous as the remaster everybody plays.
     const bestCopyPopularity = songPopularity.get(songKeyOf(track));
+    const ownPopularity = globalTrackPopularity(track);
+    const popularity =
+      ownPopularity === null
+        ? (bestCopyPopularity ?? unknownPopularity)
+        : Math.max(
+            ownPopularity,
+            isPlainCopy(track) ? (versionPopularity.get(songKeyOf(track)) ?? 0) : 0,
+            isRequestedVersion(literal) ? (bestCopyPopularity ?? 0) : 0
+          );
     const hitPoints = literal.matchReasons.includes('title_starts_with')
       ? // Stopping inside a word ("blind" for "Blinding") shows more is coming.
         UNFINISHED_HIT_POINTS *
         hitShare(bestCopyPopularity) *
         (titleNorm[parsedQuery.normalized.length] === ' ' ? WHOLE_WORD_SHARE : 1)
       : isFullTitle(literal)
-        ? FULL_TITLE_HIT_POINTS * fullTitleHit
+        ? FULL_TITLE_HIT_POINTS *
+          (isRequestedVersion(literal) ? hitShare(bestCopyPopularity) : fullTitleHit)
         : literal.matchReasons.includes('artist_prefix_match') &&
             artistNorms.some((name) => name.startsWith(parsedQuery.normalized))
           ? UNFINISHED_HIT_POINTS * hitShare(bestCopyPopularity)
           : 0;
+    const viralPoints =
+      isFullTitle(literal) && isPlainCopy(track) && viralSongs.has(songKeyOf(track))
+        ? VIRAL_POINTS
+        : 0;
     const tastePoints =
       baseScore >= 40
         ? SONG_TASTE_POINTS * (options?.tasteOf?.(track.artists[0]?.name ?? '') ?? 0)
@@ -1012,6 +1100,7 @@ export function rankTracksForQuery(
       correctedTitle,
       correctedTitleArtistConfirmed,
       partialTitle:
+        literal.matchReasons.includes('exact_version_title') ||
         literal.matchReasons.includes('title_starts_with') ||
         literal.matchReasons.includes('title_contains') ||
         literal.matchReasons.includes('title_all_tokens') ||
@@ -1030,6 +1119,7 @@ export function rankTracksForQuery(
         ? baseScore * (1 + weight * popularity) +
           PROVIDER_POSITION_WEIGHT * providerRelevance +
           hitPoints +
+          viralPoints +
           tastePoints +
           (isArtistQuery && features.exactArtist ? ARTIST_QUERY_BONUS : 0)
         : 0;
@@ -1038,7 +1128,10 @@ export function rankTracksForQuery(
       score,
       baseScore,
       popularity,
-      hitLevel: bestCopyPopularity === undefined ? null : hitLevel(bestCopyPopularity),
+      hitLevel:
+        bestCopyPopularity === undefined
+          ? null
+          : Math.min(1, hitLevel(bestCopyPopularity) + (viralPoints > 0 ? VIRAL_HIT_LEVEL : 0)),
       confidence,
       matchReasons,
       features,
@@ -1371,8 +1464,12 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
   const parsed = typeof query === 'string' ? parseQuery(query) : query;
   const qNorm = parsed.normalized;
   const qTokens = parsed.tokens.filter((token) => !SEARCH_STOPWORDS.has(token));
-  const titleNorm = normalizeText(track.title);
+  const { name: titleName, credits } = splitTitleCredits(track.title);
+  const titleNorm = normalizeText(titleName);
+  const writtenTitleNorm = normalizeText(track.title);
   const baseTitleNorm = extractBaseStem(track.title);
+  const creditNorms = credits.map((name) => normalizeText(name)).filter(Boolean);
+  const creditTokens = creditNorms.flatMap((name) => name.split(' '));
   const artistNorms = track.artists.map((artist) => normalizeText(artist.name));
   const artistMatchNorms: string[] = [];
   const seenArtistNorm = new Set<string>();
@@ -1393,8 +1490,18 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
       ...(track.album?.title ? detectVersions(track.album.title) : []),
     ]),
   ];
-  const titleTokens = tokenize(track.title);
-  const artistTokens = artistMatchNorms.flatMap((name) => name.split(' ').filter(Boolean));
+  const titleTokens = tokenize(titleName);
+  // Guests count as artists: "embrace it sexyy red" names a song and a singer.
+  const artistTokens = [
+    ...artistMatchNorms.flatMap((name) => name.split(' ').filter(Boolean)),
+    ...creditTokens,
+  ];
+  const requestedFamilies = parsed.requestedVersion
+    ? versionFamilies([parsed.requestedVersion])
+    : [];
+  const hasRequestedVersion = versionFamilies(trackVersions).some((family) =>
+    requestedFamilies.includes(family)
+  );
 
   let score = 0;
   const matchReasons: string[] = [];
@@ -1412,15 +1519,31 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
   }
 
   // 1. Title tiers.
-  if (qNorm && titleNorm === qNorm) {
+  if (qNorm && (titleNorm === qNorm || writtenTitleNorm === qNorm)) {
     score += 130;
     matchReasons.push('exact_title');
+    titleMatched = true;
+  } else if (qNorm && hasRequestedVersion && baseTitleNorm === extractBaseStem(parsed.raw)) {
+    // "layla acoustic" and "Layla (Acoustic Live at MTV)": the same song in the
+    // requested version, however the release spells the rest.
+    score += 125;
+    matchReasons.push('exact_version_title');
+    titleMatched = true;
+  } else if (
+    qNorm &&
+    parsed.requestedVersion &&
+    trackVersions.length === 0 &&
+    baseTitleNorm === extractBaseStem(parsed.raw)
+  ) {
+    // The original belongs in the list too, below the version asked for.
+    score += 120;
+    matchReasons.push('song_of_requested_version');
     titleMatched = true;
   } else if (qNorm && baseTitleNorm === qNorm) {
     score += 115;
     matchReasons.push('exact_base_title');
     titleMatched = true;
-  } else if (qNorm && titleNorm.startsWith(qNorm)) {
+  } else if (qNorm && (titleNorm.startsWith(qNorm) || writtenTitleNorm.startsWith(qNorm))) {
     score += 90;
     matchReasons.push('title_starts_with');
     titleMatched = true;
@@ -1499,6 +1622,10 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
   } else if (qNorm && artistMatchNorms.some((name) => name.includes(qNorm))) {
     score += 45;
     matchReasons.push('artist_contains');
+    artistMatched = true;
+  } else if (qNorm && creditNorms.includes(qNorm)) {
+    score += 60;
+    matchReasons.push('featured_artist');
     artistMatched = true;
   } else if (qNorm && qTokens.length > 0) {
     const tokenScores = qTokens.map((token) => tokenMatchScore(token, artistTokens));
@@ -1595,7 +1722,7 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
     const coverage = matchedByWords
       ? Math.max(
           queryCovers(baseTitleNorm.split(' ')),
-          ...artistMatchNorms.map((name) => queryCovers(name.split(' ')))
+          ...[...artistMatchNorms, ...creditNorms].map((name) => queryCovers(name.split(' ')))
         )
       : 1;
     const comboBonus = Math.round((90 + Math.min(60, qTokens.length * 15)) * coverage);
@@ -1634,13 +1761,21 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
 
   // 7. Version awareness: distinct versions stay distinct.
   if (parsed.requestedVersion) {
-    const requestedFamilies = new Set(versionFamilies([parsed.requestedVersion]));
-    const hasRequested = versionFamilies(trackVersions).some((family) =>
-      requestedFamilies.has(family)
-    );
-    if (hasRequested) {
+    if (hasRequestedVersion) {
       score += 80;
       matchReasons.push(`requested_version_match(${parsed.requestedVersion})`);
+      // "(Remix) (Instrumental)" is the remix, but not the one to play first.
+      if (
+        versionFamilies(trackVersions).some(
+          (family) =>
+            !requestedFamilies.includes(family) &&
+            ['cover', 'karaoke', 'instrumental', 'sped up', 'slowed'].includes(family)
+        ) &&
+        !unexplainedByTitle.length
+      ) {
+        score -= 35;
+        matchReasons.push('extra_version');
+      }
     } else if (trackVersions.length > 0) {
       score -= 90;
       matchReasons.push(`version_mismatch(${trackVersions.join('+')})`);
@@ -1648,7 +1783,11 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
       score -= 30;
       matchReasons.push('missing_requested_version');
     }
-  } else if (trackVersions.length > 0) {
+  } else if (
+    // Typing the guest's name asks for the version they are on.
+    trackVersions.length > 0 &&
+    !unexplainedByTitle.some((token) => tokenMatchScore(token, creditTokens) >= 0.8)
+  ) {
     const families = versionFamilies(trackVersions);
     if (families.some((family) => ['remix', 'mashup', 'sped up', 'slowed'].includes(family))) {
       score -= 45;
@@ -1744,12 +1883,16 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
  * Scores a playlist against the search query.
  */
 export function scorePlaylist(query: string, playlist: CanonicalPlaylist): number {
-  const qNorm = normalizeText(query);
-  const nameNorm = normalizeText(playlist.name);
+  // "gym playlist" asks for the same lists as "gym".
+  const qNorm = withoutPlaylistWord(normalizeText(query));
+  const nameNorm = withoutPlaylistWord(normalizeText(playlist.name));
+  // People write "rap caviar", the list is called "RapCaviar".
+  const q = qNorm.replace(/ /g, '');
+  const name = nameNorm.replace(/ /g, '');
   let s = 0;
-  if (nameNorm === qNorm) s += 120;
-  else if (nameNorm.startsWith(qNorm)) s += 85;
-  else if (nameNorm.includes(qNorm)) s += 60;
+  if (name === q) s += 120;
+  else if (nameNorm.startsWith(qNorm) || (q.length >= 5 && name.startsWith(q))) s += 85;
+  else if (nameNorm.includes(qNorm) || (q.length >= 5 && name.includes(q))) s += 60;
   else if (qNorm) {
     const fuzzy = stringSimilarity(qNorm, nameNorm);
     if (fuzzy >= 0.75) s += Math.round(55 * fuzzy);
@@ -1758,16 +1901,37 @@ export function scorePlaylist(query: string, playlist: CanonicalPlaylist): numbe
   if (qNorm && playlist.owner?.name) {
     const owner = normalizeText(playlist.owner.name);
     if (owner === qNorm) s += 25;
-    else if (owner.includes(qNorm)) s += 20;
+    else if (owner.includes(qNorm)) s += 10;
     else {
       const ownerFuzzy = stringSimilarity(qNorm, owner);
       if (ownerFuzzy >= 0.8) s += Math.round(18 * ownerFuzzy);
     }
   }
   if (playlist.trackCount && playlist.trackCount > 0) {
-    s += Math.min(10, Math.floor(playlist.trackCount / 5));
+    // A list of 14 songs is rarely the one people want.
+    s += Math.min(20, Math.floor(playlist.trackCount / 5));
   }
   return s;
+}
+
+function withoutPlaylistWord(text: string): string {
+  return (
+    text
+      .replace(/\bplaylists?\b/g, '')
+      .replace(/ +/g, ' ')
+      .trim() || text
+  );
+}
+
+/** The most opened playlists have a few tens of millions of views. */
+const PLAYLIST_VIEWS_LOG_MAX = 7.5;
+/** Popularity assumed for a playlist nobody published a number for. */
+const UNKNOWN_PLAYLIST_POPULARITY = 0.1;
+
+/** Popularity of a playlist, 0..1. */
+export function playlistPopularity(playlist: CanonicalPlaylist): number {
+  if (playlist.viewCount === undefined) return UNKNOWN_PLAYLIST_POPULARITY;
+  return Math.min(1, Math.log10(1 + playlist.viewCount) / PLAYLIST_VIEWS_LOG_MAX);
 }
 
 /**

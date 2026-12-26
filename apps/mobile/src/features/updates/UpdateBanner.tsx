@@ -6,8 +6,8 @@ import { memo } from 'react';
 import { View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import { Text } from '../../ui/components/Text';
-import { TextButton } from '../../ui/components/Buttons';
-import { colors, radii, spacing } from '../../ui/theme';
+import { PrimaryButton } from '../../ui/components/Buttons';
+import { colors, spacing } from '../../ui/theme';
 import { useUpdateStore } from './updateStore';
 
 export const UpdateBanner = memo(function UpdateBanner() {
@@ -31,41 +31,39 @@ export const UpdateBanner = memo(function UpdateBanner() {
   return (
     <View
       style={{
-        backgroundColor: colors.card,
-        borderRadius: radii.lg,
-        borderWidth: 1,
-        borderColor: 'rgba(30,215,96,0.24)',
+        backgroundColor: colors.accentSoft,
+        borderRadius: 24,
         padding: spacing.md,
-        marginBottom: spacing.lg,
+        marginBottom: spacing.xl,
         gap: spacing.sm,
       }}
     >
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
         <View
           style={{
-            width: 36,
-            height: 36,
-            borderRadius: 18,
-            backgroundColor: colors.accentSoft,
+            width: 44,
+            height: 44,
+            borderRadius: 22,
+            backgroundColor: 'rgba(30,215,96,0.22)',
             alignItems: 'center',
             justifyContent: 'center',
           }}
         >
-          <Ionicons name="rocket-outline" size={19} color={colors.accent} />
+          <Ionicons name="rocket" size={21} color={colors.accentBright} />
         </View>
         <View style={{ flex: 1 }}>
-          <Text variant="bodyStrong">Sinc {latestRelease.versionName} is available</Text>
-          <Text variant="caption" numberOfLines={1}>
-            A new release is ready to install in place.
+          <Text style={{ fontSize: 18, lineHeight: 23, fontWeight: '900', letterSpacing: -0.4 }}>
+            Sinc {latestRelease.versionName} is here
           </Text>
+          <Text variant="small">Installs over this one and keeps your music.</Text>
         </View>
       </View>
       {installStatus === 'downloading' && downloadPercent >= 0 ? (
         <View
           style={{
-            height: 4,
-            borderRadius: 2,
-            backgroundColor: colors.input,
+            height: 6,
+            borderRadius: 3,
+            backgroundColor: colors.glassStrong,
             overflow: 'hidden',
           }}
         >
@@ -91,16 +89,10 @@ export const UpdateBanner = memo(function UpdateBanner() {
           {installError}
         </Text>
       ) : null}
-      <View
-        style={{
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'flex-end',
-          gap: spacing.lg,
-        }}
-      >
-        <TextButton label="Later" color={colors.textSecondary} onPress={dismissUpdateBanner} />
-        <TextButton
+      <View style={{ flexDirection: 'row', gap: spacing.xs, marginTop: spacing.xs }}>
+        <PrimaryButton
+          compact
+          style={{ flex: 1 }}
           label={
             installStatus === 'downloading'
               ? downloadPercent >= 0
@@ -118,6 +110,7 @@ export const UpdateBanner = memo(function UpdateBanner() {
           }
           onPress={() => void startUpdate()}
         />
+        <PrimaryButton label="Later" variant="secondary" compact onPress={dismissUpdateBanner} />
       </View>
     </View>
   );

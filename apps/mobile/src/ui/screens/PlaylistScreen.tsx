@@ -1,11 +1,12 @@
 /** Remote playlist detail screen. */
 import { useState } from 'react';
 
+import type { CanonicalPlaylist } from '@sinc/shared';
 import { useQuery } from '@tanstack/react-query';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { CollectionScaffold } from '../components/CollectionScaffold';
 
-import { IconButton } from '../components/Buttons';
+import { GlassButton } from '../components/Buttons';
 import { toast } from '../components/Overlays';
 
 import { musicApi } from '../../api/music';
@@ -23,6 +24,13 @@ import type { RootStackParamList } from '../../app/navigation/types';
 import { openSpotifyUrl } from '../../services/providers/spotifyUrl';
 import { Linking } from 'react-native';
 import { QuickAction, useDownloadedIds } from './collectionShared';
+
+function sourceOf(playlist: CanonicalPlaylist): string {
+  if (playlist.providerIds.ytmusic) return 'YouTube Music';
+  if (playlist.providerIds.audius) return 'Audius';
+  if (playlist.providerIds.deezer) return 'Deezer';
+  return 'Sinc';
+}
 
 export function PlaylistScreen({
   route,
@@ -88,9 +96,7 @@ export function PlaylistScreen({
       subtitle={playlist?.owner.name}
       description={playlist?.description}
       artworkUri={playlist?.artworkUrl}
-      meta={`${tracks.length} songs · ${
-        playlist?.providerIds.deezer ? 'Deezer' : playlist?.providerIds.itunes ? 'iTunes' : 'Sinc'
-      }`}
+      meta={`${tracks.length} songs · ${playlist ? sourceOf(playlist) : 'Sinc'}`}
       tracks={tracks}
       loading={query.isLoading}
       error={query.isError}
@@ -108,11 +114,9 @@ export function PlaylistScreen({
       isPlaying={playing}
       headerRight={
         playlist ? (
-          <IconButton
+          <GlassButton
             icon="share-outline"
             label="Share playlist"
-            size={38}
-            background="rgba(255,255,255,0.08)"
             onPress={() =>
               void shareEntity({
                 type: 'playlist',
@@ -147,6 +151,16 @@ export function PlaylistScreen({
                 onPress={() =>
                   void Linking.openURL(
                     `https://www.deezer.com/playlist/${playlist.providerIds.deezer}`
+                  )
+                }
+              />
+            ) : playlist.providerIds?.ytmusic ? (
+              <QuickAction
+                icon="open-outline"
+                label="Open in YouTube Music"
+                onPress={() =>
+                  void Linking.openURL(
+                    `https://music.youtube.com/playlist?list=${playlist.providerIds.ytmusic}`
                   )
                 }
               />

@@ -1,6 +1,6 @@
 /** Styles for the artist hub screen, kept separate from its logic. */
 import { StyleSheet } from 'react-native';
-import { colors, radii, spacing } from '../theme';
+import { colors, pageGutter, radii, spacing } from '../theme';
 
 export const styles = StyleSheet.create({
   root: {
@@ -35,44 +35,30 @@ export const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  heroEyebrow: {
-    color: colors.accentBright,
-    marginBottom: 4,
-  },
   artistName: {
     color: colors.text,
-    fontWeight: '800',
-    letterSpacing: -0.8,
+    fontWeight: '900',
+    letterSpacing: -1.4,
     textShadowColor: 'rgba(0,0,0,0.65)',
     textShadowOffset: { width: 0, height: 2 },
     textShadowRadius: 12,
   },
-  metaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.xs,
-    marginTop: spacing.sm,
-    flexWrap: 'wrap',
-  },
-  metaChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: 'rgba(255,255,255,0.08)',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: radii.full,
+  facts: {
+    marginTop: 6,
+    fontSize: 15,
+    lineHeight: 21,
+    color: 'rgba(255,255,255,0.82)',
   },
   genreRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 6,
-    marginTop: spacing.xs,
+    marginTop: spacing.sm,
   },
   genreChip: {
-    backgroundColor: 'rgba(255,255,255,0.12)',
-    paddingHorizontal: 9,
-    paddingVertical: 3,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: radii.full,
   },
   actionRow: {
@@ -86,46 +72,44 @@ export const styles = StyleSheet.create({
   playButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    justifyContent: 'center',
+    gap: 8,
     backgroundColor: colors.accent,
-    paddingHorizontal: 22,
-    height: 46,
+    minWidth: 124,
+    paddingRight: 4,
+    height: 56,
     borderRadius: radii.full,
+  },
+  playLabel: {
+    fontSize: 16,
+    lineHeight: 22,
+    fontWeight: '800',
+    color: colors.onAccent,
   },
   followButton: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    minHeight: 40,
-    paddingHorizontal: 14,
+    height: 52,
+    paddingHorizontal: 18,
     borderRadius: radii.full,
-    borderWidth: 1,
-    maxWidth: 140,
-  },
-  followingButton: {
-    backgroundColor: colors.accentSoft,
-    borderColor: colors.accent,
-  },
-  notFollowingButton: {
-    backgroundColor: colors.card,
-    borderColor: colors.border,
   },
   statsSection: {
     marginTop: spacing.xs,
   },
   statsRow: {
+    flexDirection: 'row',
     gap: spacing.sm,
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.xs,
   },
   statTile: {
+    flexGrow: 1,
     minWidth: 112,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    backgroundColor: colors.card,
-    borderRadius: radii.lg,
-    borderWidth: 1,
-    borderColor: colors.borderSoft,
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    backgroundColor: colors.glass,
+    borderRadius: 22,
     alignItems: 'flex-start',
   },
   statTileWide: {
@@ -133,8 +117,10 @@ export const styles = StyleSheet.create({
   },
   statValue: {
     color: colors.text,
-    fontSize: 22,
-    lineHeight: 27,
+    fontSize: 26,
+    lineHeight: 31,
+    fontWeight: '900',
+    letterSpacing: -0.8,
   },
   statLabel: {
     color: colors.textSecondary,
@@ -146,7 +132,7 @@ export const styles = StyleSheet.create({
     marginTop: 1,
   },
   section: {
-    marginTop: spacing.xl,
+    marginTop: 36,
     paddingHorizontal: spacing.lg,
   },
   inlineEmpty: {
@@ -155,33 +141,12 @@ export const styles = StyleSheet.create({
     gap: spacing.xs,
     paddingVertical: spacing.md,
   },
-  showMoreButton: {
-    alignItems: 'center',
-    paddingVertical: spacing.sm,
-  },
   filterTabsRow: {
     gap: spacing.xs,
-    paddingVertical: spacing.xs,
-  },
-  sortRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.xs,
-    marginTop: 2,
-    marginBottom: spacing.sm,
-  },
-  sortButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingVertical: 3,
+    paddingBottom: spacing.md,
+    paddingHorizontal: pageGutter,
   },
   aboutCard: {
-    padding: spacing.md,
-    backgroundColor: colors.card,
-    borderRadius: radii.lg,
-    borderWidth: 1,
-    borderColor: colors.borderSoft,
     gap: spacing.xs,
   },
   linksRow: {
@@ -194,11 +159,9 @@ export const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: colors.backgroundRaised,
-    borderWidth: 1,
-    borderColor: colors.borderSoft,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    backgroundColor: colors.glassStrong,
+    paddingHorizontal: 13,
+    paddingVertical: 9,
     borderRadius: radii.full,
   },
   attribution: {

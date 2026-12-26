@@ -60,6 +60,8 @@ export interface CanonicalPlaylist {
   owner: { id: string; name: string };
   isCollaborative: boolean;
   trackCount: number;
+  /** Times it was opened, where the provider says so. */
+  viewCount?: number;
   providerIds: Record<string, string>;
   createdAt: string;
   updatedAt: string;

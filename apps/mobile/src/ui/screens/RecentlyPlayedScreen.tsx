@@ -3,13 +3,13 @@ import { FlatList, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation } from '@react-navigation/native';
-import { Screen } from '../components/Screen';
-import { Text } from '../components/Text';
-import { IconButton, TextButton } from '../components/Buttons';
+import { PageHeader, Screen } from '../components/Screen';
+import { GlassButton } from '../components/Buttons';
+import { PlayActions } from '../components/Rows';
 import { SongRow } from '../components/SongRow';
 import { ConfirmDialog, toast } from '../components/Overlays';
 import { EmptyState } from '../components/State';
-import { colors, spacing } from '../theme';
+import { spacing } from '../theme';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import { useDownloadsStore } from '../../services/library/downloadsStore';
 import { selectCurrentTrack, usePlayerStore } from '../../services/player/playerStore';
@@ -47,7 +47,7 @@ export function RecentlyPlayedScreen() {
   };
 
   return (
-    <Screen padded>
+    <Screen light>
       <FlatList
         style={{ flex: 1 }}
         data={tracks}
@@ -57,54 +57,28 @@ export function RecentlyPlayedScreen() {
         showsVerticalScrollIndicator={false}
         ListHeaderComponent={
           <View>
-            <View
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: spacing.sm,
-                paddingTop: spacing.xs,
-                marginBottom: spacing.lg,
-              }}
-            >
-              <IconButton
-                icon="chevron-back"
-                label="Back"
-                size={38}
-                background={colors.card}
-                onPress={() => navigation.goBack()}
-              />
-              <View style={{ flex: 1 }}>
-                <Text variant="headline">Recently played</Text>
-                <Text variant="caption">
-                  {tracks.length} song{tracks.length === 1 ? '' : 's'} on this device
-                </Text>
-              </View>
-              {tracks.length > 0 ? (
-                <IconButton
-                  icon="trash-outline"
-                  label="Clear listening history"
-                  size={38}
-                  background={colors.card}
-                  color={colors.error}
-                  onPress={() => setClearOpen(true)}
-                />
-              ) : null}
-            </View>
+            <PageHeader
+              title="Recently played"
+              subtitle={`${tracks.length} song${tracks.length === 1 ? '' : 's'} on this device`}
+              onBack={() => navigation.goBack()}
+              right={
+                tracks.length > 0 ? (
+                  <GlassButton
+                    icon="trash-outline"
+                    label="Clear listening history"
+                    onPress={() => setClearOpen(true)}
+                  />
+                ) : null
+              }
+            />
 
             {tracks.length > 0 ? (
-              <View
-                style={{
-                  flexDirection: 'row',
-                  justifyContent: 'flex-end',
-                  gap: spacing.lg,
-                  marginBottom: spacing.sm,
-                }}
-              >
-                <TextButton label="Play all" onPress={() => play(0)} />
-                <TextButton label="Shuffle" onPress={() => play(0, true)} />
-                <TextButton
-                  label={selection.active ? 'Done' : 'Select'}
-                  onPress={selection.active ? selection.cancel : () => selection.begin()}
+              <View style={{ marginBottom: spacing.md }}>
+                <PlayActions
+                  onPlay={() => play(0)}
+                  onShuffle={() => play(0, true)}
+                  selecting={selection.active}
+                  onSelect={selection.active ? selection.cancel : () => selection.begin()}
                 />
               </View>
             ) : null}

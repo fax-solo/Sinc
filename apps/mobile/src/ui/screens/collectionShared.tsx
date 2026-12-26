@@ -40,8 +40,8 @@ export function QuickAction({
       icon={icon}
       label={label}
       size={50}
-      background={active ? colors.accentSoft : colors.card}
-      color={active ? colors.accent : colors.text}
+      background={active ? colors.accentSoft : colors.glassStrong}
+      color={active ? colors.accentBright : colors.text}
       disabled={disabled}
       onPress={onPress}
     />

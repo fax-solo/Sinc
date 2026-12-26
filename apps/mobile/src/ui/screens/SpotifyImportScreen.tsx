@@ -3,13 +3,15 @@ import { FlatList, Keyboard, Linking, Pressable, View } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '../components/Text';
-import { Artwork } from '../components/Artwork';
-import { IconButton, PrimaryButton } from '../components/Buttons';
+import { PageHeader, SectionHeader } from '../components/Screen';
+import { RoomLight } from '../components/RoomLight';
+import { MiniSleeve } from '../components/Sleeve';
+import { PrimaryButton } from '../components/Buttons';
 import { Field } from '../components/Fields';
 import { SongRow } from '../components/SongRow';
 import { toast } from '../components/Overlays';
 import { EmptyState, ErrorState, Pill, ListSkeleton } from '../components/State';
-import { colors, radii, spacing } from '../theme';
+import { colors, pageGutter, spacing } from '../theme';
 import {
   importSpotifyPlaylist,
   type SpotifyImportProgress,
@@ -165,41 +167,13 @@ export function SpotifyImportScreen({
 
   const header = (
     <View>
-      <View
-        style={{
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: spacing.sm,
-          paddingTop: spacing.xs,
-          marginBottom: spacing.md,
-        }}
-      >
-        <IconButton
-          icon="chevron-back"
-          label="Back"
-          size={38}
-          background={colors.card}
-          onPress={() => navigation.goBack()}
-        />
-        <View style={{ flex: 1 }}>
-          <Text variant="headline">Import from Spotify</Text>
-          <Text variant="caption">Public playlists only</Text>
-        </View>
-      </View>
+      <PageHeader
+        title="Bring a playlist over"
+        subtitle="Paste a public Spotify playlist link. Sinc finds each song in its own catalog."
+        onBack={() => navigation.goBack()}
+      />
 
-      <Text variant="small" style={{ lineHeight: 20, marginBottom: spacing.md }}>
-        Paste a public Spotify playlist link. Sinc matches each song in its catalog, then you can
-        save the playlist, download it for offline listening, or play it right away.
-      </Text>
-
-      <View
-        style={{
-          backgroundColor: colors.card,
-          borderRadius: radii.lg,
-          padding: spacing.md,
-          gap: spacing.md,
-        }}
-      >
+      <View style={{ gap: spacing.md }}>
         <Field
           label="Playlist link"
           value={url}
@@ -215,8 +189,8 @@ export function SpotifyImportScreen({
           onSubmitEditing={() => void fetchPlaylist()}
         />
         <PrimaryButton
-          label={status.kind === 'loading' ? 'Importing…' : 'Fetch playlist'}
-          icon="cloud-download-outline"
+          label={status.kind === 'loading' ? 'Importing…' : 'Find the songs'}
+          icon="search"
           loading={status.kind === 'loading'}
           disabled={!url.trim()}
           onPress={() => void fetchPlaylist()}
@@ -229,7 +203,7 @@ export function SpotifyImportScreen({
         accessibilityLabel="Open Spotify to copy a playlist link"
         style={{ alignSelf: 'center', paddingVertical: spacing.sm, marginTop: spacing.xs }}
       >
-        <Text variant="caption" style={{ color: colors.accent }}>
+        <Text variant="bodyStrong" style={{ color: colors.accentBright }}>
           Open Spotify to copy a link
         </Text>
       </Pressable>
@@ -238,9 +212,9 @@ export function SpotifyImportScreen({
         <View
           style={{
             marginTop: spacing.md,
-            backgroundColor: colors.card,
-            borderRadius: radii.lg,
-            padding: spacing.md,
+            backgroundColor: colors.glass,
+            borderRadius: 22,
+            padding: spacing.lg,
             gap: spacing.sm,
           }}
         >
@@ -255,16 +229,16 @@ export function SpotifyImportScreen({
               </Text>
               <View
                 style={{
-                  height: 4,
-                  borderRadius: 2,
-                  backgroundColor: colors.input,
+                  height: 6,
+                  borderRadius: 3,
+                  backgroundColor: colors.glassStrong,
                   overflow: 'hidden',
                 }}
               >
                 <View
                   style={{
-                    height: 4,
-                    borderRadius: 2,
+                    height: 6,
+                    borderRadius: 3,
                     backgroundColor: colors.accent,
                     width: `${
                       progress.total > 0
@@ -307,15 +281,12 @@ export function SpotifyImportScreen({
             style={{
               flexDirection: 'row',
               alignItems: 'center',
-              gap: spacing.sm,
-              backgroundColor: colors.card,
-              borderRadius: radii.lg,
-              padding: spacing.md,
+              gap: spacing.md,
             }}
           >
-            <Artwork uri={status.result.playlist.artworkUrl} size={74} radius={radii.md} />
+            <MiniSleeve uri={status.result.playlist.artworkUrl} size={112} />
             <View style={{ flex: 1, gap: 3 }}>
-              <Text variant="headline" numberOfLines={2}>
+              <Text variant="title" numberOfLines={2} style={{ fontWeight: '900' }}>
                 {status.result.playlist.name}
               </Text>
               <Text variant="small" numberOfLines={1}>
@@ -349,10 +320,9 @@ export function SpotifyImportScreen({
 
           <View style={{ flexDirection: 'row', gap: spacing.xs }}>
             <PrimaryButton
-              label={savedId ? 'Open playlist' : 'Save playlist'}
+              label={savedId ? 'Open' : 'Save'}
               icon={savedId ? 'arrow-forward' : 'add'}
               variant="secondary"
-              compact
               disabled={status.result.tracks.length === 0}
               style={{ flex: 1 }}
               onPress={() => {
@@ -361,9 +331,8 @@ export function SpotifyImportScreen({
               }}
             />
             <PrimaryButton
-              label="Download all"
+              label="Download"
               icon="download-outline"
-              compact
               loading={downloading}
               disabled={downloading || status.result.tracks.length === 0}
               style={{ flex: 1 }}
@@ -383,26 +352,12 @@ export function SpotifyImportScreen({
             </Text>
           ) : null}
 
-          <View
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              marginTop: spacing.sm,
-            }}
-          >
-            <Text variant="micro">TRACKS</Text>
-            <Pressable
-              onPress={() => play(0)}
-              accessibilityRole="button"
-              accessibilityLabel="Play imported songs"
-              disabled={status.result.tracks.length === 0}
-              style={{ paddingVertical: 4 }}
-            >
-              <Text variant="small" style={{ color: colors.accent, fontWeight: '700' }}>
-                Play all
-              </Text>
-            </Pressable>
+          <View style={{ marginTop: spacing.md }}>
+            <SectionHeader
+              title="Songs"
+              actionLabel={status.result.tracks.length > 0 ? 'Play all' : undefined}
+              onAction={() => play(0)}
+            />
           </View>
         </View>
       ) : null}
@@ -410,15 +365,16 @@ export function SpotifyImportScreen({
       {status.kind === 'idle' ? (
         <EmptyState
           icon="musical-notes-outline"
-          title="No playlist imported yet"
-          message="Links look like open.spotify.com/playlist/… . Private or account-only playlists cannot be imported."
+          title="Nothing here yet"
+          message="Links look like open.spotify.com/playlist/… Private playlists cannot be read."
         />
       ) : null}
     </View>
   );
 
   return (
-    <View style={{ flex: 1 }}>
+    <View style={{ flex: 1, backgroundColor: colors.background }}>
+      <RoomLight />
       <FlatList
         style={{ flex: 1 }}
         data={status.kind === 'done' ? status.result.tracks : []}
@@ -426,7 +382,7 @@ export function SpotifyImportScreen({
         ListHeaderComponent={header}
         contentContainerStyle={{
           paddingTop: insets.top + spacing.xs,
-          paddingHorizontal: spacing.lg,
+          paddingHorizontal: pageGutter,
           paddingBottom: insets.bottom + spacing.xxl,
         }}
         keyboardShouldPersistTaps="handled"

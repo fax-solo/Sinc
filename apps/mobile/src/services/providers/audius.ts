@@ -279,6 +279,21 @@ export const audius = {
       .map(toPlaylist);
   },
 
+  async lookupPlaylist(
+    playlistId: string,
+    options?: AudiusRequestOptions
+  ): Promise<{ playlist: CanonicalPlaylist; tracks: CanonicalTrack[] } | null> {
+    const path = `/playlists/${encodeURIComponent(playlistId)}`;
+    const [found, songs] = await Promise.all([
+      request<AudiusList<AudiusPlaylist>>(path, options),
+      request<AudiusList<AudiusTrack>>(`${path}/tracks`, options),
+    ]);
+    const playlist = listData(found)[0];
+    return playlist
+      ? { playlist: toPlaylist(playlist), tracks: listData(songs).map(toTrack) }
+      : null;
+  },
+
   async trendingTracks(limit = 25, options?: AudiusRequestOptions): Promise<CanonicalTrack[]> {
     const data = await request<AudiusList<AudiusTrack>>(
       `/tracks/trending?${pageQuery(limit, options?.offset)}`,

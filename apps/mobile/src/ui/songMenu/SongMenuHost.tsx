@@ -4,6 +4,8 @@ import Ionicons from '@react-native-vector-icons/ionicons';
 import { colors, radii, spacing } from '../theme';
 import { Text } from '../components/Text';
 import { Artwork } from '../components/Artwork';
+import { PrimaryButton } from '../components/Buttons';
+import { QuickTile } from '../components/QuickTile';
 import { BottomSheet, ConfirmDialog, SheetRow, toast } from '../components/Overlays';
 import { useSongMenuStore } from './songMenuStore';
 import { playerService } from '../../services/player/PlayerService';
@@ -113,79 +115,93 @@ export function SongMenuHost() {
             <View
               style={{
                 flexDirection: 'row',
-                gap: spacing.sm,
+                gap: spacing.md,
                 alignItems: 'center',
                 paddingHorizontal: spacing.lg,
-                paddingBottom: spacing.md,
-                borderBottomWidth: 1,
-                borderBottomColor: colors.borderSoft,
-                marginBottom: spacing.xs,
+                paddingTop: spacing.xs,
               }}
             >
-              <Artwork uri={track.artworkUrl} size={54} radius={9} />
-              <View style={{ flex: 1, gap: 2 }}>
-                <Text variant="bodyStrong" numberOfLines={1}>
+              <Artwork uri={track.artworkUrl} size={76} radius={16} />
+              <View style={{ flex: 1, gap: 1 }}>
+                <Text
+                  accessibilityRole="header"
+                  numberOfLines={2}
+                  style={{ fontSize: 21, lineHeight: 25, fontWeight: '900', letterSpacing: -0.6 }}
+                >
                   {track.title}
                 </Text>
-                <Text variant="small" numberOfLines={1}>
+                <Text variant="body" color="textSecondary" numberOfLines={1}>
                   {track.artists.map((item) => item.name).join(', ')}
                 </Text>
                 {context.sourceLabel ? (
-                  <Text variant="caption" style={{ color: colors.accent }}>
+                  <Text variant="caption" style={{ color: colors.accentBright }}>
                     {context.sourceLabel}
                   </Text>
                 ) : null}
               </View>
             </View>
 
-            <SheetRow
-              icon="play"
-              label="Play now"
-              onPress={() => {
-                void playerService.playTrack(track);
-                close();
+            <View
+              style={{
+                flexDirection: 'row',
+                gap: spacing.xs,
+                paddingHorizontal: spacing.lg,
+                marginTop: spacing.lg,
+                marginBottom: spacing.sm,
               }}
-            />
-            <SheetRow
-              icon="play-forward"
-              label="Play next"
-              onPress={() => {
-                void playerService.playNext(track).then((added) => {
-                  toast(
-                    added ? 'Added to play next' : 'Already in your queue',
-                    added ? 'success' : 'default'
-                  );
-                });
-                close();
-              }}
-            />
-            <SheetRow
-              icon="list"
-              label="Add to queue"
-              onPress={() => {
-                void playerService.addToQueue(track).then((added) => {
-                  toast(
-                    added ? 'Added to queue' : 'Already in your queue',
-                    added ? 'success' : 'default'
-                  );
-                });
-                close();
-              }}
-            />
+            >
+              <QuickTile
+                icon="play"
+                label="Play now"
+                primary
+                onPress={() => {
+                  void playerService.playTrack(track);
+                  close();
+                }}
+              />
+              <QuickTile
+                icon="play-forward"
+                label="Play next"
+                onPress={() => {
+                  void playerService.playNext(track).then((added) => {
+                    toast(
+                      added ? 'Added to play next' : 'Already in your queue',
+                      added ? 'success' : 'default'
+                    );
+                  });
+                  close();
+                }}
+              />
+              <QuickTile
+                icon="list"
+                label="Queue"
+                accessibilityLabel="Add to queue"
+                onPress={() => {
+                  void playerService.addToQueue(track).then((added) => {
+                    toast(
+                      added ? 'Added to queue' : 'Already in your queue',
+                      added ? 'success' : 'default'
+                    );
+                  });
+                  close();
+                }}
+              />
+              <QuickTile
+                icon={favorite ? 'heart' : 'heart-outline'}
+                label={favorite ? 'Liked' : 'Like'}
+                accessibilityLabel={favorite ? 'Remove from Liked Songs' : 'Like song'}
+                active={favorite}
+                onPress={() => {
+                  toggleFavorite(track);
+                  toast(favorite ? 'Removed from Liked Songs' : 'Added to Liked Songs', 'success');
+                  close();
+                }}
+              />
+            </View>
             <SheetRow
               icon="add-circle-outline"
               label="Add to playlist"
               onPress={() => setMode('playlists')}
-            />
-            <SheetRow
-              icon={favorite ? 'heart' : 'heart-outline'}
-              label={favorite ? 'Remove from Liked Songs' : 'Like song'}
-              tone={favorite ? 'accent' : 'default'}
-              onPress={() => {
-                toggleFavorite(track);
-                toast(favorite ? 'Removed from Liked Songs' : 'Added to Liked Songs', 'success');
-                close();
-              }}
             />
             <SheetRow
               icon={thumb === 'up' ? 'thumbs-up' : 'thumbs-up-outline'}
@@ -414,15 +430,12 @@ export function SongMenuHost() {
                 />
               );
             })}
-            <Pressable
+            <PrimaryButton
+              label="Back"
+              variant="secondary"
               onPress={() => setMode('main')}
-              accessibilityRole="button"
-              style={{ padding: spacing.lg }}
-            >
-              <Text variant="small" style={{ color: colors.accent, fontWeight: '700' }}>
-                Back
-              </Text>
-            </Pressable>
+              style={{ marginHorizontal: spacing.lg, marginTop: spacing.md }}
+            />
           </>
         ) : null}
 
@@ -431,10 +444,17 @@ export function SongMenuHost() {
             <Artwork
               uri={track.artworkUrl}
               size={220}
-              radius={radii.lg}
+              radius={radii.xl}
               style={{ alignSelf: 'center' }}
             />
-            <View style={{ gap: 10 }}>
+            <View
+              style={{
+                gap: 12,
+                padding: spacing.md,
+                borderRadius: 22,
+                backgroundColor: colors.glass,
+              }}
+            >
               <DetailLine label="Title" value={track.title} />
               <DetailLine
                 label="Artist"
@@ -459,15 +479,7 @@ export function SongMenuHost() {
               />
               {track.isrc ? <DetailLine label="ISRC" value={track.isrc} /> : null}
             </View>
-            <Pressable
-              onPress={() => setMode('main')}
-              accessibilityRole="button"
-              style={{ paddingVertical: spacing.md }}
-            >
-              <Text variant="small" style={{ color: colors.accent, fontWeight: '700' }}>
-                Back
-              </Text>
-            </Pressable>
+            <PrimaryButton label="Back" variant="secondary" onPress={() => setMode('main')} />
           </View>
         ) : null}
       </BottomSheet>
@@ -497,10 +509,10 @@ export function SongMenuHost() {
 function DetailLine({ label, value }: { label: string; value: string }) {
   return (
     <View style={{ flexDirection: 'row', gap: spacing.md }}>
-      <Text variant="small" style={{ width: 78, color: colors.textMuted }}>
+      <Text variant="body" color="textSecondary" style={{ width: 78 }}>
         {label}
       </Text>
-      <Text variant="small" style={{ flex: 1, color: colors.textSecondary }}>
+      <Text variant="body" style={{ flex: 1, fontWeight: '600' }}>
         {value}
       </Text>
     </View>

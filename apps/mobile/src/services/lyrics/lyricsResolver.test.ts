@@ -155,6 +155,19 @@ describe('resolveLyrics', () => {
     expect(result?.plain).toBe('Plain words from ovh');
   });
 
+  it('takes "not found" from lyrics.ovh as an answer, but not an outage', async () => {
+    lrclibGetLyrics.mockRejectedValue(new Error('offline'));
+    const only = (status: number) =>
+      stubFetch((url) => {
+        if (url.includes('api.lyrics.ovh')) return json({}, status);
+        throw new Error('offline');
+      });
+    only(404);
+    expect(await resolveLyrics(track)).toBeNull();
+    only(503);
+    await expect(resolveLyrics(track)).rejects.toThrow();
+  });
+
   it('asks lyrics.ovh when LRCLIB answers with an empty result', async () => {
     const miss = { trackId: track.id, provider: 'none', synced: false, lines: [] };
     lrclibGetLyrics.mockResolvedValue(miss);

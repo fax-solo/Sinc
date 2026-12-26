@@ -5,8 +5,18 @@ import Ionicons from '@react-native-vector-icons/ionicons';
 import { create } from 'zustand';
 import { colors, radii, spacing } from '../theme';
 import { Text } from './Text';
-import { PrimaryButton } from './Buttons';
+import { GlassButton, PrimaryButton } from './Buttons';
+import { SlideUp, Springy } from './Motion';
 import { useLockStore } from '../../features/lock/lockStore';
+
+/** How far a sheet reaches below the screen. */
+const SHEET_TUCK = 48;
+const SHEET_TITLE = {
+  fontSize: 24,
+  lineHeight: 29,
+  fontWeight: '900',
+  letterSpacing: -0.7,
+} as const;
 
 export function BottomSheet({
   visible,
@@ -53,39 +63,41 @@ export function BottomSheet({
             backgroundColor: colors.overlay,
           }}
         />
-        <View
+        <SlideUp
           style={{
-            maxHeight: height * maxHeightRatio,
+            maxHeight: height * maxHeightRatio + SHEET_TUCK,
             flexShrink: 1,
+            // The spring overshoots a little; the sheet reaches below the screen
+            // so that never opens a gap.
+            marginBottom: -SHEET_TUCK,
             backgroundColor: colors.backgroundRaised,
             borderTopLeftRadius: radii.xxl,
             borderTopRightRadius: radii.xxl,
-            paddingTop: spacing.sm,
-            paddingBottom: insets.bottom + spacing.md,
-            borderTopWidth: 1,
-            borderColor: colors.borderSoft,
+            paddingTop: title ? spacing.lg : spacing.md,
+            paddingBottom: insets.bottom + spacing.md + SHEET_TUCK,
           }}
         >
-          <View
-            style={{
-              width: 38,
-              height: 4,
-              borderRadius: 2,
-              backgroundColor: colors.border,
-              alignSelf: 'center',
-              marginBottom: spacing.md,
-            }}
-          />
           {title ? (
-            <View style={{ paddingHorizontal: spacing.lg, marginBottom: spacing.md }}>
-              <Text variant="headline" numberOfLines={2}>
-                {title}
-              </Text>
-              {subtitle ? (
-                <Text variant="small" numberOfLines={2} style={{ marginTop: 3 }}>
-                  {subtitle}
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'flex-start',
+                gap: spacing.md,
+                paddingHorizontal: spacing.lg,
+                marginBottom: spacing.md,
+              }}
+            >
+              <View style={{ flex: 1 }}>
+                <Text accessibilityRole="header" numberOfLines={2} style={SHEET_TITLE}>
+                  {title}
                 </Text>
-              ) : null}
+                {subtitle ? (
+                  <Text color="textSecondary" numberOfLines={2} style={{ marginTop: 2 }}>
+                    {subtitle}
+                  </Text>
+                ) : null}
+              </View>
+              <GlassButton icon="close" label="Close" size={36} onPress={onClose} />
             </View>
           ) : null}
           {scroll ? (
@@ -99,7 +111,7 @@ export function BottomSheet({
           ) : (
             children
           )}
-        </View>
+        </SlideUp>
       </View>
     </Modal>
   );
@@ -122,24 +134,40 @@ export function SheetRow({
 }) {
   const color = tone === 'danger' ? colors.error : tone === 'accent' ? colors.accent : colors.text;
   return (
-    <Pressable
+    <Springy
       onPress={onPress}
       disabled={disabled}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ disabled: Boolean(disabled) }}
-      style={({ pressed }) => ({
-        minHeight: 52,
+      label={label}
+      state={{ disabled: Boolean(disabled) }}
+      give={0.98}
+      style={{
+        minHeight: 56,
         flexDirection: 'row',
         alignItems: 'center',
-        gap: spacing.md,
+        gap: spacing.sm,
         paddingHorizontal: spacing.lg,
-        opacity: disabled ? 0.35 : pressed ? 0.62 : 1,
-      })}
+        opacity: disabled ? 0.35 : 1,
+      }}
     >
-      <Ionicons name={icon} size={21} color={color} />
+      <View
+        style={{
+          width: 40,
+          height: 40,
+          borderRadius: 20,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor:
+            tone === 'danger'
+              ? 'rgba(255,91,101,0.14)'
+              : tone === 'accent'
+                ? colors.accentSoft
+                : colors.glass,
+        }}
+      >
+        <Ionicons name={icon} size={20} color={color} />
+      </View>
       <View style={{ flex: 1 }}>
-        <Text variant="bodyLarge" style={{ color }}>
+        <Text variant="bodyLarge" style={{ color, fontWeight: '700' }}>
           {label}
         </Text>
         {detail ? (
@@ -148,7 +176,7 @@ export function SheetRow({
           </Text>
         ) : null}
       </View>
-    </Pressable>
+    </Springy>
   );
 }
 
@@ -190,41 +218,34 @@ export function ConfirmDialog({
           backgroundColor: colors.overlay,
         }}
       >
-        <View
+        <SlideUp
+          distance={36}
           style={{
             width: '100%',
             maxWidth: 380,
-            borderRadius: radii.xl,
-            backgroundColor: colors.card,
+            borderRadius: radii.xxl,
+            backgroundColor: colors.surface,
             padding: spacing.xl,
-            gap: spacing.md,
-            borderWidth: 1,
-            borderColor: colors.borderSoft,
+            gap: spacing.sm,
           }}
         >
-          <Text variant="headline">{title}</Text>
+          <Text accessibilityRole="header" style={SHEET_TITLE}>
+            {title}
+          </Text>
           {message ? (
             <Text variant="body" color="textSecondary" style={{ lineHeight: 21 }}>
               {message}
             </Text>
           ) : null}
-          <View
-            style={{
-              flexDirection: 'row',
-              justifyContent: 'flex-end',
-              gap: spacing.sm,
-              marginTop: spacing.xs,
-            }}
-          >
-            <PrimaryButton label={cancelLabel} onPress={onCancel} variant="ghost" compact />
+          <View style={{ gap: spacing.xs, marginTop: spacing.md }}>
             <PrimaryButton
               label={confirmLabel}
               onPress={onConfirm}
               variant={destructive ? 'danger' : 'primary'}
-              compact
             />
+            <PrimaryButton label={cancelLabel} onPress={onCancel} variant="secondary" />
           </View>
-        </View>
+        </SlideUp>
       </View>
     </Modal>
   );
@@ -284,7 +305,7 @@ export function ToastHost() {
 
   if (locked || !message) return null;
   const background =
-    tone === 'error' ? colors.error : tone === 'success' ? colors.accent : colors.card;
+    tone === 'error' ? colors.error : tone === 'success' ? colors.accent : colors.input;
 
   return (
     <View
@@ -306,12 +327,12 @@ export function ToastHost() {
           backgroundColor: background,
           borderRadius: radii.full,
           paddingHorizontal: spacing.lg,
-          paddingVertical: 11,
+          paddingVertical: 13,
           maxWidth: 420,
         }}
       >
         <Text
-          variant="small"
+          variant="bodyStrong"
           style={{
             color: tone === 'default' ? colors.text : colors.onAccent,
             fontWeight: '700',

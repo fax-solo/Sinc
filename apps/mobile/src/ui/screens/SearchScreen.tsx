@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Keyboard, Modal, Pressable, ScrollView, TextInput, View } from 'react-native';
+import { Keyboard, Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
@@ -9,16 +9,25 @@ import type {
   CanonicalPlaylist,
   CanonicalTrack,
 } from '@sinc/shared';
-import { normalizeText } from '@sinc/shared';
-import { Screen, SectionHeader } from '../components/Screen';
+import { formatCompactNumber, normalizeText, splitTitleCredits } from '@sinc/shared';
+import { PageTitle, Screen, SectionHeader } from '../components/Screen';
 import { Text } from '../components/Text';
-import { SearchInput, FilterChip } from '../components/Fields';
-import { PrimaryButton } from '../components/Buttons';
+import { Field, SearchInput, FilterChip } from '../components/Fields';
+import { GlassButton, IconButton, PrimaryButton } from '../components/Buttons';
+import { Rise, Springy } from '../components/Motion';
+import { BottomSheet } from '../components/Overlays';
+import { MediaRow, Notice, PillButton } from '../components/Rows';
+import { TopResult } from '../components/TopResult';
 import { SongRow } from '../components/SongRow';
-import { CategoryTile, MediaCard, ArtistCard, SectionRail } from '../components/Cards';
+import {
+  ArtistCard,
+  CategoryTile,
+  MediaCard,
+  recordGridSize,
+  SectionRail,
+} from '../components/Cards';
 import { EmptyState, ErrorState, ListSkeleton, Pill, SkeletonBlock } from '../components/State';
-import { Artwork } from '../components/Artwork';
-import { colors, radii, spacing } from '../theme';
+import { colors, pageGutter, radii, spacing } from '../theme';
 import { useSearch } from '../../features/search/useSearch';
 import { useSearchStore, MIN_QUERY_CHARS } from '../../features/search/searchStore';
 import type { SearchType } from '../../api/music';
@@ -31,7 +40,7 @@ import { openSongMenu } from '../songMenu/songMenuStore';
 import { parseSpotifyUrl, openSpotifyUrl } from '../../services/providers/spotifyUrl';
 import { TrackSelectionFooter } from '../selection/TrackSelectionFooter';
 import { useTrackSelection } from '../selection/useTrackSelection';
-import { searchLocalLibrary, topTrackIsConsistent } from './searchLocal';
+import { topTrackIsConsistent } from './searchLocal';
 import { rankSearchTracks } from './searchRanking';
 import {
   buildSearchSuggestions,
@@ -92,6 +101,7 @@ function trackTypeLabel(track: CanonicalTrack): string {
 export function SearchScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const route = useRoute<RouteProp<MainTabParamList, 'Search'>>();
+  const { width } = useWindowDimensions();
   const storedQuery = useSearchStore((state) => state.query);
   // Field syntax: `artist:`, `album:`, `year:`, `isrc:` (quoted values allowed).
   const parsedQuery = useMemo(() => parseSearchQuery(storedQuery), [storedQuery]);
@@ -107,7 +117,6 @@ export function SearchScreen() {
 
   const [input, setInput] = useState(route.params?.query ?? storedQuery);
   const [visibleTracks, setVisibleTracks] = useState(PAGE_SIZE);
-  const [visibleLocalTracks, setVisibleLocalTracks] = useState(PAGE_SIZE);
   const [filtersVisible, setFiltersVisible] = useState(false);
   const [searchMode, setSearchMode] = useState<'live' | 'full'>('live');
   const [filterDraft, setFilterDraft] = useState({
@@ -133,7 +142,6 @@ export function SearchScreen() {
       const trimmed = raw.trim();
       if (!trimmed) return;
       setVisibleTracks(PAGE_SIZE);
-      setVisibleLocalTracks(PAGE_SIZE);
       setSearchMode('full');
       setInput(trimmed);
       submit(trimmed);
@@ -172,7 +180,6 @@ export function SearchScreen() {
     setQuery(serialized);
     setFiltersVisible(false);
     setVisibleTracks(PAGE_SIZE);
-    setVisibleLocalTracks(PAGE_SIZE);
   };
 
   const recentlyPlayed = useLibraryStore((state) => state.recentlyPlayed);
@@ -230,36 +237,13 @@ export function SearchScreen() {
     cancelSelection();
   }, [storedQuery, type, cancelSelection]);
 
-  // Normalizing every library title on each keystroke is wasted work: the
-  // suggestion index is rebuilt only when a source changes, and suggestions
-  // never trigger a network request.
-  const local = useMemo(
-    () =>
-      searchLocalLibrary({
-        query: localQuery,
-        recentlyPlayed,
-        favorites,
-        downloadedTracks,
-        playlists,
-        artists: followedArtists,
-        albums: followedAlbums,
-      }),
-    [
-      localQuery,
-      recentlyPlayed,
-      favorites,
-      downloadedTracks,
-      playlists,
-      followedArtists,
-      followedAlbums,
-    ]
-  );
-
   const search = useSearch(providerQuery, type, true, searchMode);
   const trimmed = storedQuery.trim();
   const ready = providerQuery.trim().length >= MIN_QUERY_CHARS;
   const data = search.data;
 
+  // Words to finish a search with. They may come from the listener's own music,
+  // but the results never do: those are the catalog's alone.
   const suggestionEntities = useMemo(() => {
     const entities: SuggestionEntity[] = [];
     const seen = new Set<string>();
@@ -292,26 +276,14 @@ export function SearchScreen() {
       }),
     [input, recentSearches, suggestionEntities]
   );
-  const localTrackIds = useMemo(
-    () => new Set(local.tracks.map((track) => track.id)),
-    [local.tracks]
-  );
   const remoteTracks = useMemo(
     () =>
       type === 'all' || type === 'tracks'
         ? (data?.tracks?.data ?? [])
-            .filter((row) => !localTrackIds.has(row.track.id))
             .filter((row) => matchesTrackFilters(row.track, parsedQuery))
             .map((row) => row.track)
         : [],
-    [data, localTrackIds, type, parsedQuery]
-  );
-  const localTracks = useMemo(
-    () =>
-      (type === 'all' || type === 'tracks' ? local.tracks : []).filter((track) =>
-        matchesTrackFilters(track, parsedQuery)
-      ),
-    [type, local.tracks, parsedQuery]
+    [data, type, parsedQuery]
   );
   const personalizationEnabled = usePersonalizationStore((state) => state.enabled);
   const favoriteTrackIds = useMemo(() => new Set(favorites.map((t) => t.id)), [favorites]);
@@ -345,24 +317,17 @@ export function SearchScreen() {
     const catalogRows = new Map(
       (data?.tracks?.data ?? []).map((row) => [row.track.id, row] as const)
     );
-    const entries = [
-      ...[...localTracks, ...remoteTracks].map((track) => {
-        const row = catalogRows.get(track.id);
-        // Rows the catalog also returned keep its correction/provider evidence,
-        // including songs already in the library; the rest are scored here.
-        return row
-          ? {
-              track,
-              score: row.score,
-              confidence: row.confidence,
-              matchReasons: row.matchReasons,
-            }
-          : { track };
-      }),
-    ];
-    // One pipeline: merge local + catalog-ranked remote, personalize once with
-    // a bounded band, then split the Top Result from the same ranked list the
-    // sections use.
+    const entries = remoteTracks.map((track) => {
+      const row = catalogRows.get(track.id);
+      return {
+        track,
+        score: row?.score,
+        confidence: row?.confidence,
+        matchReasons: row?.matchReasons,
+      };
+    });
+    // One pipeline: keep the catalog's scores, personalize once with a bounded
+    // band, then split the Top Result from the same ranked list the sections use.
     return rankSearchTracks(
       entries,
       localQuery,
@@ -381,7 +346,6 @@ export function SearchScreen() {
       type === 'all'
     );
   }, [
-    localTracks,
     remoteTracks,
     data,
     localQuery,
@@ -405,79 +369,28 @@ export function SearchScreen() {
       ? trackRanking.rows.find((row) => row.track.id === engineTop.id)
       : undefined) ?? trackRanking.top;
   const allTracks = useMemo(() => trackRanking.rows.map((row) => row.track), [trackRanking]);
-  const localRankedIds = useMemo(
-    () => new Set(localTracks.map((track) => track.id)),
-    [localTracks]
-  );
-  const localRows = useMemo(
-    () =>
-      trackRanking.rows.filter((row) => localRankedIds.has(row.track.id)).map((row) => row.track),
-    [trackRanking, localRankedIds]
-  );
-  const remoteRows = useMemo(
-    () =>
-      trackRanking.rows.filter((row) => !localRankedIds.has(row.track.id)).map((row) => row.track),
-    [trackRanking, localRankedIds]
-  );
-  const localPlaylists = useMemo(
-    () =>
-      (type === 'all' || type === 'playlists' ? local.playlists : []).filter((playlist) =>
-        matchesPlaylistFilters(playlist, parsedQuery)
-      ),
-    [type, local.playlists, parsedQuery]
-  );
-  const localArtists = useMemo(
-    () =>
-      (type === 'all' || type === 'artists' ? local.artists : []).filter((artist) =>
-        matchesArtistFilters(artist, parsedQuery)
-      ),
-    [type, local.artists, parsedQuery]
-  );
-  const localAlbums = useMemo(
-    () =>
-      (type === 'all' || type === 'albums' ? local.albums : []).filter((album) =>
-        matchesAlbumFilters(album, parsedQuery)
-      ),
-    [type, local.albums, parsedQuery]
-  );
-  const localArtistIds = useMemo(
-    () => new Set(local.artists.map((artist) => artist.id)),
-    [local.artists]
-  );
-  const localAlbumIds = useMemo(
-    () => new Set(local.albums.map((album) => album.id)),
-    [local.albums]
-  );
-  const localPlaylistIds = useMemo(
-    () => new Set(local.playlists.map((playlist) => playlist.id)),
-    [local.playlists]
-  );
   const remoteArtists = useMemo(
     () =>
       type === 'all' || type === 'artists'
-        ? (data?.artists?.data ?? [])
-            .filter((artist) => !localArtistIds.has(artist.id))
-            .filter((artist) => matchesArtistFilters(artist, parsedQuery))
+        ? (data?.artists?.data ?? []).filter((artist) => matchesArtistFilters(artist, parsedQuery))
         : [],
-    [type, data, localArtistIds, parsedQuery]
+    [type, data, parsedQuery]
   );
   const remoteAlbums = useMemo(
     () =>
       type === 'all' || type === 'albums'
-        ? (data?.albums?.data ?? [])
-            .filter((album) => !localAlbumIds.has(album.id))
-            .filter((album) => matchesAlbumFilters(album, parsedQuery))
+        ? (data?.albums?.data ?? []).filter((album) => matchesAlbumFilters(album, parsedQuery))
         : [],
-    [type, data, localAlbumIds, parsedQuery]
+    [type, data, parsedQuery]
   );
   const remotePlaylists = useMemo(
     () =>
       type === 'all' || type === 'playlists'
-        ? (data?.playlists?.data ?? [])
-            .filter((playlist) => !localPlaylistIds.has(playlist.id))
-            .filter((playlist) => matchesPlaylistFilters(playlist, parsedQuery))
+        ? (data?.playlists?.data ?? []).filter((playlist) =>
+            matchesPlaylistFilters(playlist, parsedQuery)
+          )
         : [],
-    [type, data, localPlaylistIds, parsedQuery]
+    [type, data, parsedQuery]
   );
 
   // Spotify-style entity header: when the query clearly names an artist, lead
@@ -488,9 +401,7 @@ export function SearchScreen() {
     if (type !== 'all' && type !== 'artists') return null;
     if (engineTop) {
       if (engineTop.type !== 'artist') return null;
-      const found = [...localArtists, ...remoteArtists].find(
-        (artist) => artist.id === engineTop.id
-      );
+      const found = remoteArtists.find((artist) => artist.id === engineTop.id);
       if (found) return found;
     }
     // Still loading: wait for the ranked answer instead of showing a guess.
@@ -499,9 +410,7 @@ export function SearchScreen() {
     if (query.length < MIN_QUERY_CHARS) return null;
     // Already ranked by name and popularity; sorting again by spelling alone
     // would put an unknown exact namesake above the star.
-    const best = [...localArtists, ...remoteArtists].find((artist) =>
-      normalizeText(artist.name).includes(query)
-    );
+    const best = remoteArtists.find((artist) => normalizeText(artist.name).includes(query));
     if (best) return best;
     // Providers may fail the artist entity while still returning their songs:
     // fall back to the lead artist of the best track when it matches the query.
@@ -509,7 +418,7 @@ export function SearchScreen() {
     if (!lead) return null;
     const leadName = normalizeText(lead.name);
     return query.startsWith(leadName) || leadName.startsWith(query) ? lead : null;
-  }, [type, providerQuery, localArtists, remoteArtists, allTracks, engineTop, data?.interim]);
+  }, [type, providerQuery, remoteArtists, allTracks, engineTop, data?.interim]);
 
   const spotlightFollowed = spotlightArtist
     ? followedArtists.some(
@@ -521,20 +430,20 @@ export function SearchScreen() {
   // artist header and track card, so only one entity is ever "top".
   const topAlbumResult =
     engineTop?.type === 'album'
-      ? [...localAlbums, ...remoteAlbums].find((album) => album.id === engineTop.id)
+      ? remoteAlbums.find((album) => album.id === engineTop.id)
       : undefined;
   const topPlaylistResult =
     engineTop?.type === 'playlist'
       ? remotePlaylists.find((playlist) => playlist.id === engineTop.id)
       : undefined;
+  const topTitle = splitTitleCredits(topResult?.track.title ?? '');
   const showTrackTopResult =
     !spotlightArtist &&
     (engineTop !== undefined || !data?.interim) &&
     topTrackIsConsistent(engineTop, topResult?.track.id);
   // The song on the Top Result card is not repeated right below it.
   const cardTrackId = showTrackTopResult ? topResult?.track.id : undefined;
-  const rankedLocalTracks = localRows.filter((track) => track.id !== cardTrackId);
-  const rankedRemoteTracks = remoteRows.filter((track) => track.id !== cardTrackId);
+  const rankedRemoteTracks = allTracks.filter((track) => track.id !== cardTrackId);
 
   // "Featuring <artist>": albums and playlists already in the result set that
   // belong to the spotted artist. Real provider items only, never invented.
@@ -548,7 +457,7 @@ export function SearchScreen() {
       seen.add(item.id);
       items.push(item);
     };
-    for (const album of [...localAlbums, ...remoteAlbums]) {
+    for (const album of remoteAlbums) {
       if (normalizeText(album.artist?.name ?? '') !== target) continue;
       push({
         id: `album:${album.id}`,
@@ -556,17 +465,6 @@ export function SearchScreen() {
         subtitle: album.artist?.name,
         artworkUri: album.artworkUrl,
         onPress: () => navigation.navigate('Album', { id: album.id, title: album.title }),
-      });
-    }
-    for (const playlist of localPlaylists) {
-      if (!normalizeText(playlist.name).includes(target)) continue;
-      push({
-        id: `playlist:${playlist.id}`,
-        title: playlist.name,
-        subtitle: 'Playlist',
-        artworkUri:
-          playlist.coverArtworkUrl ?? playlist.tracks.find((track) => track.artworkUrl)?.artworkUrl,
-        onPress: () => navigation.navigate('LocalPlaylist', { id: playlist.id }),
       });
     }
     for (const playlist of remotePlaylists) {
@@ -582,7 +480,7 @@ export function SearchScreen() {
       });
     }
     return items.slice(0, 10);
-  }, [spotlightArtist, localAlbums, remoteAlbums, localPlaylists, remotePlaylists, navigation]);
+  }, [spotlightArtist, remoteAlbums, remotePlaylists, navigation]);
 
   const noResults =
     ready &&
@@ -590,9 +488,9 @@ export function SearchScreen() {
     !search.isError &&
     !data?.allProvidersFailed &&
     allTracks.length === 0 &&
-    remoteArtists.length + localArtists.length === 0 &&
-    remoteAlbums.length + localAlbums.length === 0 &&
-    remotePlaylists.length + localPlaylists.length === 0;
+    remoteArtists.length === 0 &&
+    remoteAlbums.length === 0 &&
+    remotePlaylists.length === 0;
 
   const providerIssues = Object.entries(data?.providers ?? {})
     .filter(([, summary]) => !summary.status.startsWith('SUCCESS'))
@@ -601,13 +499,13 @@ export function SearchScreen() {
     );
   // so typing/chip changes cannot storm source resolution; PlayerService also
   // rate-limits per track and the native layer joins in-flight resolves.
+  const likeliestTap = (showTrackTopResult ? topResult?.track : undefined) ?? remoteTracks[0];
   useEffect(() => {
     if (!ready || search.isFetching) return;
-    const top = remoteTracks[0];
-    if (!top) return;
-    const handle = setTimeout(() => playerService.warmUpcoming([top]), 700);
+    if (!likeliestTap) return;
+    const handle = setTimeout(() => playerService.warmUpcoming([likeliestTap]), 400);
     return () => clearTimeout(handle);
-  }, [ready, remoteTracks, search.isFetching]);
+  }, [ready, likeliestTap, search.isFetching]);
 
   const playTrack = (track: CanonicalTrack) => {
     const index = allTracks.findIndex((item) => item.id === track.id);
@@ -627,9 +525,26 @@ export function SearchScreen() {
 
   const sourceForPlaylist = (playlist: CanonicalPlaylist): string => {
     if (playlist.providerIds.spotify) return 'Spotify';
+    if (playlist.providerIds.ytmusic) return 'YouTube Music';
     if (playlist.providerIds.audius) return 'Audius';
     if (playlist.providerIds.deezer) return 'Deezer';
     return 'Sinc';
+  };
+
+  const sizeOfPlaylist = (playlist: CanonicalPlaylist): string => {
+    if (playlist.trackCount > 0) return `${playlist.trackCount} songs`;
+    if (playlist.viewCount) return `${formatCompactNumber(playlist.viewCount)} views`;
+    return 'Playlist';
+  };
+
+  const openPlaylist = (playlist: CanonicalPlaylist) => {
+    navigation.navigate('Playlist', { id: playlist.id, name: playlist.name });
+  };
+  const clearSearch = () => {
+    cancelDebounce();
+    setInput('');
+    setVisibleTracks(PAGE_SIZE);
+    setQuery('');
   };
 
   const openArtist = (artist: CanonicalArtist) => {
@@ -644,40 +559,46 @@ export function SearchScreen() {
       <Screen
         scroll
         padded={false}
+        light
         scrollProps={{ keyboardShouldPersistTaps: 'handled', keyboardDismissMode: 'on-drag' }}
       >
-        <View style={{ paddingHorizontal: 20 }}>
-          <View style={{ paddingTop: spacing.sm, marginBottom: spacing.lg }}>
-            <Text variant="display">Search</Text>
-            <Text variant="small" style={{ marginTop: 3 }}>
-              Songs, artists and playlists from iTunes, Deezer and Audius, plus your library.
-            </Text>
-          </View>
-
-          <SearchInput
-            value={input}
-            onChangeText={(value) => {
-              setInput(value);
-              if (!value.trim()) {
-                cancelDebounce();
-                setQuery('');
-              }
-            }}
-            onSubmitEditing={() => {
-              if (input.trim()) {
-                triggerImmediateSearch(input);
-              }
-              Keyboard.dismiss();
-            }}
-            onClear={() => {
-              cancelDebounce();
-              setInput('');
-              setVisibleTracks(PAGE_SIZE);
-              setVisibleLocalTracks(PAGE_SIZE);
-              setQuery('');
-            }}
-            placeholder="What do you want to listen to?"
+        <View style={{ paddingHorizontal: pageGutter }}>
+          <PageTitle
+            title="Search"
+            subtitle="Songs, artists, albums and playlists"
+            style={{ paddingTop: spacing.sm, marginBottom: spacing.lg }}
           />
+
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs }}>
+            <SearchInput
+              containerStyle={{ flex: 1 }}
+              value={input}
+              onChangeText={(value) => {
+                setInput(value);
+                if (!value.trim()) {
+                  cancelDebounce();
+                  setQuery('');
+                }
+              }}
+              onSubmitEditing={() => {
+                if (input.trim()) {
+                  triggerImmediateSearch(input);
+                }
+                Keyboard.dismiss();
+              }}
+              onClear={clearSearch}
+              placeholder="What do you want to hear?"
+            />
+            <IconButton
+              icon="options"
+              label="Open search filters"
+              size={54}
+              iconSize={22}
+              background={hasSearchFilters(parsedQuery) ? colors.accent : colors.glassStrong}
+              color={hasSearchFilters(parsedQuery) ? colors.onAccent : colors.text}
+              onPress={openFilters}
+            />
+          </View>
 
           <View
             style={{
@@ -685,41 +606,9 @@ export function SearchScreen() {
               flexWrap: 'wrap',
               alignItems: 'center',
               gap: 6,
-              paddingTop: spacing.xs,
+              paddingTop: hasSearchFilters(parsedQuery) ? spacing.sm : 0,
             }}
           >
-            <Pressable
-              onPress={openFilters}
-              accessibilityRole="button"
-              accessibilityLabel="Open search filters"
-              style={({ pressed }) => ({
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 4,
-                paddingHorizontal: 10,
-                paddingVertical: 5,
-                borderRadius: 999,
-                borderWidth: 1,
-                borderColor: hasSearchFilters(parsedQuery) ? colors.accent : colors.borderSoft,
-                backgroundColor: hasSearchFilters(parsedQuery) ? colors.accentSoft : colors.card,
-                opacity: pressed ? 0.6 : 1,
-              })}
-            >
-              <Ionicons
-                name="options-outline"
-                size={13}
-                color={hasSearchFilters(parsedQuery) ? colors.accent : colors.textSecondary}
-              />
-              <Text
-                variant="caption"
-                style={{
-                  fontWeight: '700',
-                  color: hasSearchFilters(parsedQuery) ? colors.accent : colors.textSecondary,
-                }}
-              >
-                Filters
-              </Text>
-            </Pressable>
             {[
               { field: 'artist' as const, value: parsedQuery.artist },
               { field: 'album' as const, value: parsedQuery.album },
@@ -747,16 +636,14 @@ export function SearchScreen() {
                     flexDirection: 'row',
                     alignItems: 'center',
                     gap: 4,
-                    paddingHorizontal: 10,
-                    paddingVertical: 5,
+                    paddingHorizontal: 13,
+                    paddingVertical: 8,
                     borderRadius: 999,
                     backgroundColor: colors.accentSoft,
-                    borderWidth: 1,
-                    borderColor: colors.accent,
                     opacity: pressed ? 0.6 : 1,
                   })}
                 >
-                  <Text variant="caption" style={{ color: colors.accent, fontWeight: '700' }}>
+                  <Text variant="small" style={{ color: colors.accentBright, fontWeight: '700' }}>
                     {field}: {value}
                   </Text>
                   <Ionicons name="close" size={12} color={colors.accent} />
@@ -770,9 +657,10 @@ export function SearchScreen() {
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={{
                 gap: spacing.xs,
-                paddingTop: spacing.xs,
-                paddingBottom: spacing.xs,
+                paddingTop: spacing.sm,
+                paddingHorizontal: pageGutter,
               }}
+              style={{ marginHorizontal: -pageGutter }}
             >
               {suggestions.map((item) => (
                 <Pressable
@@ -784,12 +672,10 @@ export function SearchScreen() {
                     flexDirection: 'row',
                     alignItems: 'center',
                     gap: 4,
-                    backgroundColor: colors.input,
-                    borderWidth: 1,
-                    borderColor: colors.borderSoft,
-                    paddingHorizontal: 12,
-                    paddingVertical: 6,
-                    borderRadius: 16,
+                    backgroundColor: colors.glass,
+                    paddingHorizontal: 13,
+                    paddingVertical: 9,
+                    borderRadius: 999,
                     opacity: pressed ? 0.7 : 1,
                   })}
                 >
@@ -822,7 +708,13 @@ export function SearchScreen() {
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
-              contentContainerStyle={{ gap: spacing.xs, paddingVertical: spacing.md }}
+              keyboardShouldPersistTaps="handled"
+              style={{ marginHorizontal: -pageGutter }}
+              contentContainerStyle={{
+                gap: spacing.xs,
+                paddingVertical: spacing.md,
+                paddingHorizontal: pageGutter,
+              }}
             >
               {FILTERS.map((filter) => (
                 <FilterChip
@@ -844,58 +736,63 @@ export function SearchScreen() {
           {!ready ? (
             <>
               {recentSearches.length > 0 ? (
-                <View style={{ marginBottom: spacing.xxl }}>
+                <Rise style={{ marginBottom: 36 }}>
                   <SectionHeader
                     title="Recent searches"
                     actionLabel="Clear"
                     onAction={clearRecent}
                   />
-                  {recentSearches.map((value) => (
-                    <Pressable
-                      key={value}
-                      onPress={() => {
-                        setInput(value);
-                        setVisibleTracks(PAGE_SIZE);
-                        submit(value);
-                      }}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Search for ${value}`}
-                      style={({ pressed }) => ({
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: spacing.sm,
-                        minHeight: 44,
-                        opacity: pressed ? 0.6 : 1,
-                      })}
-                    >
-                      <Ionicons name="time-outline" size={19} color={colors.textMuted} />
-                      <Text variant="body" style={{ flex: 1 }} numberOfLines={1}>
-                        {value}
-                      </Text>
-                      <Pressable
-                        onPress={(event) => {
-                          event.stopPropagation();
-                          removeRecent(value);
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                    {recentSearches.map((value) => (
+                      <Springy
+                        key={value}
+                        onPress={() => {
+                          setInput(value);
+                          setVisibleTracks(PAGE_SIZE);
+                          submit(value);
                         }}
-                        hitSlop={10}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Remove ${value} from recent searches`}
+                        label={`Search for ${value}`}
+                        outerStyle={{ maxWidth: '100%' }}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 8,
+                          height: 42,
+                          paddingLeft: 16,
+                          paddingRight: 8,
+                          borderRadius: 21,
+                          backgroundColor: colors.glassStrong,
+                        }}
                       >
-                        <Ionicons name="close" size={18} color={colors.textMuted} />
-                      </Pressable>
-                    </Pressable>
-                  ))}
-                </View>
+                        <Text variant="bodyStrong" numberOfLines={1} style={{ flexShrink: 1 }}>
+                          {value}
+                        </Text>
+                        <Pressable
+                          onPress={(event) => {
+                            event.stopPropagation();
+                            removeRecent(value);
+                          }}
+                          hitSlop={8}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Remove ${value} from recent searches`}
+                          style={{ padding: 4 }}
+                        >
+                          <Ionicons name="close" size={16} color={colors.textSecondary} />
+                        </Pressable>
+                      </Springy>
+                    ))}
+                  </View>
+                </Rise>
               ) : null}
 
-              <SectionHeader title="Browse" subtitle="Pick a lane and start listening" />
-              <View style={{ gap: spacing.sm, marginBottom: spacing.xl }}>
-                <View style={{ flexDirection: 'row', gap: spacing.sm }}>
+              <Rise delay={70} style={{ gap: spacing.sm, marginBottom: 36 }}>
+                <SectionHeader title="Browse" />
+                <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: -spacing.sm }}>
                   <CategoryTile
                     title="Made for you"
                     subtitle="Your mixes"
-                    colors={['#145A35', '#1ED760']}
-                    icon={<Ionicons name="sparkles" size={28} color="rgba(255,255,255,0.6)" />}
+                    color="#1ED760"
+                    icon="sparkles"
                     onPress={() =>
                       navigation.navigate('BrowseCategory', {
                         kind: 'made-for-you',
@@ -905,9 +802,9 @@ export function SearchScreen() {
                   />
                   <CategoryTile
                     title="Charts"
-                    subtitle="What’s hot now"
-                    colors={['#2A1A55', '#7B5CFF']}
-                    icon={<Ionicons name="trending-up" size={28} color="rgba(255,255,255,0.55)" />}
+                    subtitle="Popular now"
+                    color="#B27BFF"
+                    icon="trending-up"
                     onPress={() =>
                       navigation.navigate('BrowseCategory', { kind: 'charts', title: 'Charts' })
                     }
@@ -917,8 +814,8 @@ export function SearchScreen() {
                   <CategoryTile
                     title="New releases"
                     subtitle="Fresh albums"
-                    colors={['#123C4D', '#26B7D9']}
-                    icon={<Ionicons name="albums" size={28} color="rgba(255,255,255,0.55)" />}
+                    color="#3DD9F5"
+                    icon="albums"
                     onPress={() =>
                       navigation.navigate('BrowseCategory', {
                         kind: 'new-releases',
@@ -929,47 +826,14 @@ export function SearchScreen() {
                   <CategoryTile
                     title="Moods"
                     subtitle="Match the moment"
-                    colors={['#5A3416', '#F5C451']}
-                    icon={<Ionicons name="partly-sunny" size={28} color="rgba(255,255,255,0.55)" />}
+                    color="#F5B83D"
+                    icon="partly-sunny"
                     onPress={() =>
                       navigation.navigate('BrowseCategory', { kind: 'moods', title: 'Moods' })
                     }
                   />
                 </View>
-              </View>
-
-              {local.tracks.length > 0 ? (
-                <View style={{ marginBottom: spacing.xl }}>
-                  <SectionHeader
-                    title="From your library"
-                    subtitle="Liked, recent and downloaded songs"
-                  />
-                  {local.tracks.slice(0, 4).map((track) => (
-                    <SongRow
-                      key={track.id}
-                      track={track}
-                      subtitle={`${track.artists.map((artist) => artist.name).join(', ')} · ${
-                        local.downloadedIds.has(track.id) ? 'Downloaded' : 'In your library'
-                      }`}
-                      downloaded={local.downloadedIds.has(track.id)}
-                      isCurrent={currentTrack?.id === track.id}
-                      isPlaying={playing}
-                      selectionMode={selection.active}
-                      selected={selection.isSelected(track.id)}
-                      onLongPress={() => selection.toggle(track.id)}
-                      onPress={() => {
-                        if (selection.active) selection.toggle(track.id);
-                        else playTrack(track);
-                      }}
-                      onMore={
-                        selection.active
-                          ? undefined
-                          : () => openSongMenu(track, { sourceLabel: 'From your library' })
-                      }
-                    />
-                  ))}
-                </View>
-              ) : null}
+              </Rise>
             </>
           ) : null}
 
@@ -978,38 +842,21 @@ export function SearchScreen() {
               {parsedSpotify ? (
                 <View
                   style={{
-                    backgroundColor: colors.card,
-                    borderRadius: radii.lg,
-                    borderWidth: 1,
-                    borderColor: '#1DB954',
-                    padding: spacing.md,
-                    marginTop: spacing.sm,
-                    marginBottom: spacing.md,
+                    backgroundColor: colors.glass,
+                    borderRadius: radii.xl,
+                    padding: spacing.lg,
+                    marginBottom: spacing.lg,
                   }}
                 >
-                  <View
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: spacing.sm,
-                      marginBottom: spacing.xs,
-                    }}
-                  >
-                    <Ionicons name="musical-notes" size={20} color="#1DB954" />
-                    <Text variant="bodyStrong">
-                      {parsedSpotify.type === 'playlist'
-                        ? 'Spotify Playlist Detected'
-                        : `Spotify ${parsedSpotify.type.charAt(0).toUpperCase() + parsedSpotify.type.slice(1)} Link`}
-                    </Text>
-                    <Pill label="Spotify" />
-                  </View>
-                  <Text
-                    variant="small"
-                    style={{ color: colors.textSecondary, marginBottom: spacing.md }}
-                  >
+                  <Text variant="headline" style={{ fontWeight: '800' }}>
                     {parsedSpotify.type === 'playlist'
-                      ? 'Import and convert this playlist into your Sinc library without a Spotify account.'
-                      : 'Open directly in Spotify or search matched songs in Sinc.'}
+                      ? 'That’s a Spotify playlist'
+                      : `That’s a Spotify ${parsedSpotify.type} link`}
+                  </Text>
+                  <Text color="textSecondary" style={{ marginTop: 4, marginBottom: spacing.md }}>
+                    {parsedSpotify.type === 'playlist'
+                      ? 'Bring it into your Sinc library. No Spotify account needed.'
+                      : 'Open it in Spotify, or pick a matching song below.'}
                   </Text>
                   <View style={{ flexDirection: 'row', gap: spacing.sm }}>
                     {parsedSpotify.type === 'playlist' ? (
@@ -1050,53 +897,20 @@ export function SearchScreen() {
               ) : null}
 
               {data?.allProvidersFailed ? (
-                rankedLocalTracks.length +
-                  localArtists.length +
-                  localAlbums.length +
-                  localPlaylists.length >
-                0 ? (
-                  <View
-                    style={{
-                      backgroundColor: colors.card,
-                      borderRadius: radii.md,
-                      borderWidth: 1,
-                      borderColor: colors.borderSoft,
-                      padding: spacing.sm,
-                      marginBottom: spacing.md,
-                    }}
-                  >
-                    <Text variant="small">
-                      Offline — showing library matches only
-                      {providerIssues.length > 0 ? ` · ${providerIssues.join(' · ')}` : ''}
-                    </Text>
-                  </View>
-                ) : (
-                  <ErrorState
-                    title="Search providers unavailable"
-                    message={
-                      providerIssues.length > 0
-                        ? providerIssues.join(' · ')
-                        : 'No search provider could be reached. Check your connection and try again.'
-                    }
-                    onRetry={() => void search.refetch()}
-                  />
-                )
+                <ErrorState
+                  title="Search is offline"
+                  message={
+                    providerIssues.length > 0
+                      ? providerIssues.join(' · ')
+                      : 'Check your connection and try again. Your saved music is in Your Library.'
+                  }
+                  onRetry={() => void search.refetch()}
+                />
               ) : null}
 
               {data?.partial && providerIssues.length > 0 && !data.allProvidersFailed ? (
-                <View
-                  style={{
-                    backgroundColor: colors.card,
-                    borderRadius: radii.md,
-                    borderWidth: 1,
-                    borderColor: colors.borderSoft,
-                    padding: spacing.sm,
-                    marginBottom: spacing.md,
-                  }}
-                >
-                  <Text variant="small">
-                    Showing partial results · {providerIssues.join(' · ')}
-                  </Text>
+                <View style={{ marginBottom: spacing.lg }}>
+                  <Notice>Showing partial results · {providerIssues.join(' · ')}</Notice>
                 </View>
               ) : null}
 
@@ -1118,94 +932,45 @@ export function SearchScreen() {
               ) : null}
 
               {spotlightArtist ? (
-                <View
-                  style={{
-                    backgroundColor: colors.card,
-                    borderRadius: radii.lg,
-                    borderWidth: 1,
-                    borderColor: colors.borderSoft,
-                    padding: spacing.md,
-                    marginBottom: spacing.md,
-                  }}
-                >
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.md }}>
-                    <Pressable
-                      onPress={() => openArtist(spotlightArtist)}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Open ${spotlightArtist.name}`}
-                    >
-                      <Artwork uri={spotlightArtist.artworkUrl} size={64} radius={32} />
-                    </Pressable>
-                    <Pressable
-                      onPress={() => openArtist(spotlightArtist)}
-                      style={{ flex: 1 }}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Open ${spotlightArtist.name}`}
-                    >
-                      <Text variant="headline" numberOfLines={1}>
-                        {spotlightArtist.name}
-                      </Text>
-                      <Text variant="small" style={{ color: colors.textSecondary }}>
-                        Artist
-                      </Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => toggleFollowArtist(spotlightArtist)}
-                      accessibilityRole="button"
+                <Rise style={{ marginBottom: 32 }}>
+                  <TopResult
+                    round
+                    title={spotlightArtist.name}
+                    subtitle="Artist"
+                    artworkUri={spotlightArtist.artworkUrl}
+                    onPress={() => openArtist(spotlightArtist)}
+                    onPlay={() => {
+                      const target = normalizeText(spotlightArtist.name);
+                      const artistTracks = allTracks.filter((track) =>
+                        track.artists.some((artist) => normalizeText(artist.name) === target)
+                      );
+                      if (artistTracks.length > 0) {
+                        void playerService.playQueue(artistTracks, 0);
+                      } else {
+                        openArtist(spotlightArtist);
+                      }
+                    }}
+                  >
+                    <PillButton
+                      label={spotlightFollowed ? 'Following' : 'Follow'}
                       accessibilityLabel={`${
                         spotlightFollowed ? 'Unfollow' : 'Follow'
                       } ${spotlightArtist.name}`}
-                      style={({ pressed }) => ({
-                        paddingHorizontal: 14,
-                        paddingVertical: 6,
-                        borderRadius: 999,
-                        borderWidth: 1,
-                        borderColor: spotlightFollowed ? colors.accent : colors.borderSoft,
-                        backgroundColor: spotlightFollowed ? colors.accentSoft : 'transparent',
-                        opacity: pressed ? 0.6 : 1,
-                      })}
-                    >
-                      <Text variant="small" style={{ fontWeight: '700' }}>
-                        {spotlightFollowed ? 'Following' : 'Follow'}
-                      </Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => {
-                        const target = normalizeText(spotlightArtist.name);
-                        const artistTracks = allTracks.filter((track) =>
-                          track.artists.some((artist) => normalizeText(artist.name) === target)
-                        );
-                        if (artistTracks.length > 0) {
-                          void playerService.playQueue(artistTracks, 0);
-                        } else {
-                          openArtist(spotlightArtist);
-                        }
-                      }}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Play ${spotlightArtist.name}`}
-                      style={({ pressed }) => ({
-                        width: 44,
-                        height: 44,
-                        borderRadius: 22,
-                        backgroundColor: colors.accent,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        opacity: pressed ? 0.75 : 1,
-                      })}
-                    >
-                      <Ionicons name="play" size={22} color={colors.onAccent} />
-                    </Pressable>
-                  </View>
-                </View>
+                      active={spotlightFollowed}
+                      onPress={() => toggleFollowArtist(spotlightArtist)}
+                    />
+                  </TopResult>
+                </Rise>
               ) : null}
 
               {spotlightArtist && featuring.length > 0 ? (
-                <View style={{ marginBottom: spacing.lg }}>
+                <View style={{ marginBottom: 32 }}>
                   <SectionHeader title={`Featuring ${spotlightArtist.name}`} />
-                  <SectionRail>
+                  <SectionRail bleed={pageGutter}>
                     {featuring.map((item) => (
                       <MediaCard
                         key={item.id}
+                        kind="record"
                         title={item.title}
                         subtitle={item.subtitle}
                         artworkUri={item.artworkUri}
@@ -1228,146 +993,90 @@ export function SearchScreen() {
                 <EmptyState
                   icon="search-outline"
                   title={`No results for “${trimmed}”`}
-                  message="Try a different spelling, a shorter search, or look in your own library instead."
+                  message="Try a different spelling or a shorter search."
                   actionLabel="Clear search"
-                  onAction={() => {
-                    cancelDebounce();
-                    setInput('');
-                    setVisibleTracks(PAGE_SIZE);
-                    setVisibleLocalTracks(PAGE_SIZE);
-                    setQuery('');
-                  }}
+                  onAction={clearSearch}
                 />
               ) : null}
 
               {topAlbumResult ? (
-                <View style={{ marginTop: spacing.md, marginBottom: spacing.lg }}>
-                  <SectionHeader title="Top result" />
-                  <MediaCard
+                <Rise style={{ marginBottom: 32 }}>
+                  <TopResult
                     title={topAlbumResult.title}
-                    subtitle={topAlbumResult.artist?.name}
+                    subtitle={`Album · ${topAlbumResult.artist?.name ?? ''}`}
                     artworkUri={topAlbumResult.artworkUrl}
                     onPress={() => openAlbum(topAlbumResult)}
-                  />
-                </View>
+                  >
+                    <PillButton label="Open album" onPress={() => openAlbum(topAlbumResult)} />
+                  </TopResult>
+                </Rise>
               ) : null}
 
               {topPlaylistResult ? (
-                <View style={{ marginTop: spacing.md, marginBottom: spacing.lg }}>
-                  <SectionHeader title="Top result" />
-                  <Pressable
-                    onPress={() =>
-                      navigation.navigate('Playlist', {
-                        id: topPlaylistResult.id,
-                        name: topPlaylistResult.name,
-                      })
-                    }
-                    accessibilityRole="button"
-                    style={({ pressed }) => ({
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: spacing.sm,
-                      paddingVertical: 7,
-                      opacity: pressed ? 0.65 : 1,
-                    })}
+                <Rise style={{ marginBottom: 32 }}>
+                  <TopResult
+                    title={topPlaylistResult.name}
+                    subtitle={`${sizeOfPlaylist(topPlaylistResult)} · ${sourceForPlaylist(topPlaylistResult)}`}
+                    artworkUri={topPlaylistResult.artworkUrl}
+                    onPress={() => openPlaylist(topPlaylistResult)}
                   >
-                    <Artwork uri={topPlaylistResult.artworkUrl} size={48} radius={8} />
-                    <View style={{ flex: 1 }}>
-                      <Text variant="bodyStrong" numberOfLines={1}>
-                        {topPlaylistResult.name}
-                      </Text>
-                      <Text variant="small">
-                        {topPlaylistResult.trackCount > 0
-                          ? `${topPlaylistResult.trackCount} songs`
-                          : 'Playlist'}{' '}
-                        · {sourceForPlaylist(topPlaylistResult)}
-                      </Text>
-                    </View>
-                    <Ionicons name="chevron-forward" size={17} color={colors.textMuted} />
-                  </Pressable>
-                </View>
+                    <PillButton
+                      label="Open playlist"
+                      onPress={() => openPlaylist(topPlaylistResult)}
+                    />
+                  </TopResult>
+                </Rise>
               ) : null}
 
               {showTrackTopResult && topResult ? (
-                <View style={{ marginTop: spacing.md, marginBottom: spacing.lg }}>
-                  <SectionHeader title="Top result" />
-                  <SongRow
-                    track={topResult.track}
-                    subtitle={sourceFor(topResult.track)}
-                    isCurrent={currentTrack?.id === topResult.track.id}
-                    isPlaying={playing}
-                    selectionMode={selection.active}
-                    selected={selection.isSelected(topResult.track.id)}
-                    onLongPress={() => selection.toggle(topResult.track.id)}
-                    onPress={() => {
-                      if (selection.active) selection.toggle(topResult.track.id);
-                      else playTrack(topResult.track);
-                    }}
-                    onMore={
-                      selection.active
-                        ? undefined
-                        : () => openSongMenu(topResult.track, { sourceLabel: 'Top result' })
-                    }
-                  />
-                </View>
-              ) : null}
-
-              {rankedLocalTracks.length > 0 ? (
-                <View style={{ marginTop: spacing.md, marginBottom: spacing.lg }}>
-                  <View
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: spacing.xs,
-                      marginBottom: spacing.xs,
-                    }}
-                  >
-                    <Text variant="bodyStrong">From your library</Text>
-                    <Pill label="Saved" />
-                  </View>
-                  {rankedLocalTracks.slice(0, visibleLocalTracks).map((track) => (
+                selection.active ? (
+                  <View style={{ marginBottom: spacing.lg }}>
                     <SongRow
-                      key={track.id}
-                      track={track}
-                      subtitle={`${track.artists.map((artist) => artist.name).join(', ')} · ${
-                        local.downloadedIds.has(track.id) ? 'Downloaded' : 'In your library'
-                      }`}
-                      downloaded={local.downloadedIds.has(track.id)}
-                      isCurrent={currentTrack?.id === track.id}
+                      track={topResult.track}
+                      subtitle={sourceFor(topResult.track)}
+                      isCurrent={currentTrack?.id === topResult.track.id}
                       isPlaying={playing}
-                      selectionMode={selection.active}
-                      selected={selection.isSelected(track.id)}
-                      onLongPress={() => selection.toggle(track.id)}
-                      onPress={() => {
-                        if (selection.active) selection.toggle(track.id);
-                        else playTrack(track);
-                      }}
-                      onMore={
-                        selection.active
-                          ? undefined
-                          : () => openSongMenu(track, { sourceLabel: 'From your library' })
-                      }
+                      selectionMode
+                      selected={selection.isSelected(topResult.track.id)}
+                      onPress={() => selection.toggle(topResult.track.id)}
                     />
-                  ))}
-                  {rankedLocalTracks.length > visibleLocalTracks ? (
-                    <Pressable
-                      onPress={() => setVisibleLocalTracks((count) => count + PAGE_SIZE)}
-                      accessibilityRole="button"
-                      style={{ paddingVertical: spacing.md, alignItems: 'center' }}
+                  </View>
+                ) : (
+                  <Rise style={{ marginBottom: 32 }}>
+                    <TopResult
+                      // The guests move next to the artist, so a long list of them
+                      // cannot push "(Remix)" off the card.
+                      title={topTitle.name}
+                      subtitle={[
+                        ...topResult.track.artists.map((artist) => artist.name),
+                        ...topTitle.credits,
+                      ].join(', ')}
+                      artworkUri={topResult.track.artworkUrl}
+                      playing={playing && currentTrack?.id === topResult.track.id}
+                      onPress={() => playTrack(topResult.track)}
+                      onPlay={() => {
+                        if (playing && currentTrack?.id === topResult.track.id) {
+                          void playerService.togglePlayPause();
+                        } else {
+                          playTrack(topResult.track);
+                        }
+                      }}
                     >
-                      <Text variant="small" style={{ color: colors.accent, fontWeight: '700' }}>
-                        Show more from your library
-                      </Text>
-                    </Pressable>
-                  ) : null}
-                </View>
+                      <GlassButton
+                        icon="ellipsis-horizontal"
+                        label={`More options for ${topResult.track.title}`}
+                        size={48}
+                        onPress={() => openSongMenu(topResult.track, { sourceLabel: 'Top result' })}
+                      />
+                    </TopResult>
+                  </Rise>
+                )
               ) : null}
 
               {rankedRemoteTracks.length > 0 ? (
-                <View style={{ marginBottom: spacing.lg }}>
+                <View style={{ marginBottom: 32 }}>
                   <SectionHeader
                     title="Songs"
-                    subtitle={type === 'all' ? 'Results from iTunes, Deezer and Audius' : undefined}
                     actionLabel={selection.active ? 'Done' : type === 'all' ? 'See all' : undefined}
                     onAction={
                       selection.active
@@ -1385,8 +1094,15 @@ export function SearchScreen() {
                       key={track.id}
                       track={track}
                       subtitle={sourceFor(track)}
+                      downloaded={downloadedTrackIds.has(track.id)}
                       showDuration={false}
-                      trailing={<Pill label={trackTypeLabel(track)} />}
+                      trailing={
+                        trackTypeLabel(track) === 'Song' ? undefined : (
+                          <View style={{ justifyContent: 'center' }}>
+                            <Pill label={trackTypeLabel(track)} />
+                          </View>
+                        )
+                      }
                       isCurrent={currentTrack?.id === track.id}
                       isPlaying={playing}
                       selectionMode={selection.active}
@@ -1404,20 +1120,22 @@ export function SearchScreen() {
                     />
                   ))}
                   {rankedRemoteTracks.length > visibleTracks ? (
-                    <Pressable
+                    <PrimaryButton
+                      label="Load more songs"
+                      variant="secondary"
+                      compact
+                      style={{ alignSelf: 'center', marginTop: spacing.sm }}
                       onPress={() => setVisibleTracks((count) => count + PAGE_SIZE)}
-                      accessibilityRole="button"
-                      style={{ paddingVertical: spacing.md, alignItems: 'center' }}
-                    >
-                      <Text variant="small" style={{ color: colors.accent, fontWeight: '700' }}>
-                        Load more songs
-                      </Text>
-                    </Pressable>
+                    />
                   ) : null}
                   {!search.isFetchingNextPage &&
                   search.hasNextPage &&
                   rankedRemoteTracks.length <= visibleTracks ? (
-                    <Pressable
+                    <PrimaryButton
+                      label="Search more results"
+                      variant="secondary"
+                      compact
+                      style={{ alignSelf: 'center', marginTop: spacing.sm }}
                       onPress={() => {
                         void search.fetchNextPage().then(() => {
                           setVisibleTracks((count) =>
@@ -1425,13 +1143,7 @@ export function SearchScreen() {
                           );
                         });
                       }}
-                      accessibilityRole="button"
-                      style={{ paddingVertical: spacing.md, alignItems: 'center' }}
-                    >
-                      <Text variant="small" style={{ color: colors.accent, fontWeight: '700' }}>
-                        Search more results
-                      </Text>
-                    </Pressable>
+                    />
                   ) : null}
                   {search.isFetchingNextPage ? (
                     <View style={{ paddingVertical: spacing.md, alignItems: 'center' }}>
@@ -1441,14 +1153,12 @@ export function SearchScreen() {
                 </View>
               ) : null}
 
-              {localArtists.length + remoteArtists.length > 0 ? (
-                <View style={{ marginBottom: spacing.lg }}>
+              {remoteArtists.length > 0 ? (
+                <View style={{ marginBottom: 32 }}>
                   <SectionHeader
                     title="Artists"
                     subtitle={
-                      type === 'artists'
-                        ? `${localArtists.length + remoteArtists.length} artists found`
-                        : undefined
+                      type === 'artists' ? `${remoteArtists.length} artists found` : undefined
                     }
                     actionLabel={type === 'all' ? 'See all' : undefined}
                     onAction={type === 'all' ? () => setType('artists') : undefined}
@@ -1458,31 +1168,22 @@ export function SearchScreen() {
                       style={{
                         flexDirection: 'row',
                         flexWrap: 'wrap',
-                        gap: spacing.md,
-                        paddingTop: spacing.xs,
+                        gap: spacing.sm,
+                        rowGap: spacing.lg,
                       }}
                     >
-                      {[...localArtists, ...remoteArtists].map((artist) => (
-                        <View key={artist.id} style={{ width: '47%' }}>
-                          <ArtistCard
-                            name={artist.name}
-                            artworkUri={artist.artworkUrl}
-                            onPress={() => openArtist(artist)}
-                          />
-                        </View>
+                      {remoteArtists.map((artist) => (
+                        <ArtistCard
+                          key={artist.id}
+                          name={artist.name}
+                          artworkUri={artist.artworkUrl}
+                          size={Math.floor((width - pageGutter * 2 - spacing.sm * 2) / 3)}
+                          onPress={() => openArtist(artist)}
+                        />
                       ))}
                     </View>
                   ) : (
-                    <SectionRail>
-                      {localArtists.map((artist) => (
-                        <View key={`local-${artist.id}`}>
-                          <ArtistCard
-                            name={artist.name}
-                            artworkUri={artist.artworkUrl}
-                            onPress={() => openArtist(artist)}
-                          />
-                        </View>
-                      ))}
+                    <SectionRail bleed={pageGutter}>
                       {remoteArtists.map((artist) => (
                         <ArtistCard
                           key={artist.id}
@@ -1496,15 +1197,11 @@ export function SearchScreen() {
                 </View>
               ) : null}
 
-              {localAlbums.length + remoteAlbums.length > 0 ? (
-                <View style={{ marginBottom: spacing.lg }}>
+              {remoteAlbums.length > 0 ? (
+                <View style={{ marginBottom: 32 }}>
                   <SectionHeader
                     title="Albums"
-                    subtitle={
-                      type === 'albums'
-                        ? `${localAlbums.length + remoteAlbums.length} albums found`
-                        : undefined
-                    }
+                    subtitle={type === 'albums' ? `${remoteAlbums.length} albums found` : undefined}
                     actionLabel={type === 'all' ? 'See all' : undefined}
                     onAction={type === 'all' ? () => setType('albums') : undefined}
                   />
@@ -1513,34 +1210,28 @@ export function SearchScreen() {
                       style={{
                         flexDirection: 'row',
                         flexWrap: 'wrap',
-                        gap: spacing.md,
-                        paddingTop: spacing.xs,
+                        gap: spacing.sm,
+                        rowGap: spacing.lg,
                       }}
                     >
-                      {[...localAlbums, ...remoteAlbums].map((album) => (
-                        <View key={album.id} style={{ width: '47%' }}>
-                          <MediaCard
-                            title={album.title}
-                            subtitle={album.artist?.name}
-                            artworkUri={album.artworkUrl}
-                            onPress={() => openAlbum(album)}
-                          />
-                        </View>
-                      ))}
-                    </View>
-                  ) : (
-                    <SectionRail>
-                      {localAlbums.map((album) => (
+                      {remoteAlbums.map((album) => (
                         <MediaCard
-                          key={`local-${album.id}`}
+                          key={album.id}
+                          kind="record"
                           title={album.title}
                           subtitle={album.artist?.name}
                           artworkUri={album.artworkUrl}
+                          width={recordGridSize(width)}
+                          size={recordGridSize(width)}
                           onPress={() => openAlbum(album)}
                         />
                       ))}
+                    </View>
+                  ) : (
+                    <SectionRail bleed={pageGutter}>
                       {remoteAlbums.map((album) => (
                         <MediaCard
+                          kind="record"
                           key={album.id}
                           title={album.title}
                           subtitle={album.artist?.name}
@@ -1553,71 +1244,21 @@ export function SearchScreen() {
                 </View>
               ) : null}
 
-              {localPlaylists.length + remotePlaylists.length > 0 ? (
-                <View style={{ marginBottom: spacing.lg }}>
+              {remotePlaylists.length > 0 ? (
+                <View style={{ marginBottom: 32 }}>
                   <SectionHeader
                     title="Playlists"
-                    subtitle="From Deezer, Audius and your library"
                     actionLabel={type === 'all' ? 'See all' : undefined}
                     onAction={type === 'all' ? () => setType('playlists') : undefined}
                   />
-                  {localPlaylists.map((playlist) => (
-                    <Pressable
-                      key={playlist.id}
-                      onPress={() => navigation.navigate('LocalPlaylist', { id: playlist.id })}
-                      accessibilityRole="button"
-                      style={({ pressed }) => ({
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: spacing.sm,
-                        paddingVertical: 7,
-                        opacity: pressed ? 0.65 : 1,
-                      })}
-                    >
-                      <Artwork
-                        uri={
-                          playlist.coverArtworkUrl ??
-                          playlist.tracks.find((track) => track.artworkUrl)?.artworkUrl
-                        }
-                        size={48}
-                        radius={8}
-                      />
-                      <View style={{ flex: 1 }}>
-                        <Text variant="bodyStrong" numberOfLines={1}>
-                          {playlist.name}
-                        </Text>
-                        <Text variant="small">{playlist.tracks.length} songs · On this device</Text>
-                      </View>
-                      <Ionicons name="chevron-forward" size={17} color={colors.textMuted} />
-                    </Pressable>
-                  ))}
                   {remotePlaylists.map((playlist) => (
-                    <Pressable
+                    <MediaRow
                       key={playlist.id}
-                      onPress={() =>
-                        navigation.navigate('Playlist', { id: playlist.id, name: playlist.name })
-                      }
-                      accessibilityRole="button"
-                      style={({ pressed }) => ({
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: spacing.sm,
-                        paddingVertical: 7,
-                        opacity: pressed ? 0.65 : 1,
-                      })}
-                    >
-                      <Artwork uri={playlist.artworkUrl} size={48} radius={8} />
-                      <View style={{ flex: 1 }}>
-                        <Text variant="bodyStrong" numberOfLines={1}>
-                          {playlist.name}
-                        </Text>
-                        <Text variant="small">
-                          {playlist.trackCount > 0 ? `${playlist.trackCount} songs` : 'Playlist'} ·{' '}
-                          {sourceForPlaylist(playlist)}
-                        </Text>
-                      </View>
-                      <Ionicons name="chevron-forward" size={17} color={colors.textMuted} />
-                    </Pressable>
+                      title={playlist.name}
+                      subtitle={`${sizeOfPlaylist(playlist)} · ${sourceForPlaylist(playlist)}`}
+                      artworkUri={playlist.artworkUrl}
+                      onPress={() => openPlaylist(playlist)}
+                    />
                   ))}
                 </View>
               ) : null}
@@ -1638,68 +1279,39 @@ export function SearchScreen() {
         <TrackSelectionFooter selection={selection} tracks={allTracks} bottomInset={spacing.sm} />
       ) : null}
 
-      <Modal
+      <BottomSheet
         visible={filtersVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setFiltersVisible(false)}
+        onClose={() => setFiltersVisible(false)}
+        title="Narrow it down"
+        subtitle="Works together with whatever you type"
+        scroll
       >
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'flex-end' }}>
-          <Pressable style={{ flex: 1 }} onPress={() => setFiltersVisible(false)} />
-          <View
-            style={{
-              backgroundColor: colors.background,
-              borderTopLeftRadius: 24,
-              borderTopRightRadius: 24,
-              padding: spacing.lg,
-              paddingBottom: spacing.xxl,
-              gap: spacing.sm,
-            }}
-          >
-            <Text variant="headline">Search filters</Text>
-            <Text variant="caption" style={{ color: colors.textSecondary }}>
-              Combine with free text, e.g. “after dark artist:mr kitty”.
-            </Text>
-            {FILTER_FIELDS.map((field) => (
-              <View key={field.key} style={{ gap: 4 }}>
-                <Text variant="caption" style={{ color: colors.textSecondary }}>
-                  {field.label}
-                </Text>
-                <TextInput
-                  value={filterDraft[field.key]}
-                  onChangeText={(value) =>
-                    setFilterDraft((previous) => ({ ...previous, [field.key]: value }))
-                  }
-                  placeholder={field.placeholder}
-                  placeholderTextColor={colors.textMuted}
-                  keyboardType={field.numeric ? 'number-pad' : 'default'}
-                  autoCapitalize={field.key === 'isrc' ? 'characters' : 'none'}
-                  autoCorrect={false}
-                  style={{
-                    backgroundColor: colors.card,
-                    borderRadius: radii.md,
-                    borderWidth: 1,
-                    borderColor: colors.borderSoft,
-                    paddingHorizontal: spacing.md,
-                    paddingVertical: spacing.sm,
-                    color: colors.text,
-                    fontSize: 15,
-                  }}
-                />
-              </View>
-            ))}
-            <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs }}>
-              <PrimaryButton
-                label="Clear"
-                variant="secondary"
-                style={{ flex: 1 }}
-                onPress={() => setFilterDraft({ artist: '', album: '', year: '', isrc: '' })}
-              />
-              <PrimaryButton label="Apply" style={{ flex: 1 }} onPress={applyFilters} />
-            </View>
+        <View style={{ paddingHorizontal: spacing.lg, gap: spacing.md }}>
+          {FILTER_FIELDS.map((field) => (
+            <Field
+              key={field.key}
+              label={field.label}
+              value={filterDraft[field.key]}
+              onChangeText={(value) =>
+                setFilterDraft((previous) => ({ ...previous, [field.key]: value }))
+              }
+              placeholder={field.placeholder}
+              keyboardType={field.numeric ? 'number-pad' : 'default'}
+              autoCapitalize={field.key === 'isrc' ? 'characters' : 'none'}
+              autoCorrect={false}
+            />
+          ))}
+          <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs }}>
+            <PrimaryButton
+              label="Clear"
+              variant="secondary"
+              style={{ flex: 1 }}
+              onPress={() => setFilterDraft({ artist: '', album: '', year: '', isrc: '' })}
+            />
+            <PrimaryButton label="Apply" style={{ flex: 1 }} onPress={applyFilters} />
           </View>
         </View>
-      </Modal>
+      </BottomSheet>
     </View>
   );
 }

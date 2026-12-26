@@ -20,14 +20,15 @@ import { type CanonicalTrack, type LyricLine, type TrackLyrics } from '@sinc/sha
 import { lrclib, parseLrc } from '../providers/lrclib';
 import { fetchAmllLyrics } from '../providers/amll';
 import { fetchSpicyLyrics } from '../providers/spicyLyrics';
-import { providerFetchJson } from '../providers/http';
+import { ProviderError, providerFetchJson } from '../providers/http';
 import { useLyricsSources } from './lyricsSources';
 import { pickBestLyricsCandidate } from './matchLyricsCandidate';
 import { lyricsQualityRank } from './lyricSync';
 import { INSTRUMENTAL_TEXT, isInstrumentalPlaceholder } from './instrumentalPlaceholder';
 
 const NETEASE_TIMEOUT_MS = 5_000;
-const OVH_TIMEOUT_MS = 5_000;
+/** It searches for about 5.6 s before it answers that it has nothing. */
+const OVH_TIMEOUT_MS = 8_000;
 const NETEASE_HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Linux; Android 13; Sinc)',
   Referer: 'https://music.163.com/',
@@ -198,8 +199,10 @@ const lyricsOvhProvider: LyricsProvider = {
         },
         answered: true,
       };
-    } catch {
-      return { lyrics: null, answered: false };
+    } catch (error) {
+      // "Not found" is an answer; anything else says nothing about the song.
+      const answered = error instanceof ProviderError && error.status === 404;
+      return { lyrics: null, answered };
     }
   },
 };

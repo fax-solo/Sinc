@@ -92,6 +92,8 @@ export const STORAGE_KEYS = {
   UPDATES: 'sinc.updates',
   /** v2: older entries may hold a 30-second preview or another recording. */
   STREAM_CACHE: 'sinc.streamCache.v2',
+  /** Which YouTube Music recording belongs to a song, so it is searched once. */
+  YT_MATCHES: 'sinc.ytMatches',
   LEGACY_STREAM_CACHE: 'sinc.streamCache',
   NOTIFICATIONS: 'sinc.notifications',
   UI_PREFS: 'sinc.uiPrefs',

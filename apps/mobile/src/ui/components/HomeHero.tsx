@@ -1,17 +1,10 @@
-import { memo, useEffect, useState } from 'react';
-import { Animated, View, useWindowDimensions } from 'react-native';
+import { memo } from 'react';
+import { View, useWindowDimensions } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
-import { useCalmMotion } from '../../hooks/useReduceMotion';
 import { colors, pageGutter, radii, spacing } from '../theme';
-import { Artwork } from './Artwork';
 import { Springy } from './Motion';
-import { CoverRecord, useRecordTints } from './Record';
+import { Sleeve, SLEEVE_OUT } from './Sleeve';
 import { Text } from './Text';
-
-const RECORD_RATIO = 0.94;
-/** How far the record sticks out at rest and while playing, in sleeve widths. */
-const REST = 0.26;
-const OUT = 0.56;
 
 /**
  * The one thing Home suggests first: a sleeve with its record already half out.
@@ -37,30 +30,8 @@ export const HomeHero = memo(function HomeHero({
   onPress: () => void;
   onPlay: () => void;
 }) {
-  const calm = useCalmMotion();
-  const tints = useRecordTints();
   const { width } = useWindowDimensions();
-  const size = Math.round(Math.min((width - pageGutter * 2) / (1 + OUT), 230));
-  const record = size * RECORD_RATIO;
-
-  const [pull] = useState(() => new Animated.Value(0));
-  const out = playing ? 1 : REST / OUT;
-  useEffect(() => {
-    if (calm) {
-      pull.setValue(out);
-      return;
-    }
-    // Comes out of the sleeve on arrival, then further when the music starts.
-    const animation = Animated.spring(pull, {
-      toValue: out,
-      friction: 7,
-      tension: 34,
-      delay: 160,
-      useNativeDriver: true,
-    });
-    animation.start();
-    return () => animation.stop();
-  }, [calm, out, pull]);
+  const size = Math.round(Math.min((width - pageGutter * 2) / (1 + SLEEVE_OUT), 230));
 
   return (
     <View style={{ gap: spacing.md }}>
@@ -69,47 +40,9 @@ export const HomeHero = memo(function HomeHero({
         label={`${title}. ${description ?? ''}`}
         give={0.97}
         outerStyle={{ alignSelf: 'flex-start' }}
-        style={{ width: size * (1 + OUT), height: size }}
+        style={{ width: size * (1 + SLEEVE_OUT), height: size }}
       >
-        <Animated.View
-          accessibilityElementsHidden
-          importantForAccessibility="no-hide-descendants"
-          style={{
-            position: 'absolute',
-            left: size * (1 - RECORD_RATIO),
-            top: (size - record) / 2,
-            transform: [
-              {
-                translateX: pull.interpolate({
-                  inputRange: [0, 1],
-                  outputRange: [0, size * OUT],
-                }),
-              },
-            ],
-          }}
-        >
-          <CoverRecord uri={artworkUri} size={record} spinning={playing && visible} tints={tints} />
-        </Animated.View>
-        <View
-          style={{
-            width: size,
-            height: size,
-            borderRadius: 10,
-            backgroundColor: colors.background,
-            shadowColor: '#000',
-            shadowOpacity: 0.5,
-            shadowRadius: 20,
-            shadowOffset: { width: 6, height: 10 },
-            elevation: 12,
-          }}
-        >
-          <Artwork
-            uri={artworkUri}
-            size={size}
-            radius={10}
-            style={{ borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)' }}
-          />
-        </View>
+        <Sleeve uri={artworkUri} size={size} playing={playing} visible={visible} />
       </Springy>
 
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.md }}>

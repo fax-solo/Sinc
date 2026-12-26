@@ -19,6 +19,7 @@ import { config } from '../../app/config';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import { useDownloadsStore } from '../../services/library/downloadsStore';
 import { deezer, isDeezerId, stripDeezerPrefix } from '../../services/providers/deezer';
+import { audius } from '../../services/providers/audius';
 import { itunes, stripItunesPrefix } from '../../services/providers/itunes';
 import { artistHubService } from './artistHubService';
 import { lrclib } from '../../services/providers/lrclib';
@@ -33,6 +34,11 @@ import {
   resolveSpeculatively,
 } from '../../services/providers/playbackSource';
 import { resolveStream } from '../../services/providers/yt';
+import {
+  isYtMusicId,
+  stripYtMusicPrefix,
+  ytmusicPlaylists,
+} from '../../services/providers/ytmusicPlaylists';
 import { blacklistedTrackIds, computeArtistAffinity, hasUsefulAffinity } from './affinity';
 import { usePersonalizationStore } from './personalizationStore';
 import { searchCatalog } from './searchEngine';
@@ -288,6 +294,12 @@ export const musicApi = {
       if (!result) throw new Error(`Playlist not found: ${id}`);
       return result;
     }
+    if (isYtMusicId(id)) return ytmusicPlaylists.lookup(stripYtMusicPrefix(id));
+    if (id.startsWith('audius:')) {
+      const result = await audius.lookupPlaylist(id.slice('audius:'.length));
+      if (!result) throw new Error(`Playlist not found: ${id}`);
+      return result;
+    }
     // iTunes has no playlist entity; albums are never relabeled as playlists.
     if (id.startsWith('itunes:')) {
       throw new Error('iTunes does not provide playlists');
@@ -306,6 +318,8 @@ export const musicApi = {
     options?: {
       /** Quick lookup only, for a song that may never be played. */
       speculative?: boolean;
+      /** A quick lookup for this song that is taking its time. */
+      underway?: Promise<PlaybackSource | null>;
     }
   ): Promise<PlaybackSource> {
     const directUrl =
@@ -319,7 +333,7 @@ export const musicApi = {
       return resolveSpeculatively(track, signal);
     }
     if (directUrl) return resolveStream(directUrl, signal);
-    return resolvePlaybackSource(track, signal);
+    return resolvePlaybackSource(track, signal, options?.underway);
   },
 
   /** The player could not play the quick lookup's address: use the tool next. */

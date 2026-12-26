@@ -17,7 +17,8 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '../components/Text';
-import { IconButton } from '../components/Buttons';
+import { IconButton, RoundPlayButton } from '../components/Buttons';
+import { Springy } from '../components/Motion';
 import { EmptyState, ErrorState, SkeletonBlock } from '../components/State';
 import { SeekBar } from '../components/Playback';
 import { colors, spacing } from '../theme';
@@ -165,16 +166,19 @@ function OffsetSlider({ value, onChange }: { value: number; onChange: (value: nu
         </View>
       </View>
       <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-        <Text variant="micro" style={{ color: 'rgba(255,255,255,0.35)' }}>
+        <Text variant="caption" style={{ color: 'rgba(255,255,255,0.45)' }}>
           -5s
         </Text>
         <Text
-          variant="micro"
-          style={{ color: shown === 0 ? 'rgba(255,255,255,0.4)' : 'rgba(255,255,255,0.8)' }}
+          variant="caption"
+          style={{
+            fontWeight: '700',
+            color: shown === 0 ? 'rgba(255,255,255,0.55)' : colors.accentBright,
+          }}
         >
-          {shown === 0 ? 'SYNC' : `${shown > 0 ? '+' : ''}${(shown / 1000).toFixed(2)}s`}
+          {shown === 0 ? 'Lyrics timing' : `${shown > 0 ? '+' : ''}${(shown / 1000).toFixed(2)}s`}
         </Text>
-        <Text variant="micro" style={{ color: 'rgba(255,255,255,0.35)' }}>
+        <Text variant="caption" style={{ color: 'rgba(255,255,255,0.45)' }}>
           +5s
         </Text>
       </View>
@@ -186,23 +190,11 @@ function SyncPill({ level }: { level: 'word' | 'line' | 'static' }) {
   const label = syncLevelLabel(level);
   const accent = level === 'word';
   return (
-    <View
-      style={[
-        styles.syncPill,
-        accent
-          ? { borderColor: 'rgba(30,215,96,0.4)', backgroundColor: 'rgba(30,215,96,0.1)' }
-          : null,
-      ]}
-    >
-      <View
-        style={{
-          width: 5,
-          height: 5,
-          borderRadius: 2.5,
-          backgroundColor: accent ? colors.accent : 'rgba(255,255,255,0.45)',
-        }}
-      />
-      <Text variant="micro" style={{ color: accent ? colors.accent : 'rgba(255,255,255,0.72)' }}>
+    <View style={[styles.syncPill, accent ? { backgroundColor: colors.accentSoft } : null]}>
+      <Text
+        variant="small"
+        style={{ fontWeight: '700', color: accent ? colors.accentBright : colors.text }}
+      >
         {label}
       </Text>
     </View>
@@ -420,7 +412,7 @@ export function LyricsScreen() {
           <IconButton
             icon="chevron-down"
             label="Close lyrics"
-            size={42}
+            size={46}
             background={colors.card}
             onPress={() => navigation.goBack()}
           />
@@ -555,23 +547,20 @@ export function LyricsScreen() {
         <IconButton
           icon="play-skip-back"
           label="Previous track"
-          size={38}
-          background="rgba(255,255,255,0.08)"
+          size={44}
+          background={colors.glassStrong}
           onPress={() => void playerService.previous()}
         />
-        <IconButton
-          icon={status === 'playing' ? 'pause' : 'play'}
-          label={status === 'playing' ? 'Pause' : 'Play'}
-          size={54}
-          background="#FFFFFF"
-          color="#050807"
+        <RoundPlayButton
+          playing={status === 'playing'}
+          size={64}
           onPress={() => void playerService.togglePlayPause()}
         />
         <IconButton
           icon="play-skip-forward"
           label="Next track"
-          size={38}
-          background="rgba(255,255,255,0.08)"
+          size={44}
+          background={colors.glassStrong}
           onPress={() => void playerService.next()}
         />
       </View>
@@ -585,8 +574,8 @@ export function LyricsScreen() {
               accessibilityLabel="Reset lyric timing"
               style={{ alignSelf: 'center', paddingVertical: 2 }}
             >
-              <Text variant="micro" style={{ color: 'rgba(255,255,255,0.45)' }}>
-                RESET
+              <Text variant="small" style={{ color: colors.text, fontWeight: '700' }}>
+                Reset timing
               </Text>
             </Pressable>
           ) : null}
@@ -604,8 +593,8 @@ export function LyricsScreen() {
     <IconButton
       icon="chevron-down"
       label="Close lyrics"
-      size={38}
-      background="rgba(255,255,255,0.08)"
+      size={44}
+      background={colors.glassStrong}
       onPress={() => navigation.goBack()}
     />
   );
@@ -774,31 +763,47 @@ export function LyricsScreen() {
       style={{
         flexDirection: 'row',
         alignItems: 'center',
-        justifyContent: 'space-between',
+        gap: spacing.sm,
         paddingHorizontal: spacing.lg,
-        paddingTop: spacing.xs,
+        paddingTop: insets.top + spacing.xs,
         paddingBottom: spacing.xs,
+        // The same dark the fade below starts from, so the two read as one.
+        backgroundColor: fadeTop,
       }}
     >
       {closeButton}
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
+      {prefs.focusMode ? (
+        <View style={{ flex: 1 }} />
+      ) : (
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text
+            numberOfLines={1}
+            style={{ fontSize: 17, lineHeight: 21, fontWeight: '900', letterSpacing: -0.4 }}
+          >
+            {track.title}
+          </Text>
+          <Text variant="small" numberOfLines={1} style={{ color: 'rgba(255,255,255,0.66)' }}>
+            {hasLyrics ? `${artistLine} · ${syncLevelLabel(syncLevel)}` : artistLine}
+          </Text>
+        </View>
+      )}
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs }}>
         {!prefs.focusMode ? (
           <IconButton
             icon="document-text-outline"
             label="Import timed lyrics"
-            size={38}
-            background="rgba(255,255,255,0.08)"
+            size={44}
+            background={colors.glassStrong}
             onPress={() => void handleImportLyrics()}
           />
         ) : null}
         <IconButton
           icon="options-outline"
           label="Lyrics appearance"
-          size={38}
-          background="rgba(255,255,255,0.08)"
+          size={44}
+          background={colors.glassStrong}
           onPress={() => setSettingsVisible(true)}
         />
-        {hasLyrics ? <SyncPill level={syncLevel} /> : null}
       </View>
     </View>
   );
@@ -853,8 +858,8 @@ export function LyricsScreen() {
                 <IconButton
                   icon="options-outline"
                   label="Lyrics appearance"
-                  size={38}
-                  background="rgba(255,255,255,0.08)"
+                  size={40}
+                  background={colors.glassStrong}
                   onPress={() => setSettingsVisible(true)}
                 />
               </View>
@@ -865,7 +870,7 @@ export function LyricsScreen() {
                 <Text
                   variant="title"
                   numberOfLines={2}
-                  style={{ fontSize: 30, lineHeight: 35, letterSpacing: -0.5 }}
+                  style={{ fontSize: 27, lineHeight: 31, fontWeight: '900', letterSpacing: -0.8 }}
                 >
                   {track.title}
                 </Text>
@@ -905,8 +910,8 @@ export function LyricsScreen() {
                 <IconButton
                   icon={favorite ? 'heart' : 'heart-outline'}
                   label={favorite ? 'Remove from Liked Songs' : 'Add to Liked Songs'}
-                  size={38}
-                  background="rgba(255,255,255,0.08)"
+                  size={40}
+                  background={colors.glassStrong}
                   color={favorite ? colors.accent : '#FFFFFF'}
                   onPress={() => {
                     toggleFavorite(track);
@@ -919,26 +924,23 @@ export function LyricsScreen() {
                 <IconButton
                   icon="play-skip-back"
                   label="Previous track"
-                  size={42}
-                  background="rgba(255,255,255,0.08)"
+                  size={44}
+                  background={colors.glassStrong}
                   onPress={() => void playerService.previous()}
                 />
-                <IconButton
-                  icon={status === 'playing' ? 'pause' : 'play'}
-                  label={status === 'playing' ? 'Pause' : 'Play'}
+                <RoundPlayButton
+                  playing={status === 'playing'}
                   size={58}
-                  background="#FFFFFF"
-                  color="#050807"
                   onPress={() => void playerService.togglePlayPause()}
                 />
                 <IconButton
                   icon="play-skip-forward"
                   label="Next track"
-                  size={42}
-                  background="rgba(255,255,255,0.08)"
+                  size={44}
+                  background={colors.glassStrong}
                   onPress={() => void playerService.next()}
                 />
-                <View style={{ width: 38 }} />
+                <View style={{ width: 40 }} />
               </View>
 
               {!prefs.focusMode && synced && height >= 380 ? (
@@ -974,29 +976,17 @@ export function LyricsScreen() {
               {lyricsList}
 
               {shouldShowReturnToCurrentLine({ synced, manual, activeIndex }) ? (
-                <Pressable
+                <Springy
                   onPress={returnToCurrentLine}
-                  accessibilityRole="button"
-                  accessibilityLabel="Return to the current lyric line"
-                  style={({ pressed }) => ({
-                    position: 'absolute',
-                    alignSelf: 'center',
-                    bottom: 20,
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 6,
-                    paddingHorizontal: 14,
-                    paddingVertical: 8,
-                    borderRadius: 999,
-                    backgroundColor: 'rgba(255,255,255,0.16)',
-                    opacity: pressed ? 0.7 : 1,
-                  })}
+                  label="Return to the current lyric line"
+                  outerStyle={{ position: 'absolute', alignSelf: 'center', bottom: 20 }}
+                  style={styles.currentLine}
                 >
-                  <Ionicons name="arrow-down" size={13} color="#FFFFFF" />
-                  <Text variant="caption" style={{ color: '#FFFFFF', fontWeight: '700' }}>
+                  <Ionicons name="locate" size={16} color={colors.onAccent} />
+                  <Text variant="bodyStrong" style={{ color: colors.onAccent }}>
                     Current line
                   </Text>
-                </Pressable>
+                </Springy>
               ) : null}
             </View>
           </View>
@@ -1016,34 +1006,21 @@ export function LyricsScreen() {
               {lyricsList}
 
               {shouldShowReturnToCurrentLine({ synced, manual, activeIndex }) ? (
-                <Pressable
+                <Springy
                   onPress={returnToCurrentLine}
-                  accessibilityRole="button"
-                  accessibilityLabel="Return to the current lyric line"
-                  style={({ pressed }) => ({
+                  label="Return to the current lyric line"
+                  outerStyle={{
                     position: 'absolute',
                     alignSelf: 'center',
-                    bottom: insets.bottom + 190,
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 6,
-                    paddingHorizontal: 14,
-                    paddingVertical: 8,
-                    borderRadius: 999,
-                    backgroundColor: colors.accent,
-                    opacity: pressed ? 0.8 : 1,
-                    shadowColor: colors.black,
-                    shadowOpacity: 0.35,
-                    shadowRadius: 8,
-                    shadowOffset: { width: 0, height: 2 },
-                    elevation: 6,
-                  })}
+                    bottom: Math.max(controlsHeight - 40, insets.bottom + 190),
+                  }}
+                  style={styles.currentLine}
                 >
-                  <Ionicons name="arrow-down" size={13} color={colors.onAccent} />
-                  <Text variant="caption" style={{ color: colors.onAccent, fontWeight: '700' }}>
+                  <Ionicons name="locate" size={16} color={colors.onAccent} />
+                  <Text variant="bodyStrong" style={{ color: colors.onAccent }}>
                     Current line
                   </Text>
-                </Pressable>
+                </Springy>
               ) : null}
             </View>
           </View>
@@ -1083,13 +1060,19 @@ const styles = StyleSheet.create({
   syncPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
     borderRadius: 999,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.14)',
-    backgroundColor: 'rgba(255,255,255,0.06)',
+    backgroundColor: colors.glassStrong,
+  },
+  currentLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 18,
+    height: 42,
+    borderRadius: 999,
+    backgroundColor: colors.accent,
   },
   controls: {
     position: 'absolute',

@@ -4,12 +4,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation } from '@react-navigation/native';
-import { Screen } from '../components/Screen';
+import { PageHeader, Screen } from '../components/Screen';
 import { Text } from '../components/Text';
-import { IconButton } from '../components/Buttons';
+import { GlassButton } from '../components/Buttons';
+import { Springy } from '../components/Motion';
 import { ConfirmDialog, toast } from '../components/Overlays';
 import { EmptyState } from '../components/State';
-import { colors, radii, spacing } from '../theme';
+import { colors, spacing } from '../theme';
 import {
   useNotificationStore,
   selectUnreadCount,
@@ -61,8 +62,7 @@ export function NotificationsScreen() {
     if (action.type === 'updates') navigation.navigate('About');
     else if (action.type === 'downloads') navigation.navigate('Downloads');
     else if (action.type === 'player') navigation.navigate('Player');
-    else if (action.type === 'library')
-      navigation.navigate('Main', { screen: 'Library' });
+    else if (action.type === 'library') navigation.navigate('Main', { screen: 'Library' });
     else if (action.type === 'playlist') {
       if (playlists.some((playlist) => playlist.id === action.playlistId)) {
         navigation.navigate('LocalPlaylist', { id: action.playlistId });
@@ -73,57 +73,40 @@ export function NotificationsScreen() {
   };
 
   return (
-    <Screen padded={false}>
+    <Screen padded={false} light>
       <FlatList
         data={notifications}
         keyExtractor={(item) => item.id}
-        contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: spacing.xxl + insets.bottom }}
+        contentContainerStyle={{
+          paddingHorizontal: 20,
+          paddingBottom: spacing.xxl + insets.bottom,
+        }}
         showsVerticalScrollIndicator={false}
         ListHeaderComponent={
           <View>
-            <View
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: spacing.sm,
-                paddingTop: spacing.xs,
-                marginBottom: spacing.lg,
-              }}
-            >
-              <IconButton
-                icon="chevron-back"
-                label="Back"
-                size={38}
-                background={colors.card}
-                onPress={() => navigation.goBack()}
-              />
-              <View style={{ flex: 1 }}>
-                <Text variant="headline">Notifications</Text>
-                <Text variant="caption">
-                  {unread > 0 ? `${unread} unread` : 'You’re all caught up'}
-                </Text>
-              </View>
-              {notifications.length > 0 ? (
-                <>
-                  <IconButton
-                    icon="checkmark-done-outline"
-                    label="Mark all as read"
-                    size={38}
-                    background={colors.card}
-                    disabled={unread === 0}
-                    onPress={markAllRead}
-                  />
-                  <IconButton
-                    icon="trash-outline"
-                    label="Clear notifications"
-                    size={38}
-                    background={colors.card}
-                    color={colors.error}
-                    onPress={() => setClearOpen(true)}
-                  />
-                </>
-              ) : null}
-            </View>
+            <PageHeader
+              title="Notifications"
+              subtitle={unread > 0 ? `${unread} unread` : 'You’re all caught up'}
+              onBack={() => navigation.goBack()}
+              right={
+                notifications.length > 0 ? (
+                  <>
+                    {unread > 0 ? (
+                      <GlassButton
+                        icon="checkmark-done"
+                        label="Mark all as read"
+                        onPress={markAllRead}
+                      />
+                    ) : null}
+                    <GlassButton
+                      icon="trash-outline"
+                      label="Clear notifications"
+                      onPress={() => setClearOpen(true)}
+                    />
+                  </>
+                ) : null
+              }
+            />
           </View>
         }
         ListEmptyComponent={
@@ -136,21 +119,19 @@ export function NotificationsScreen() {
           />
         }
         renderItem={({ item }) => (
-          <Pressable
+          <Springy
             onPress={() => open(item)}
-            accessibilityRole="button"
-            accessibilityLabel={`${item.title}. ${item.body}${item.read ? '' : '. Unread'}`}
-            style={({ pressed }) => ({
+            label={`${item.title}. ${item.body}${item.read ? '' : '. Unread'}`}
+            give={0.98}
+            outerStyle={{ marginBottom: spacing.xs }}
+            style={{
               flexDirection: 'row',
               alignItems: 'flex-start',
               gap: spacing.sm,
-              paddingVertical: spacing.sm,
-              paddingHorizontal: spacing.sm,
-              borderRadius: radii.md,
-              backgroundColor: item.read ? 'transparent' : colors.accentSoft,
-              marginBottom: spacing.xs,
-              opacity: pressed ? 0.7 : 1,
-            })}
+              padding: spacing.md,
+              borderRadius: 22,
+              backgroundColor: item.read ? colors.glass : colors.accentSoft,
+            }}
           >
             <View
               style={{
@@ -159,7 +140,7 @@ export function NotificationsScreen() {
                 borderRadius: 20,
                 alignItems: 'center',
                 justifyContent: 'center',
-                backgroundColor: item.read ? colors.card : 'rgba(30,215,96,0.22)',
+                backgroundColor: item.read ? colors.glassStrong : 'rgba(30,215,96,0.22)',
               }}
             >
               <Ionicons
@@ -174,7 +155,9 @@ export function NotificationsScreen() {
                   {item.title}
                 </Text>
                 {!item.read ? (
-                  <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: colors.accent }} />
+                  <View
+                    style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: colors.accent }}
+                  />
                 ) : null}
               </View>
               <Text variant="small" style={{ lineHeight: 18 }}>
@@ -202,7 +185,7 @@ export function NotificationsScreen() {
             >
               <Ionicons name="close" size={17} color={colors.textMuted} />
             </Pressable>
-          </Pressable>
+          </Springy>
         )}
       />
 

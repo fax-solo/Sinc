@@ -1,17 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
-import { FlatList, Keyboard, Pressable, View } from 'react-native';
+import { FlatList, Keyboard, ScrollView, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQuery } from '@tanstack/react-query';
 import type { CanonicalTrack } from '@sinc/shared';
-import { Text } from '../components/Text';
 import { FilterChip, SearchInput } from '../components/Fields';
+import { RoomLight } from '../components/RoomLight';
+import { PageHeader, SectionHeader } from '../components/Screen';
 import { IconButton, PrimaryButton } from '../components/Buttons';
 import { SongRow } from '../components/SongRow';
 import { ConfirmDialog, toast } from '../components/Overlays';
 import { EmptyState, ErrorState, ListSkeleton } from '../components/State';
-import { colors, radii, spacing } from '../theme';
+import { colors, pageGutter, spacing } from '../theme';
 import { musicApi } from '../../api/music';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import { useDownloadsStore } from '../../services/library/downloadsStore';
@@ -198,55 +199,18 @@ export function AddSongsScreen({
     addCandidates(selectedTracks);
   };
 
+  const sourceTitle =
+    SOURCES.find((item) => item.key === source)?.label ?? addSongsSourceLabel(source);
+
   const header = (
     <View>
-      <View
-        style={{
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: spacing.sm,
-          paddingTop: spacing.xs,
-          marginBottom: spacing.md,
-        }}
-      >
-        <IconButton
-          icon="chevron-back"
-          label="Back"
-          size={38}
-          background={colors.card}
-          onPress={() => navigation.goBack()}
-        />
-        <View style={{ flex: 1 }}>
-          <Text variant="headline">Add songs</Text>
-          <Text variant="caption" numberOfLines={1}>
-            {playlist.name} · {playlist.tracks.length} songs
-          </Text>
-        </View>
-        <Pressable
-          onPress={addAll}
-          accessibilityRole="button"
-          accessibilityLabel="Add all search results"
-          style={({ pressed }) => ({
-            minHeight: 36,
-            paddingHorizontal: spacing.md,
-            borderRadius: radii.full,
-            backgroundColor: results.length > 0 ? colors.accentSoft : colors.card,
-            alignItems: 'center',
-            justifyContent: 'center',
-            opacity: results.length === 0 ? 0.4 : pressed ? 0.7 : 1,
-          })}
-        >
-          <Text
-            variant="small"
-            style={{
-              color: results.length > 0 ? colors.accent : colors.textMuted,
-              fontWeight: '700',
-            }}
-          >
-            Add all
-          </Text>
-        </Pressable>
-      </View>
+      <PageHeader
+        title="Add songs"
+        subtitle={`To ${playlist.name} · ${playlist.tracks.length} song${
+          playlist.tracks.length === 1 ? '' : 's'
+        }`}
+        onBack={() => navigation.goBack()}
+      />
 
       <SearchInput
         value={input}
@@ -268,7 +232,13 @@ export function AddSongsScreen({
       />
 
       {query.length < MIN_QUERY ? (
-        <View style={{ flexDirection: 'row', gap: spacing.xs, marginTop: spacing.md }}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          style={{ marginTop: spacing.md, marginHorizontal: -pageGutter }}
+          contentContainerStyle={{ gap: spacing.xs, paddingHorizontal: pageGutter }}
+        >
           {SOURCES.map((item) => (
             <FilterChip
               key={item.key}
@@ -287,25 +257,21 @@ export function AddSongsScreen({
               }}
             />
           ))}
-        </View>
+        </ScrollView>
       ) : null}
 
-      <View
-        style={{
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          marginTop: spacing.lg,
-          marginBottom: spacing.xs,
-        }}
-      >
-        <Text variant="micro">
-          {query.length >= MIN_QUERY ? 'SEARCH RESULTS' : addSongsSourceLabel(source)}
-        </Text>
-        <Text variant="caption">
-          {results.length} song{results.length === 1 ? '' : 's'}
-        </Text>
-      </View>
+      {results.length > 0 ? (
+        <View style={{ marginTop: 28 }}>
+          <SectionHeader
+            title={query.length >= MIN_QUERY ? 'Results' : sourceTitle}
+            subtitle={`${results.length} song${results.length === 1 ? '' : 's'}`}
+            actionLabel="Add all"
+            onAction={addAll}
+          />
+        </View>
+      ) : (
+        <View style={{ height: spacing.lg }} />
+      )}
 
       {query.length >= MIN_QUERY && remote.isFetching && results.length === 0 ? (
         <ListSkeleton rows={5} />
@@ -337,6 +303,7 @@ export function AddSongsScreen({
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
+      <RoomLight />
       <FlatList
         style={{ flex: 1 }}
         data={results}
@@ -344,7 +311,7 @@ export function AddSongsScreen({
         ListHeaderComponent={header}
         contentContainerStyle={{
           paddingTop: insets.top + spacing.xs,
-          paddingHorizontal: 20,
+          paddingHorizontal: pageGutter,
           paddingBottom: spacing.xxl,
         }}
         showsVerticalScrollIndicator={false}
@@ -392,10 +359,10 @@ export function AddSongsScreen({
               trailing={
                 <View
                   style={{
-                    width: 36,
-                    height: 36,
-                    borderRadius: 18,
-                    backgroundColor: added ? colors.accentSoft : colors.card,
+                    width: 40,
+                    height: 40,
+                    borderRadius: 20,
+                    backgroundColor: added ? colors.accentSoft : colors.glassStrong,
                     alignItems: 'center',
                     justifyContent: 'center',
                   }}
@@ -414,7 +381,7 @@ export function AddSongsScreen({
 
       {selection.active ? (
         <TrackSelectionBar
-          count={selectedTracks.length}
+          tracks={selectedTracks}
           totalCount={addableIds.length}
           allSelected={addableIds.length > 0 && selectedTracks.length === addableIds.length}
           onCancel={selection.cancel}

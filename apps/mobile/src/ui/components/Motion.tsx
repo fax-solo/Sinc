@@ -122,6 +122,39 @@ export function Rise({
   );
 }
 
+/** A sheet or dialog that springs up when it opens. */
+export function SlideUp({
+  distance = 260,
+  children,
+  style,
+}: {
+  distance?: number;
+  children: ReactNode;
+  style?: StyleProp<ViewStyle>;
+}) {
+  const calm = useCalmMotion();
+  const [offset] = useState(() => new Animated.Value(calm ? 0 : distance));
+  useEffect(() => {
+    if (calm) {
+      offset.setValue(0);
+      return;
+    }
+    const animation = Animated.spring(offset, {
+      toValue: 0,
+      friction: 10,
+      tension: 70,
+      useNativeDriver: true,
+    });
+    animation.start();
+    return () => animation.stop();
+  }, [calm, offset]);
+  return (
+    <Animated.View style={[style, { transform: [{ translateY: offset }] }]}>
+      {children}
+    </Animated.View>
+  );
+}
+
 const NOTE_ICONS = ['musical-note', 'musical-notes'] as const;
 const HEART_ICONS = ['heart', 'musical-note'] as const;
 

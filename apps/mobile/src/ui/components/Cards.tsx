@@ -7,13 +7,12 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
-import { LinearGradient } from 'react-native-linear-gradient';
 import Ionicons from '@react-native-vector-icons/ionicons';
-import { colors, radii, spacing } from '../theme';
+import { colors, pageGutter, radii, spacing } from '../theme';
 import { Text } from './Text';
 import { Artwork } from './Artwork';
 import { Springy } from './Motion';
-import { RecordDisc } from './Record';
+import { centred, RecordDisc, RecordSheen } from './Record';
 
 export function SectionRail({
   children,
@@ -43,6 +42,11 @@ export function SectionRail({
 /** How much of the record shows beside a sleeve in a rail. */
 const PEEK_RATIO = 0.13;
 const PEEK_GROOVES = [0.94, 0.87, 0.8];
+
+/** Sleeve size that fits two records side by side, `gap` apart. */
+export function recordGridSize(pageWidth: number, gap: number = spacing.sm): number {
+  return Math.floor((pageWidth - pageGutter * 2 - gap) / 2 / (1 + PEEK_RATIO)) - 1;
+}
 
 interface CardShellProps {
   onPress: () => void;
@@ -136,71 +140,98 @@ export const ArtistCard = memo(function ArtistCard({
   name,
   artworkUri,
   onPress,
+  size = 112,
 }: {
   name: string;
   artworkUri?: string | null;
   onPress: () => void;
+  size?: number;
 }) {
   return (
-    <CardShell onPress={onPress} accessibilityLabel={name} width={112}>
-      <Artwork uri={artworkUri} size={112} radius={56} accessibilityLabel={`${name} photo`} />
-      <Text variant="bodyStrong" numberOfLines={1} style={{ marginTop: 8 }}>
+    <CardShell onPress={onPress} accessibilityLabel={name} width={size}>
+      <Artwork
+        uri={artworkUri}
+        size={size}
+        radius={size / 2}
+        accessibilityLabel={`${name} photo`}
+      />
+      <Text variant="bodyStrong" align="center" numberOfLines={1} style={{ marginTop: 8 }}>
         {name}
       </Text>
-      <Text variant="caption">Artist</Text>
     </CardShell>
   );
 });
 
+/** A crate of music: its record sits half out of the corner. */
 export function CategoryTile({
   title,
   subtitle,
-  colors: tileColors,
+  color,
   icon,
   onPress,
+  height = 124,
 }: {
   title: string;
   subtitle?: string;
-  colors: [string, string];
-  icon: ReactNode;
+  /** Fills the tile; the text on it is always dark. */
+  color: string;
+  icon: ComponentProps<typeof Ionicons>['name'];
   onPress: () => void;
+  height?: number;
 }) {
+  const disc = Math.round(height * 0.94);
   return (
-    <Pressable
+    <Springy
       onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={title}
-      style={({ pressed }) => ({
-        flex: 1,
-        minHeight: 92,
-        borderRadius: radii.lg,
+      label={title}
+      give={0.95}
+      outerStyle={{ flex: 1 }}
+      style={{
+        height,
+        borderRadius: radii.xl,
         overflow: 'hidden',
-        opacity: pressed ? 0.82 : 1,
-      })}
+        backgroundColor: color,
+        padding: spacing.md,
+      }}
     >
-      <LinearGradient
-        colors={tileColors}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
+      <View
+        style={{ position: 'absolute', right: -disc * 0.34, bottom: -disc * 0.34 }}
+        pointerEvents="none"
+      >
+        <RecordDisc size={disc} grooves={TILE_GROOVES}>
+          <View
+            style={[
+              centred(disc, disc * 0.44),
+              { backgroundColor: color, alignItems: 'center', justifyContent: 'center' },
+            ]}
+          >
+            <Ionicons name={icon} size={Math.round(disc * 0.2)} color={colors.onAccent} />
+          </View>
+        </RecordDisc>
+        <RecordSheen size={disc} />
+      </View>
+      <Text
+        numberOfLines={2}
         style={{
-          flex: 1,
-          padding: spacing.md,
-          justifyContent: 'space-between',
+          fontSize: 19,
+          lineHeight: 23,
+          fontWeight: '900',
+          letterSpacing: -0.5,
+          color: colors.onAccent,
         }}
       >
-        <Text variant="bodyStrong" style={{ maxWidth: '80%' }} numberOfLines={2}>
-          {title}
+        {title}
+      </Text>
+      {subtitle ? (
+        <Text variant="small" style={{ color: 'rgba(4,20,10,0.72)', fontWeight: '600' }}>
+          {subtitle}
         </Text>
-        {subtitle ? (
-          <Text variant="caption" style={{ color: 'rgba(255,255,255,0.72)' }}>
-            {subtitle}
-          </Text>
-        ) : null}
-        <View style={{ position: 'absolute', right: 10, bottom: 8, opacity: 0.82 }}>{icon}</View>
-      </LinearGradient>
-    </Pressable>
+      ) : null}
+    </Springy>
   );
 }
+
+const TILE_GROOVES = [0.92, 0.8, 0.68, 0.56];
 
 export function IconDisc({
   icon,

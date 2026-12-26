@@ -401,6 +401,35 @@ describe('musicApi (local)', () => {
     expect(playlist.tracks[0].title).toBe('Song 1');
   });
 
+  it('loads every song of a long Deezer playlist', async () => {
+    const songs = (from: number, count: number) =>
+      Array.from({ length: count }, (_, index) => deezerTrack(from + index, 'Song', 'A9'));
+    stubFetch((url) => {
+      if (url.includes('/playlist/7/tracks?index=400')) return { payload: { data: songs(401, 7) } };
+      if (/api\.deezer\.com\/playlist\/7$/.test(url))
+        return {
+          payload: { id: 7, title: 'Gym', nb_tracks: 407, tracks: { data: songs(1, 400) } },
+        };
+      return undefined;
+    });
+    expect((await musicApi.getPlaylist('deezer:7')).tracks).toHaveLength(407);
+  });
+
+  it('opens an Audius playlist', async () => {
+    stubFetch((url) => {
+      if (url.includes('/playlists/46141/tracks'))
+        return { payload: { data: [{ id: 'a', track_id: 1, title: 'Lift' }] } };
+      if (url.includes('/playlists/46141'))
+        return {
+          payload: { data: [{ id: 'n1mKW', playlist_id: 46141, playlist_name: 'Gym Music' }] },
+        };
+      return undefined;
+    });
+    const { playlist, tracks } = await musicApi.getPlaylist('audius:46141');
+    expect(playlist.name).toBe('Gym Music');
+    expect(tracks.map((song) => song.title)).toEqual(['Lift']);
+  });
+
   it('resolves playback for a known soundcloud source via the native yt module', async () => {
     const t = track('youtube', 1, 'Breathe', 'Nouvelle');
     t.providerIds.soundcloud = 'https://soundcloud.com/x/breathe';

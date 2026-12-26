@@ -37,28 +37,26 @@ export function IconButton({
   style,
 }: IconButtonProps) {
   return (
-    <Pressable
+    <Springy
       onPress={onPress}
+      label={label}
       disabled={disabled}
+      state={{ disabled: Boolean(disabled) }}
       hitSlop={8}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ disabled: Boolean(disabled) }}
-      style={({ pressed }) => [
-        {
-          width: size,
-          height: size,
-          borderRadius: size / 2,
-          alignItems: 'center',
-          justifyContent: 'center',
-          backgroundColor: background,
-          opacity: disabled ? 0.4 : pressed ? 0.68 : 1,
-        },
-        style,
-      ]}
+      give={0.86}
+      outerStyle={style}
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: background,
+        opacity: disabled ? 0.4 : 1,
+      }}
     >
-      <Ionicons name={icon} size={iconSize ?? Math.round(size * 0.52)} color={color} />
-    </Pressable>
+      <Ionicons name={icon} size={iconSize ?? Math.round(size * 0.5)} color={color} />
+    </Springy>
   );
 }
 
@@ -129,33 +127,30 @@ export function PrimaryButton({
       : variant === 'danger'
         ? colors.error
         : variant === 'secondary'
-          ? colors.card
+          ? colors.glassStrong
           : 'transparent';
   const foreground =
     variant === 'primary' ? colors.onAccent : variant === 'danger' ? colors.white : colors.text;
   const isDisabled = Boolean(disabled || loading);
 
   return (
-    <Pressable
+    <Springy
       onPress={onPress}
+      label={accessibilityLabel ?? label}
       disabled={isDisabled}
-      accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel ?? label}
-      accessibilityState={{ disabled: isDisabled, busy: Boolean(loading) }}
-      style={({ pressed }) => [
-        {
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'center',
-          gap: 8,
-          minHeight: compact ? 36 : 48,
-          paddingHorizontal: compact ? 14 : 22,
-          borderRadius: radii.full,
-          backgroundColor: background,
-          opacity: isDisabled ? 0.42 : pressed ? 0.8 : 1,
-        },
-        style,
-      ]}
+      state={{ disabled: isDisabled, busy: Boolean(loading) }}
+      outerStyle={style}
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 8,
+        minHeight: compact ? 42 : 54,
+        paddingHorizontal: compact ? 18 : 24,
+        borderRadius: radii.full,
+        backgroundColor: background,
+        opacity: isDisabled ? 0.42 : 1,
+      }}
     >
       {loading ? (
         <ActivityIndicator color={foreground} />
@@ -163,14 +158,15 @@ export function PrimaryButton({
         <>
           {icon ? <Ionicons name={icon} size={compact ? 16 : 19} color={foreground} /> : null}
           <Text
-            variant={compact ? 'small' : 'bodyLarge'}
-            style={{ color: foreground, fontWeight: '700' }}
+            variant={compact ? 'body' : 'bodyLarge'}
+            numberOfLines={1}
+            style={{ color: foreground, fontWeight: '800' }}
           >
             {label}
           </Text>
         </>
       )}
-    </Pressable>
+    </Springy>
   );
 }
 

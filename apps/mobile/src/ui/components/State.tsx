@@ -4,6 +4,7 @@ import { ActivityIndicator, Animated, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import { colors, radii, spacing } from '../theme';
 import { PrimaryButton } from './Buttons';
+import { centred, RecordDisc, RecordSheen } from './Record';
 import { Text } from './Text';
 
 export function Loading({ label }: { label?: string }) {
@@ -43,7 +44,7 @@ export function SkeletonBlock({
         height,
         width,
         borderRadius: radius,
-        backgroundColor: colors.card,
+        backgroundColor: colors.glassStrong,
         opacity,
       }}
     />
@@ -114,22 +115,33 @@ export function EmptyState({
     >
       <View
         style={{
-          width: 72,
-          height: 72,
-          borderRadius: 36,
-          alignItems: 'center',
-          justifyContent: 'center',
-          backgroundColor: colors.card,
-          marginBottom: spacing.xs,
+          marginBottom: spacing.sm,
         }}
       >
-        <Ionicons name={icon} size={30} color={colors.textMuted} />
+        <RecordDisc size={132}>
+          <View
+            style={[
+              centred(132, 58),
+              {
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: colors.accent,
+              },
+            ]}
+          >
+            <Ionicons name={icon} size={26} color={colors.onAccent} />
+          </View>
+        </RecordDisc>
+        <RecordSheen size={132} />
       </View>
-      <Text variant="headline" align="center">
+      <Text
+        align="center"
+        style={{ fontSize: 23, lineHeight: 28, fontWeight: '900', letterSpacing: -0.7 }}
+      >
         {title}
       </Text>
       {message ? (
-        <Text variant="small" align="center" style={{ maxWidth: 300, lineHeight: 19 }}>
+        <Text align="center" color="textSecondary" style={{ maxWidth: 300, lineHeight: 20 }}>
           {message}
         </Text>
       ) : null}
@@ -178,7 +190,11 @@ export function ErrorState({
       >
         <Ionicons name="warning-outline" size={compact ? 22 : 28} color={colors.error} />
       </View>
-      <Text variant="bodyStrong" align="center">
+      <Text
+        variant={compact ? 'bodyLarge' : 'headline'}
+        align="center"
+        style={{ fontWeight: '800' }}
+      >
         {title}
       </Text>
       <Text variant="small" align="center" style={{ maxWidth: 320 }}>
@@ -198,7 +214,9 @@ export function ErrorState({
 }
 
 export function SectionError({ message, onRetry }: { message: string; onRetry?: () => void }) {
-  return <ErrorState compact title="Could not load this section" message={message} onRetry={onRetry} />;
+  return (
+    <ErrorState compact title="Could not load this section" message={message} onRetry={onRetry} />
+  );
 }
 
 export function Pill({
@@ -213,20 +231,24 @@ export function Pill({
       ? colors.accentSoft
       : tone === 'error'
         ? 'rgba(255, 91, 101, 0.13)'
-        : colors.card;
+        : colors.glassStrong;
   const color =
-    tone === 'accent' ? colors.accentBright : tone === 'error' ? colors.error : colors.textSecondary;
+    tone === 'accent'
+      ? colors.accentBright
+      : tone === 'error'
+        ? colors.error
+        : colors.textSecondary;
   return (
     <View
       style={{
         alignSelf: 'flex-start',
-        paddingHorizontal: 8,
+        paddingHorizontal: 9,
         paddingVertical: 3,
         borderRadius: radii.full,
         backgroundColor: background,
       }}
     >
-      <Text variant="micro" style={{ color, fontSize: 9 }}>
+      <Text variant="caption" style={{ color, fontWeight: '700' }}>
         {label}
       </Text>
     </View>

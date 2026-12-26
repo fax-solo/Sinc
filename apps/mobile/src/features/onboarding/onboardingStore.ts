@@ -65,6 +65,7 @@ function writeRecord(record: OnboardingRecord | null): void {
 const NON_LEGACY_STORAGE_KEYS: ReadonlySet<string> = new Set([
   STORAGE_KEYS.ONBOARDING,
   STORAGE_KEYS.TELEMETRY,
+  STORAGE_KEYS.YT_MATCHES,
 ]);
 
 export function listPersistedSincKeys(): string[] {

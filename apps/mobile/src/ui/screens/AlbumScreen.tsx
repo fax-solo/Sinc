@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { CollectionScaffold } from '../components/CollectionScaffold';
 
-import { IconButton } from '../components/Buttons';
+import { GlassButton } from '../components/Buttons';
 import { toast } from '../components/Overlays';
 
 import { musicApi } from '../../api/music';
@@ -93,11 +93,9 @@ export function AlbumScreen({
       isPlaying={playing}
       headerRight={
         album ? (
-          <IconButton
+          <GlassButton
             icon="share-outline"
             label="Share album"
-            size={38}
-            background="rgba(255,255,255,0.08)"
             onPress={() =>
               void shareEntity({
                 type: 'album',

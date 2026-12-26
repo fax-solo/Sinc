@@ -1,10 +1,10 @@
-import { useCallback, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { RefreshControl, View, useWindowDimensions } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
 import type { CanonicalPlaylist, CanonicalTrack } from '@sinc/shared';
-import { Screen } from '../components/Screen';
+import { Screen, SectionHeader } from '../components/Screen';
 import { Text } from '../components/Text';
 import { HomeSkeleton, EmptyState, ErrorState, ListSkeleton } from '../components/State';
 import { MediaCard, ArtistCard, SectionRail } from '../components/Cards';
@@ -13,7 +13,7 @@ import { HomeHero } from '../components/HomeHero';
 import { Rise, Springy } from '../components/Motion';
 import { SongRow } from '../components/SongRow';
 import { GlassButton } from '../components/Buttons';
-import { colors, pageGutter, radii, spacing } from '../theme';
+import { colors, pageGutter, spacing } from '../theme';
 import { useHomeFeed } from '../../features/home/useHomeFeed';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import { useDownloadsStore } from '../../services/library/downloadsStore';
@@ -92,42 +92,12 @@ function HomeSection({
 }) {
   return (
     <Rise delay={120 + Math.min(order, 4) * 70} style={{ marginBottom: 36 }}>
-      <View
-        style={{
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: spacing.md,
-          marginBottom: 14,
-        }}
-      >
-        <View style={{ flex: 1 }}>
-          <Text
-            accessibilityRole="header"
-            style={{ fontSize: 23, lineHeight: 28, fontWeight: '900', letterSpacing: -0.7 }}
-          >
-            {title}
-          </Text>
-          {subtitle ? <Text variant="small">{subtitle}</Text> : null}
-        </View>
-        {actionLabel && onAction ? (
-          <Springy
-            onPress={onAction}
-            label={`${actionLabel}, ${title}`}
-            hitSlop={8}
-            style={{
-              paddingHorizontal: 13,
-              paddingVertical: 7,
-              borderRadius: radii.full,
-              backgroundColor: 'rgba(255,255,255,0.09)',
-            }}
-          >
-            <Text variant="small" style={{ color: colors.text, fontWeight: '700' }}>
-              {actionLabel}
-            </Text>
-          </Springy>
-        ) : null}
-      </View>
+      <SectionHeader
+        title={title}
+        subtitle={subtitle}
+        actionLabel={actionLabel}
+        onAction={onAction}
+      />
       {children}
     </Rise>
   );
@@ -226,6 +196,13 @@ export function HomeScreen() {
   );
   const featuredTracks = featured.tracks;
   const featuredUri = featured.uri;
+  // The main song of Home is the likeliest first tap: have it ready.
+  const featuredFirst = featuredTracks[0];
+  useEffect(() => {
+    if (!focused || !featuredFirst) return;
+    const handle = setTimeout(() => playerService.warmUpcoming([featuredFirst]), 1_500);
+    return () => clearTimeout(handle);
+  }, [focused, featuredFirst]);
   const featuredFallback = featured.fallback;
   const featuredTitle =
     (featuredMix ? mixTitle(featuredMix.name) : undefined) ??
