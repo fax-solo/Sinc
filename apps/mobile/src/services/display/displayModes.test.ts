@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   availableRefreshRates,
   highestRefreshMode,
+  isModestDevice,
   modeForRefreshRate,
   modesAtResolution,
   sanitizeDisplayInfo,
   sanitizeModes,
+  wantsLightEffects,
 } from './displayModes';
 
 const modes = sanitizeModes([
@@ -14,6 +16,29 @@ const modes = sanitizeModes([
   { id: 3, width: 1080, height: 2400, refreshRate: 120 },
   { id: 4, width: 1440, height: 3200, refreshRate: 120 },
 ]);
+
+describe('light effects', () => {
+  it('knows an entry-level phone by its memory or its chip', () => {
+    // Galaxy A05: 4 or 6 GB with a Helio G85, and never marked as low-RAM.
+    expect(isModestDevice({ totalMemoryMb: 3_720, maxCpuMhz: 2_000 })).toBe(true);
+    expect(isModestDevice({ totalMemoryMb: 5_650, maxCpuMhz: 2_000 })).toBe(true);
+    expect(isModestDevice({ totalMemoryMb: 7_500, maxCpuMhz: 2_800 })).toBe(false);
+    expect(isModestDevice({ lowRamDevice: true })).toBe(true);
+    // Nothing readable is no reason to take effects away.
+    expect(isModestDevice({ totalMemoryMb: 0, maxCpuMhz: 0 })).toBe(false);
+    expect(isModestDevice(null)).toBe(false);
+  });
+
+  it('follows the choice, except in battery saver', () => {
+    const slow = { powerSaveMode: false, modestDevice: true };
+    const fast = { powerSaveMode: false, modestDevice: false };
+    expect(wantsLightEffects('auto', slow)).toBe(true);
+    expect(wantsLightEffects('auto', fast)).toBe(false);
+    expect(wantsLightEffects('light', fast)).toBe(true);
+    expect(wantsLightEffects('full', slow)).toBe(false);
+    expect(wantsLightEffects('full', { ...slow, powerSaveMode: true })).toBe(true);
+  });
+});
 
 describe('display mode selection', () => {
   it('keeps only well-formed, unique modes and sorts by refresh rate', () => {
@@ -80,6 +105,7 @@ describe('display mode selection', () => {
       modes: [],
       powerSaveMode: false,
       lowRamDevice: false,
+      modestDevice: false,
       thermalStatus: 0,
     });
 

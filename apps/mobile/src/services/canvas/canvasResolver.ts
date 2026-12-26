@@ -20,7 +20,8 @@ import {
   type AuthorizedCanvasSource,
 } from './canvasSources';
 
-export type CanvasSourceKind = 'local' | 'authorized' | 'online';
+/** `clip` is on the phone too, but only until the room is needed. */
+export type CanvasSourceKind = 'local' | 'clip' | 'authorized' | 'online';
 
 export type CanvasResolution =
   | {
@@ -36,7 +37,12 @@ export type CanvasResolution =
       provider?: string;
       authorization?: string;
     }
-  | { status: 'unavailable'; reason: string };
+  | {
+      status: 'unavailable';
+      reason: string;
+      /** Nobody answered (offline, slow, broken): worth asking again soon. */
+      retryable?: boolean;
+    };
 
 export interface CanvasResolverDeps {
   local: (key: string) => Promise<NativeCanvasAsset | null>;
@@ -95,12 +101,13 @@ export function defaultCanvasResolverDeps(): CanvasResolverDeps {
 
 /**
  * Resolves the best usable Canvas for a track. The `onlineEnabled` flag comes
- * from the user's settings; false still allows local/cached sources.
+ * from the user's settings; false still allows a stored Canvas, and saving one
+ * that is already known. A video is only streamed when that is allowed too.
  */
 export async function resolveCanvas(
   track: CanonicalTrack,
   deps: CanvasResolverDeps = defaultCanvasResolverDeps(),
-  opts: { onlineEnabled?: boolean; timeoutMs?: number } = {}
+  opts: { onlineEnabled?: boolean; timeoutMs?: number; purpose?: 'play' | 'save' } = {}
 ): Promise<CanvasResolution> {
   const key = canvasStorageKey(track);
   const timeoutMs = opts.timeoutMs ?? 3500;
@@ -112,7 +119,7 @@ export async function resolveCanvas(
     return {
       status: 'available',
       uri: local.localUri,
-      source: 'local',
+      source: local.kept === false ? 'clip' : 'local',
       offlineAvailable: true,
       ...(local.width !== undefined ? { width: local.width } : {}),
       ...(local.height !== undefined ? { height: local.height } : {}),
@@ -125,6 +132,14 @@ export async function resolveCanvas(
   // 2. Cached authorized source, still valid.
   let authorized = deps.authorizedSource(track);
   if (authorized && !canvasSourceIsValid(authorized, deps.now())) authorized = null;
+  if (authorized && opts.purpose !== 'save') {
+    if (opts.onlineEnabled === false) {
+      return { status: 'unavailable', reason: 'Online Canvas is off' };
+    }
+    if (!authorized.streamAllowed) {
+      return { status: 'unavailable', reason: 'This Canvas may only be played from a download' };
+    }
+  }
   if (authorized) {
     return {
       status: 'available',
@@ -138,17 +153,17 @@ export async function resolveCanvas(
 
   // 3. Optional online lookup. Guarded by the same exact-identity checks.
   if (opts.onlineEnabled !== false && deps.lookupOnline) {
+    let answered = false;
     const online = await withTimeout(
-      deps
-        .lookupOnline(track, timeoutMs)
-        .catch(() => null)
-        .then((source) => {
-          if (!source) return null;
-          if (!canvasSourceIsValid(source, deps.now())) return null;
-          if (source.trackId !== track.id) return null;
-          if (source.fingerprint !== canvasTrackFingerprint(track)) return null;
-          return source;
-        }),
+      deps.lookupOnline(track, timeoutMs).then((source) => {
+        answered = true;
+        if (!source) return null;
+        if (!canvasSourceIsValid(source, deps.now())) return null;
+        if (opts.purpose !== 'save' && !source.streamAllowed) return null;
+        if (source.trackId !== track.id) return null;
+        if (source.fingerprint !== canvasTrackFingerprint(track)) return null;
+        return source;
+      }),
       timeoutMs,
       null
     );
@@ -161,6 +176,9 @@ export async function resolveCanvas(
         provider: online.provider,
         authorization: online.authorization,
       };
+    }
+    if (!answered) {
+      return { status: 'unavailable', reason: 'Canvas lookup did not answer', retryable: true };
     }
   }
 

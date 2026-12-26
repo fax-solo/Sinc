@@ -19,6 +19,10 @@ import {
   isSameRecording,
   matchingSongs,
   NoDirectMatchError,
+  channelVideosAmong,
+  type ChannelVideo,
+  officialVideosAmong,
+  pictureOf,
   parseSongs,
   resetRefusals,
   resolveDirect,
@@ -319,13 +323,82 @@ describe('resolveDirect', () => {
     });
   });
 
-  it('asks for a new address when the audio server refuses the first', async () => {
+  const refused = () => new ProviderError('refused', 403, 'auth_required');
+
+  it('waits for a song the audio server refuses at first', async () => {
+    vi.useFakeTimers();
+    fetchJson
+      .mockResolvedValueOnce(searchAnswer(row('v1', 'BIRDS OF A FEATHER', details)))
+      .mockResolvedValueOnce(
+        playable({ itag: 140, url: 'https://a/1', mimeType: 'audio/mp4', contentLength: '1000' })
+      );
+    for (let index = 0; index < 2; index += 1) fetchText.mockRejectedValueOnce(refused());
+    const found = resolveDirect(wanted);
+    await vi.advanceTimersByTimeAsync(1300);
+    await expect(found).resolves.toMatchObject({ uri: 'https://a/1' });
+    expect(fetchText.mock.calls[0]?.[1]).toMatchObject({ headers: { Range: 'bytes=500-501' } });
+    vi.useRealTimers();
+  });
+
+  it('asks for a new address when waiting does not help', async () => {
+    vi.useFakeTimers();
     fetchJson
       .mockResolvedValueOnce(searchAnswer(row('v1', 'BIRDS OF A FEATHER', details)))
       .mockResolvedValueOnce(playable({ itag: 140, url: 'https://a/dead', mimeType: 'audio/mp4' }))
       .mockResolvedValueOnce(playable({ itag: 140, url: 'https://a/new', mimeType: 'audio/mp4' }));
-    fetchText.mockRejectedValueOnce(new ProviderError('refused', 403, 'auth_required'));
-    await expect(resolveDirect(wanted)).resolves.toMatchObject({ uri: 'https://a/new' });
+    for (let index = 0; index < 3; index += 1) fetchText.mockRejectedValueOnce(refused());
+    const found = resolveDirect(wanted);
+    await vi.runAllTimersAsync();
+    await expect(found).resolves.toMatchObject({ uri: 'https://a/new' });
+    vi.useRealTimers();
+  });
+
+  it('gives a refused song to the tool on the phone, quickly', async () => {
+    vi.useFakeTimers();
+    fetchText.mockRejectedValue(refused());
+    fetchJson.mockImplementation(async (url: string) =>
+      url.includes('/player')
+        ? playable({ itag: 140, url: 'https://a/1', mimeType: 'audio/mp4' })
+        : searchAnswer(row('v1', 'BIRDS OF A FEATHER', details))
+    );
+    const found = expect(resolveDirect(wanted)).rejects.toThrow('refused');
+    await vi.advanceTimersByTimeAsync(2000);
+    await found;
+    vi.useRealTimers();
+  });
+
+  it('plays the official video instead in the browser', async () => {
+    vi.useFakeTimers();
+    fetchText.mockImplementation(async (url: string) => {
+      if (url === 'https://a/song') throw refused();
+      return '';
+    });
+    fetchJson.mockImplementation(async (url: string, init: { body: string }) => {
+      const body = JSON.parse(init.body) as { videoId?: string; params?: string };
+      if (url.includes('/player')) {
+        const kind = body.videoId === 'video' ? 'video' : 'song';
+        return playable({ itag: 140, url: `https://a/${kind}`, mimeType: 'audio/mp4' });
+      }
+      const id = body.params === 'EgWKAQIQAWoKEAkQChAFEAMQBA==' ? 'video' : 'song';
+      return searchAnswer(row(id, 'BIRDS OF A FEATHER', details));
+    });
+    const found = resolveDirect(wanted, undefined, { videos: true });
+    await vi.runAllTimersAsync();
+    await expect(found).resolves.toMatchObject({ uri: 'https://a/video' });
+    vi.useRealTimers();
+  });
+
+  it('stops waiting as soon as the song is skipped', async () => {
+    fetchJson
+      .mockResolvedValueOnce(searchAnswer(row('v1', 'BIRDS OF A FEATHER', details)))
+      .mockResolvedValueOnce(playable({ itag: 140, url: 'https://a/1', mimeType: 'audio/mp4' }));
+    fetchText.mockRejectedValue(refused());
+    const skip = new AbortController();
+    const found = expect(resolveDirect(wanted, skip.signal)).rejects.toBeDefined();
+    await vi.waitFor(() => expect(fetchText).toHaveBeenCalled());
+    skip.abort();
+    await found;
+    expect(fetchText.mock.calls.length).toBeLessThan(3);
   });
 
   it('keeps an address whose check merely timed out', async () => {
@@ -392,5 +465,150 @@ describe('resolveDirect', () => {
     );
     await expect(resolveDirect(wanted)).resolves.toMatchObject({ uri: 'https://a/140' });
     vi.useRealTimers();
+  });
+});
+
+describe('officialVideosAmong', () => {
+  const video = (artists: string, title: string, seconds = 231, extra = {}) =>
+    song(artists, title, seconds, { official: true, album: '1.1B views', ...extra });
+  const levitating = track('Dua Lipa', 'Levitating', 203);
+
+  it('takes the official video, whatever its length', () => {
+    const videos = [
+      video('Dua Lipa', 'New Rules'),
+      video('Dua Lipa', 'Levitating (feat. DaBaby)', 290),
+    ];
+    expect(officialVideosAmong(levitating, videos)).toEqual(['Dua Lipa-Levitating (feat. DaBaby)']);
+  });
+
+  it('uses the same video for a remaster', () => {
+    const videos = [video('Queen', 'Bohemian Rhapsody', 360)];
+    for (const label of [' (Remastered 2011)', ' - 2011 Remaster', ' - Remastered 2011']) {
+      const song = track('Queen', `Bohemian Rhapsody${label}`, 354);
+      expect(officialVideosAmong(song, videos)).toEqual(['Queen-Bohemian Rhapsody']);
+    }
+  });
+
+  it('reads titles that name the artist and the kind of video', () => {
+    const title = 'Dua Lipa - Levitating (Official Music Video)';
+    expect(officialVideosAmong(levitating, [video('Dua Lipa', title)])).toEqual([
+      `Dua Lipa-${title}`,
+    ]);
+  });
+
+  it('takes no upload by others, other song, lyric video or film', () => {
+    const videos = [
+      video('Dua Lipa', 'Levitating', 231, { official: undefined }),
+      video('The Moonies', 'Levitating'),
+      video('IMY2', 'Dua Lipa - Levitating'),
+      video('Dua Lipa', 'Levitating (Lyric Video)'),
+      video('Dua Lipa', 'Levitating (Official Audio)'),
+      video('Dua Lipa', 'Levitating', 3600),
+    ];
+    for (const entry of videos) expect(officialVideosAmong(levitating, [entry])).toEqual([]);
+  });
+
+  it("prefers the exact recording, and uses the song's video for its other versions", () => {
+    const videos = [video('Dua Lipa', 'Levitating (Remix)'), video('Dua Lipa', 'Levitating')];
+    const slowed = track('Dua Lipa', 'Levitating - Slowed', 240);
+    expect(officialVideosAmong(levitating, videos)[0]).toBe('Dua Lipa-Levitating');
+    expect(officialVideosAmong(slowed, videos)).toHaveLength(2);
+  });
+
+  it('knows an official video by the mark YouTube gives it', () => {
+    const marked = (type: string) => {
+      const plain = row('id', 'Levitating', ['Dua Lipa', ' • ', '1.1B views', ' • ', '3:51']);
+      const watchEndpoint = {
+        watchEndpointMusicSupportedConfigs: { watchEndpointMusicConfig: { musicVideoType: type } },
+      };
+      const musicPlayButtonRenderer = { playNavigationEndpoint: { watchEndpoint } };
+      Object.assign(plain.musicResponsiveListItemRenderer, {
+        overlay: { musicItemThumbnailOverlayRenderer: { content: { musicPlayButtonRenderer } } },
+      });
+      return parseSongs(searchAnswer(plain))[0]?.official;
+    };
+    expect(marked('MUSIC_VIDEO_TYPE_OMV')).toBe(true);
+    expect(marked('MUSIC_VIDEO_TYPE_UGC')).toBeUndefined();
+  });
+});
+
+describe('channelVideosAmong', () => {
+  const upload = (title: string, channel: string, artistChannel = true): ChannelVideo => ({
+    videoId: title,
+    title,
+    channel,
+    artistChannel,
+    durationSeconds: 240,
+  });
+
+  it("takes the official video first, then live ones, from the artist's channel only", () => {
+    const luther = track('Kendrick Lamar', 'luther', 178);
+    const videos = [
+      upload('Kendrick Lamar - luther (Official Audio)', 'Kendrick Lamar'),
+      upload('Kendrick Lamar, SZA - luther (Live)', 'Kendrick Lamar'),
+      upload('Kendrick Lamar - luther (Official Music Video)', 'raazuh', false),
+      upload('Kendrick Lamar - Not Like Us', 'Kendrick Lamar'),
+      upload('Kendrick Lamar, SZA - luther (Official Video)', 'Kendrick Lamar'),
+    ];
+    expect(channelVideosAmong(luther, videos)).toEqual([
+      'Kendrick Lamar, SZA - luther (Official Video)',
+      'Kendrick Lamar, SZA - luther (Live)',
+    ]);
+  });
+
+  it('reads a channel named in two alphabets', () => {
+    const wanted = track('Wegz', 'ElBakht', 207);
+    expect(channelVideosAmong(wanted, [upload('Wegz - ElBakht', 'Wegz - ويجز')])).toHaveLength(1);
+  });
+});
+
+describe('pictureOf', () => {
+  const answer = (averageBitrate: number) => {
+    resetRefusals();
+    fetchJson.mockImplementation(async (url: string) =>
+      url.includes('/player')
+        ? playable({ itag: 136, url: 'https://v/136', averageBitrate })
+        : searchAnswer()
+    );
+  };
+
+  it('shows no upload whose picture never moves', async () => {
+    answer(30_000);
+    expect(await pictureOf('still')).toBeNull();
+    answer(900_000);
+    expect((await pictureOf('moving'))?.url).toBe('https://v/136');
+  });
+
+  it('waits for a video that is not ready, with the same address', async () => {
+    vi.useFakeTimers();
+    answer(900_000);
+    const refused = new ProviderError('refused', 403, 'auth_required');
+    fetchText.mockReset().mockRejectedValue(refused);
+    const quick = expect(pictureOf('cold')).rejects.toThrow('yet');
+    await vi.runAllTimersAsync();
+    await quick;
+    expect(fetchText).toHaveBeenCalledTimes(2);
+    fetchJson.mockClear();
+    fetchText.mockReset().mockResolvedValue('');
+    for (let index = 0; index < 4; index += 1) fetchText.mockRejectedValueOnce(refused);
+    const patient = pictureOf('cold', undefined, { patient: true });
+    await vi.runAllTimersAsync();
+    expect(await patient).not.toBeNull();
+    expect(fetchText).toHaveBeenCalledTimes(5);
+    expect(fetchJson).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
+  it('does not take an age limit for a refusal', async () => {
+    answer(900_000);
+    const usual = fetchJson.getMockImplementation();
+    fetchJson.mockImplementation(async (url: string) =>
+      url.includes('/player')
+        ? { playabilityStatus: { status: 'LOGIN_REQUIRED', reason: 'Sign in to confirm your age' } }
+        : searchAnswer()
+    );
+    for (let index = 0; index < 4; index += 1) expect(await pictureOf('adult')).toBeNull();
+    if (usual) fetchJson.mockImplementation(usual);
+    expect(await pictureOf('moving')).not.toBeNull();
   });
 });

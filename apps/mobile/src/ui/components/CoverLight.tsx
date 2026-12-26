@@ -3,6 +3,7 @@ import { Animated, Image, StyleSheet, View, type StyleProp, type ViewStyle } fro
 import LinearGradient from 'react-native-linear-gradient';
 import { artworkUrl } from '../../api/artwork';
 import { useProfileStore } from '../../features/profile/profileStore';
+import { useLightEffects } from '../../hooks/useLightEffects';
 import { useCalmMotion } from '../../hooks/useReduceMotion';
 import { colors } from '../theme';
 
@@ -35,7 +36,9 @@ export const CoverLight = memo(function CoverLight({
   style?: StyleProp<ViewStyle>;
 }) {
   const dynamicColor = useProfileStore((state) => state.dynamicColor);
-  const calm = useCalmMotion();
+  // The cross-fade paints two lights over each other for a second.
+  const light = useLightEffects();
+  const calm = useCalmMotion() || light;
   const current = dynamicColor ? artworkUrl(uri) : undefined;
   const [previous, setPrevious] = useState<string | undefined>(undefined);
   const [fade] = useState(() => new Animated.Value(1));

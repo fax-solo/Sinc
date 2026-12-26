@@ -17,10 +17,9 @@ import type {
 import {
   BACKGROUND_BLUR_RADIUS,
   artworkFallbackMode,
-  backgroundAllowsCanvas,
 } from '../../../services/lyrics/lyricsPreferences';
-import { useDevicePerformance } from '../../../services/display/devicePerformance';
-import { CanvasVideo } from './CanvasVideo';
+import { useLightEffects } from '../../../hooks/useLightEffects';
+import { CanvasLayer } from '../../canvas/CanvasLayer';
 
 export interface LyricsBackdropProps {
   artworkUrl?: string;
@@ -31,12 +30,22 @@ export interface LyricsBackdropProps {
   active?: boolean;
   /** Authorized Canvas for this exact recording, when one resolved. */
   canvasUri?: string | null;
-  /** Whether the Canvas may decode right now (focus + foreground). */
-  canvasActive?: boolean;
+  /** The Canvas moves with the music and rests when it is paused. */
+  canvasPlaying?: boolean;
   /** Cinematic navy treatment used by the two-column lyrics experience. */
   cinematic?: boolean;
-  onCanvasError?: (message: string) => void;
+  onCanvasError?: (message?: string) => void;
+  onCanvasShowing?: (showing: boolean) => void;
 }
+
+/** Even enough to read a line anywhere, light enough to see the video. */
+const CANVAS_SHADE = ['rgba(4,7,6,0.6)', 'rgba(4,7,6,0.42)', 'rgba(4,7,6,0.5)', 'rgba(4,7,6,0.9)'];
+const CANVAS_SHADE_AT = [0, 0.22, 0.62, 1];
+/** The blur's faded edges stay outside the screen. */
+const ARTWORK_BLEED = 80;
+/** Radius used on the small picture, whatever the setting asks for. */
+const SMALL_BLUR = 9;
+const noop = () => undefined;
 
 export const LyricsBackdrop = memo(function LyricsBackdrop({
   artworkUrl,
@@ -44,26 +53,22 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
   blur,
   reduceMotion,
   active = true,
-  canvasUri,
-  canvasActive = active,
+  canvasUri = null,
+  canvasPlaying = false,
   cinematic = false,
-  onCanvasError,
+  onCanvasError = noop,
+  onCanvasShowing,
 }: LyricsBackdropProps) {
   const drift = useRef(new Animated.Value(0)).current;
   const artworkFade = useRef(new Animated.Value(1)).current;
   const { width, height } = useWindowDimensions();
-  const { powerSaveMode, lowRamDevice } = useDevicePerformance();
   // Battery saver / low-RAM: keep the identity but shed the expensive layers -
   // the animated blob loop degrades to the static gradient and the artwork blur
   // is capped at the soft radius.
-  const reduceEffects = powerSaveMode || lowRamDevice;
-  // Canvas modes are a source preference on top of the artwork treatment.
-  // Gradient/solid/animated are explicit non-Canvas choices.
-  const wantsCanvas = backgroundAllowsCanvas(mode);
+  const reduceEffects = useLightEffects();
   const fallbackMode = artworkFallbackMode(mode);
   const effectiveMode: LyricsBackgroundMode =
     reduceEffects && fallbackMode === 'animated' ? 'gradient' : fallbackMode;
-  const showCanvas = wantsCanvas && !reduceEffects && Boolean(canvasUri);
 
   useEffect(() => {
     if (effectiveMode !== 'animated' || reduceMotion || !active) {
@@ -100,19 +105,20 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
   const blurRadius = reduceEffects
     ? Math.min(BACKGROUND_BLUR_RADIUS[blur], BACKGROUND_BLUR_RADIUS.soft)
     : BACKGROUND_BLUR_RADIUS[blur];
+  // Blur a small picture and enlarge it: it looks the same, and the phone has a
+  // fraction of the pixels to blur whenever the song changes.
+  const shrink = Math.max(1, blurRadius / SMALL_BLUR);
+  const artworkWidth = (width + ARTWORK_BLEED * 2) / shrink;
+  const artworkHeight = (height + ARTWORK_BLEED * 2) / shrink;
   const showArtwork = Boolean(artworkUrl) && effectiveMode !== 'solid';
   const artworkOpacity =
     effectiveMode === 'artwork'
       ? cinematic
-        ? showCanvas
-          ? 0.2
-          : 0.42
+        ? 0.42
         : 0.7
       : effectiveMode === 'animated'
         ? 0.45
-        : showCanvas
-          ? 0.22
-          : 0.18;
+        : 0.18;
 
   return (
     <View pointerEvents="none" style={StyleSheet.absoluteFillObject}>
@@ -127,22 +133,21 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
         <Animated.View style={[styles.artworkWrap, { opacity: artworkFade }]}>
           <Image
             source={{ uri: artworkUrl }}
-            blurRadius={blurRadius}
+            blurRadius={blurRadius / shrink}
             resizeMethod="resize"
             resizeMode="cover"
             fadeDuration={0}
-            style={[styles.artwork, { opacity: artworkOpacity }]}
+            style={{
+              position: 'absolute',
+              width: artworkWidth,
+              height: artworkHeight,
+              left: (width - artworkWidth) / 2,
+              top: (height - artworkHeight) / 2,
+              opacity: artworkOpacity,
+              transform: [{ scale: shrink * 1.15 }],
+            }}
           />
         </Animated.View>
-      ) : null}
-
-      {showCanvas && canvasUri ? (
-        <CanvasVideo
-          uri={canvasUri}
-          active={canvasActive}
-          style={StyleSheet.absoluteFillObject}
-          onError={onCanvasError}
-        />
       ) : null}
 
       {effectiveMode === 'gradient' ? (
@@ -235,6 +240,20 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
         locations={effectiveMode === 'solid' ? [0, 1] : [0, 0.48, 1]}
         style={StyleSheet.absoluteFillObject}
       />
+
+      {/* Above the artwork's tint and shade: a Canvas brings its own colors. */}
+      <CanvasLayer
+        uri={canvasUri}
+        playing={canvasPlaying}
+        onError={onCanvasError}
+        onShowing={onCanvasShowing}
+      >
+        <LinearGradient
+          colors={CANVAS_SHADE}
+          locations={CANVAS_SHADE_AT}
+          style={StyleSheet.absoluteFillObject}
+        />
+      </CanvasLayer>
     </View>
   );
 });
@@ -242,14 +261,6 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
 const styles = StyleSheet.create({
   artworkWrap: {
     ...StyleSheet.absoluteFillObject,
-  },
-  artwork: {
-    position: 'absolute',
-    top: -80,
-    left: -80,
-    right: -80,
-    bottom: -80,
-    transform: [{ scale: 1.15 }],
   },
   blob: {
     position: 'absolute',

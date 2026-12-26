@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { ComponentProps } from 'react';
 import { ActivityIndicator, Animated, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
+import { useLightEffects } from '../../hooks/useLightEffects';
 import { colors, radii, spacing } from '../theme';
 import { PrimaryButton } from './Buttons';
 import { centred, RecordDisc, RecordSheen } from './Record';
@@ -25,9 +26,15 @@ export function SkeletonBlock({
   width?: number | `${number}%`;
   radius?: number;
 }) {
+  const light = useLightEffects();
   const [opacity] = useState(() => new Animated.Value(0.42));
 
   useEffect(() => {
+    // Twenty pulsing blocks at the very moment the page is being loaded.
+    if (light) {
+      opacity.setValue(0.6);
+      return;
+    }
     const pulse = Animated.loop(
       Animated.sequence([
         Animated.timing(opacity, { toValue: 0.78, duration: 750, useNativeDriver: true }),
@@ -36,7 +43,7 @@ export function SkeletonBlock({
     );
     pulse.start();
     return () => pulse.stop();
-  }, [opacity]);
+  }, [light, opacity]);
 
   return (
     <Animated.View

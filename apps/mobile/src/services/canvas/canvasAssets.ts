@@ -96,6 +96,8 @@ export async function ensureCanvasOffline(
     resolverDeps?: CanvasResolverDeps;
     onlineEnabled?: boolean;
     timeoutMs?: number;
+    /** Where to look when the song has no authorized Canvas. */
+    musicVideo?: (track: CanonicalTrack) => Promise<{ uri: string; sizeBytes?: number } | null>;
   } = {}
 ): Promise<CanvasAssetResult> {
   let resolution;
@@ -103,12 +105,27 @@ export async function ensureCanvasOffline(
     resolution = await resolveCanvas(track, opts.resolverDeps, {
       onlineEnabled: opts.onlineEnabled,
       timeoutMs: opts.timeoutMs,
+      purpose: 'save',
     });
   } catch {
     return { state: 'failed', reason: 'Canvas lookup failed' };
   }
+  const videoAllowed = opts.musicVideo && opts.onlineEnabled !== false;
+  const fromVideo = resolution.status === 'available' ? resolution.source === 'clip' : videoAllowed;
+  if (fromVideo && opts.musicVideo) {
+    try {
+      const clip = await opts.musicVideo(track);
+      if (!clip) return { state: 'unavailable', reason: 'No music video found for this song' };
+      return { state: 'downloaded', ...clip, provider: 'music video' };
+    } catch {
+      return { state: 'failed', reason: 'The music video could not be fetched right now' };
+    }
+  }
   if (resolution.status !== 'available') {
-    return { state: 'unavailable', reason: resolution.reason };
+    return {
+      state: resolution.retryable ? 'failed' : 'unavailable',
+      reason: resolution.reason,
+    };
   }
   if (resolution.source === 'local') {
     return {

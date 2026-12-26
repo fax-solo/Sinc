@@ -68,7 +68,15 @@ function sincHttpProxy() {
             raw += chunk;
             if (raw.length > MAX_BODY_BYTES) return fail(413, 'Request too large');
           }
-          const { url, userAgent, accept, timeoutMs, headers, body: requestBody } = JSON.parse(raw);
+          const {
+            url,
+            userAgent,
+            accept,
+            timeoutMs,
+            headers,
+            binary,
+            body: requestBody,
+          } = JSON.parse(raw);
           if (!/^https?:$/.test(new URL(url).protocol)) return fail(400, 'Unsupported URL');
           const isPost = typeof requestBody === 'string';
           const upstream = await fetch(url, {
@@ -82,7 +90,9 @@ function sincHttpProxy() {
             },
             signal: AbortSignal.timeout(Math.min(Math.max(timeoutMs ?? 10_000, 1_000), 120_000)),
           });
-          const body = await upstream.text();
+          const body = binary
+            ? Buffer.from(await upstream.arrayBuffer()).toString('base64')
+            : await upstream.text();
           res.setHeader('Content-Type', 'application/json');
           res.end(
             JSON.stringify({

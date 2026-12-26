@@ -17,6 +17,11 @@ export function fadeFor(distance: number): number {
   return distance < 0 ? base * 0.86 : base;
 }
 
+/** Over a moving picture the far lines need more light to stay readable. */
+export function fadeOnVideo(fade: number): number {
+  return 0.4 + 0.5 * fade;
+}
+
 export interface LyricRowProps {
   line: LyricLine;
   index: number;
@@ -31,10 +36,18 @@ export interface LyricRowProps {
   experimental?: boolean;
   /** Cinematic landscape layout: larger type, blue-gray neighbours. */
   cinematic?: boolean;
+  /** A Canvas is playing behind the lyrics. */
+  onVideo?: boolean;
   onSeek: (timeMs: number) => void;
   onShare: (text: string) => void;
   onLayout: (index: number, y: number) => void;
 }
+
+const VIDEO_TEXT_SHADOW = {
+  textShadowColor: 'rgba(0,0,0,0.45)',
+  textShadowOffset: { width: 0, height: 1 },
+  textShadowRadius: 6,
+};
 
 export const LyricRow = memo(function LyricRow({
   line,
@@ -48,6 +61,7 @@ export const LyricRow = memo(function LyricRow({
   showRomanization,
   experimental = false,
   cinematic = false,
+  onVideo = false,
   onSeek,
   onShare,
   onLayout,
@@ -56,14 +70,16 @@ export const LyricRow = memo(function LyricRow({
   const fontSize =
     (cinematic ? (backing ? 22 : 28) : experimental ? (backing ? 16 : 20) : backing ? 17 : 23) *
     fontScale;
-  const opacity = cinematic
+  const fade = cinematic
     ? cinematicFadeFor(distance) * (backing ? 0.75 : 1)
     : fadeFor(distance) * (backing ? 0.7 : 1) * (experimental ? 0.82 : 1);
+  const opacity = onVideo ? fadeOnVideo(fade) : fade;
   const displayText = line.text || '♪';
   const backgroundText = (line.background ?? []).map((word) => word.text).join('');
-  const primaryColor = cinematic
-    ? `rgba(143,163,184,${opacity.toFixed(3)})`
-    : `rgba(255,255,255,${opacity.toFixed(3)})`;
+  const primaryColor =
+    cinematic && !onVideo
+      ? `rgba(143,163,184,${opacity.toFixed(3)})`
+      : `rgba(255,255,255,${opacity.toFixed(3)})`;
 
   return (
     <Pressable
@@ -85,6 +101,7 @@ export const LyricRow = memo(function LyricRow({
           ...((experimental || cinematic) && !isShapingSensitive(displayText)
             ? { letterSpacing: -0.2 }
             : {}),
+          ...(onVideo ? VIDEO_TEXT_SHADOW : {}),
           ...(fontFamily ? { fontFamily } : {}),
         }}
       >

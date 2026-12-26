@@ -10,6 +10,7 @@ import type {
   CanonicalTrack,
 } from '@sinc/shared';
 import { formatCompactNumber, normalizeText, splitTitleCredits } from '@sinc/shared';
+import { useVisiblePlayer } from '../../hooks/useVisiblePlayer';
 import { PageTitle, Screen, SectionHeader } from '../components/Screen';
 import { Text } from '../components/Text';
 import { Field, SearchInput, FilterChip } from '../components/Fields';
@@ -34,7 +35,6 @@ import type { SearchType } from '../../api/music';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import { useDownloadsStore } from '../../services/library/downloadsStore';
 import { usePersonalizationStore } from '../../services/local/personalizationStore';
-import { usePlayerStore } from '../../services/player/playerStore';
 import { playerService } from '../../services/player/PlayerService';
 import { openSongMenu } from '../songMenu/songMenuStore';
 import { parseSpotifyUrl, openSpotifyUrl } from '../../services/providers/spotifyUrl';
@@ -193,8 +193,8 @@ export function SearchScreen() {
   const thumbsDown = useLibraryStore((state) => state.thumbsDown);
   const hiddenTrackIds = useLibraryStore((state) => state.hiddenTrackIds);
   const hiddenArtistNames = useLibraryStore((state) => state.hiddenArtistNames);
-  const currentTrack = usePlayerStore((state) => state.queue[state.currentIndex] ?? null);
-  const playing = usePlayerStore((state) => state.status === 'playing');
+  const currentTrack = useVisiblePlayer((state) => state.queue[state.currentIndex] ?? null);
+  const playing = useVisiblePlayer((state) => state.status === 'playing');
 
   const downloadedTracks = useMemo(
     () => downloads.filter((record) => record.phase === 'completed').map((record) => record.track),

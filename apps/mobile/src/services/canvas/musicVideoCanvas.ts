@@ -1,0 +1,222 @@
+/**
+ * The song's own music video as its Canvas: a short, silent piece from the
+ * middle. This is not an authorized Canvas (see canvasSources.ts); it comes from
+ * YouTube, like the audio, and only from a video on the artist's own channel, or
+ * from Apple's catalog when YouTube has none or does not answer.
+ * The phone cuts out the piece once and then plays the file.
+ */
+import type { CanonicalTrack } from '@sinc/shared';
+import { storage, STORAGE_KEYS } from '../../utils/storage';
+import { nativeBridge } from '../native';
+import {
+  findChannelVideos,
+  findOfficialVideos,
+  pictureOf,
+  PictureNotReadyError,
+  type VideoPicture,
+} from '../providers/ytmusic';
+import { applePicture, findAppleVideo, isAppleVideo } from './appleVideo';
+import { forgetCanvas } from './canvasMemory';
+import { canvasStorageKey } from './canvasIdentity';
+
+const LOOP_MS = 12_000;
+/** Apple's previews are sharper and three times as heavy. */
+const APPLE_LOOP_MS = 8_000;
+/** Past the intro, usually around the first chorus. */
+const LOOP_FROM = 0.35;
+/** Videos do appear later, so "there is none" is not forever. */
+const NONE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** Raise this when songs without a video deserve another look. */
+const SEARCH_RULES = 3;
+const MAX_REMEMBERED = 500;
+/** Videos of one search tried before moving on. */
+const MAX_TRIED = 2;
+
+export interface MusicVideoClip {
+  uri: string;
+  sizeBytes?: number;
+}
+
+/** The video is a YouTube id or the address of an Apple preview. */
+type Remembered = [trackId: string, videoId: string | null, at: number, rules?: number];
+
+function remembered(): Remembered[] {
+  const saved = storage.getObject<Remembered[]>(STORAGE_KEYS.YT_CLIPS);
+  return Array.isArray(saved) ? saved : [];
+}
+
+function remember(trackId: string, videoId: string | null): void {
+  const rest = remembered().filter(([id]) => id !== trackId);
+  storage.setObject(
+    STORAGE_KEYS.YT_CLIPS,
+    [...rest, [trackId, videoId, Date.now(), SEARCH_RULES]].slice(-MAX_REMEMBERED)
+  );
+}
+
+/** The first video of the song that shows something, remembered for next time. */
+async function pictureFor(track: CanonicalTrack): Promise<VideoPicture | null> {
+  const known = remembered().find(([id]) => id === track.id);
+  if (known && known[1] === null) {
+    if (known[3] === SEARCH_RULES && Date.now() - known[2] < NONE_TTL_MS) return null;
+  } else if (known?.[1]) {
+    if (isAppleVideo(known[1])) return applePicture(known[1]);
+    const picture = await pictureOf(known[1], undefined, { patient: true }).catch(() => null);
+    if (picture) return picture;
+  }
+  const tried = new Set([known?.[1]]);
+  /** The first video its server did not give out yet. */
+  let notReady: string | null = null;
+  const onYouTube = (search: typeof findOfficialVideos) => async () => {
+    for (const videoId of (await search(track)).slice(0, MAX_TRIED)) {
+      if (tried.has(videoId)) continue;
+      tried.add(videoId);
+      const picture = await pictureOf(videoId).catch((error: unknown) => {
+        if (error instanceof PictureNotReadyError) notReady ??= videoId;
+        throw error;
+      });
+      if (picture) return { video: videoId, picture };
+    }
+    return null;
+  };
+  const onApple = async () => {
+    const url = await findAppleVideo(track);
+    return url ? { video: url, picture: applePicture(url) } : null;
+  };
+  const onceReady = async () => {
+    if (!notReady) return null;
+    const picture = await pictureOf(notReady, undefined, { patient: true });
+    return picture ? { video: notReady, picture } : null;
+  };
+  let unanswered: unknown = null;
+  // Official videos first; the artist's channel is mostly live performances.
+  for (const look of [
+    onYouTube(findOfficialVideos),
+    // Quicker than waiting for a video that is not ready.
+    onApple,
+    onceReady,
+    onYouTube(findChannelVideos),
+  ]) {
+    try {
+      const found = await look();
+      if (!found) continue;
+      remember(track.id, found.video);
+      return found.picture;
+    } catch (error) {
+      unanswered = error;
+    }
+  }
+  // Only when everybody answered does "none" mean none.
+  if (unanswered) throw unanswered;
+  remember(track.id, null);
+  return null;
+}
+
+const isApple = (picture: VideoPicture): boolean =>
+  /^https:\/\/[^/]+\.apple\.com\//.test(picture.url);
+
+/** An Apple preview that no longer plays has to be looked up again. */
+function forgetAddress(url: string): void {
+  const all = remembered();
+  const kept = all.filter(([, video]) => video !== url);
+  if (kept.length < all.length) storage.setObject(STORAGE_KEYS.YT_CLIPS, kept);
+}
+
+export function loopWindow(
+  durationSeconds: number,
+  loopMs = LOOP_MS
+): { startMs: number; endMs: number } {
+  const total = durationSeconds * 1000;
+  const startMs = Math.round(Math.max(0, Math.min(total * LOOP_FROM, total - loopMs)));
+  return { startMs, endMs: Math.round(Math.min(total, startMs + loopMs)) };
+}
+
+/** The browser keeps the piece in memory, or repeats a part of the online video. */
+const streamed = new Map<string, MusicVideoClip>();
+const inFlight = new Map<string, Promise<MusicVideoClip | null>>();
+
+const MAX_PIECES = 30;
+
+function release(key: string): void {
+  const uri = streamed.get(key)?.uri;
+  streamed.delete(key);
+  if (uri?.startsWith('blob:')) URL.revokeObjectURL(uri.split('#')[0] ?? '');
+}
+
+function dropOldPieces(): void {
+  const oldest = streamed.keys().next().value;
+  if (streamed.size <= MAX_PIECES || oldest === undefined) return;
+  release(oldest);
+  forgetCanvas(oldest);
+}
+
+async function makeClip(track: CanonicalTrack, key: string): Promise<MusicVideoClip | null> {
+  const canvas = nativeBridge.canvas;
+  const onPhone = canvas.available();
+  const ready = onPhone ? await canvas.local(key) : null;
+  if (ready) return { uri: ready.localUri, sizeBytes: ready.sizeBytes };
+
+  const picture = await pictureFor(track);
+  if (!picture) return null;
+  const { startMs, endMs } = loopWindow(
+    picture.durationSeconds,
+    isApple(picture) ? APPLE_LOOP_MS : LOOP_MS
+  );
+  if (onPhone) {
+    const file = await canvas
+      .clip(picture.url, picture.userAgent, key, startMs, endMs - startMs)
+      .catch((error: unknown) => {
+        forgetAddress(picture.url);
+        throw error;
+      });
+    return { uri: file.localUri, sizeBytes: file.sizeBytes };
+  }
+  const piece = await canvas
+    .piece?.(picture.url, picture.userAgent, startMs / 1000, (endMs - startMs) / 1000)
+    .catch(() => null);
+  const clip = piece ?? { uri: `${picture.url}#t=${startMs / 1000},${endMs / 1000}` };
+  streamed.set(key, clip);
+  dropOldPieces();
+  return clip;
+}
+
+/**
+ * Null when the song has no official video. Throws when nobody could tell
+ * (offline, YouTube refused): worth another try later. Pages asking for the same
+ * song at once share the work.
+ */
+export function musicVideoClip(track: CanonicalTrack): Promise<MusicVideoClip | null> {
+  const key = canvasStorageKey(track);
+  const done = streamed.get(key);
+  if (done) return Promise.resolve(done);
+  const running = inFlight.get(key);
+  if (running) return running;
+  const work = makeClip(track, key).finally(() => inFlight.delete(key));
+  inFlight.set(key, work);
+  return work;
+}
+
+/** Already asked for, or found before: no reason to hold back. */
+export function musicVideoUnderway(track: CanonicalTrack): boolean {
+  const key = canvasStorageKey(track);
+  return (
+    streamed.has(key) ||
+    inFlight.has(key) ||
+    remembered().some(([id, videoId]) => id === track.id && videoId !== null)
+  );
+}
+
+/** The same, stored with the download instead of only for a while. */
+export async function keepMusicVideoClip(track: CanonicalTrack): Promise<MusicVideoClip | null> {
+  // A build without video storage has nowhere to keep it.
+  if (!nativeBridge.canvas?.available() || !(await musicVideoClip(track))) return null;
+  const file = await nativeBridge.canvas.keep(canvasStorageKey(track));
+  if (!file) throw new Error('The clip could not be saved');
+  return { uri: file.localUri, sizeBytes: file.sizeBytes };
+}
+
+/** An online address stops working after some hours: get a new one next time. */
+export function forgetStreamedClip(key: string): void {
+  const address = streamed.get(key)?.uri.split('#')[0];
+  if (address) forgetAddress(address);
+  release(key);
+}

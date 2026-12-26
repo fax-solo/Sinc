@@ -4,6 +4,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation } from '@react-navigation/native';
+import { LIST_PACE } from '../components/listPace';
+import { useVisiblePlayer } from '../../hooks/useVisiblePlayer';
 import { PageHeader, Screen, SectionHeader } from '../components/Screen';
 import { Text } from '../components/Text';
 import { Artwork } from '../components/Artwork';
@@ -26,11 +28,11 @@ import type { RootStackParamList } from '../../app/navigation/types';
 export function QueueScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const insets = useSafeAreaInsets();
-  const queue = usePlayerStore((state) => state.queue);
-  const currentIndex = usePlayerStore((state) => state.currentIndex);
-  const status = usePlayerStore((state) => state.status);
-  const shuffle = usePlayerStore((state) => state.shuffle);
-  const current = usePlayerStore(selectCurrentTrack);
+  const queue = useVisiblePlayer((state) => state.queue);
+  const currentIndex = useVisiblePlayer((state) => state.currentIndex);
+  const status = useVisiblePlayer((state) => state.status);
+  const shuffle = useVisiblePlayer((state) => state.shuffle);
+  const current = useVisiblePlayer(selectCurrentTrack);
   const addPlaylist = useLibraryStore((state) => state.addPlaylist);
   const autoplaySimilar = useProfileStore((state) => state.autoplaySimilar);
   const setAutoplaySimilar = useProfileStore((state) => state.setAutoplaySimilar);
@@ -175,6 +177,7 @@ export function QueueScreen() {
   return (
     <Screen light>
       <FlatList
+        {...LIST_PACE}
         data={upcoming}
         keyExtractor={(track, index) => `${track.id}-${index}`}
         ListHeaderComponent={header}

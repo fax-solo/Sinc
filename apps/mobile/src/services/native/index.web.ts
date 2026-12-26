@@ -5,7 +5,14 @@
  * exactly as an unlinked module does on device.
  */
 import type { CanonicalTrack } from '@sinc/shared';
-import type { NativeBridge, NativeHttpModule, NativeHttpResult, NativeYtModule } from './types';
+import { findPiece, startAtZero } from '../canvas/mp4Piece';
+import type {
+  NativeBridge,
+  NativeCanvasModule,
+  NativeHttpModule,
+  NativeHttpResult,
+  NativeYtModule,
+} from './types';
 import { createWebPlayer } from './webPlayer';
 
 function unavailable(method: string): () => Promise<never> {
@@ -24,6 +31,43 @@ async function viaDevServer(request: Record<string, unknown>): Promise<NativeHtt
   if (!response.ok) throw new Error(await response.text());
   return response.json();
 }
+
+const HEAD_BYTES = 128 * 1024;
+const MAX_READS = 3;
+
+/** A few bytes of an online file, or an error when the server refuses them. */
+async function bytesOf(
+  url: string,
+  userAgent: string,
+  from: number,
+  to: number
+): Promise<Uint8Array> {
+  const headers = { Range: `bytes=${from}-${to - 1}` };
+  let status = 0;
+  // The server refuses a request now and then and answers the next one.
+  for (let attempt = 0; attempt < MAX_READS; attempt += 1) {
+    if (attempt > 0) await new Promise((done) => setTimeout(done, attempt * 400));
+    const answer = await viaDevServer({ url, userAgent, timeoutMs: 5000, headers, binary: true });
+    if (answer.status === 206) {
+      return Uint8Array.from(atob(answer.body), (letter) => letter.charCodeAt(0));
+    }
+    status = answer.status;
+  }
+  throw new Error(`The video server answered ${status}`);
+}
+
+const piece: NativeCanvasModule['piece'] = async (url, userAgent, startSeconds, seconds) => {
+  const head = await bytesOf(url, userAgent, 0, HEAD_BYTES);
+  const found = findPiece(head, startSeconds, seconds);
+  if (!found) return null;
+  const segments = startAtZero(await bytesOf(url, userAgent, found.from, found.to));
+  const file = new Blob([head.slice(0, found.headerBytes), segments] as BlobPart[], {
+    type: 'video/mp4',
+  });
+  // Turn back just before the end, so that the player never runs out of video.
+  const end = Math.max(1, found.seconds - 0.3).toFixed(2);
+  return { uri: `${URL.createObjectURL(file)}#t=0,${end}`, sizeBytes: file.size };
+};
 
 const http: NativeHttpModule = {
   available: () => true,
@@ -114,6 +158,9 @@ export const nativeBridge: NativeBridge = {
   canvas: {
     available: () => false,
     cache: unavailable('canvas.cache'),
+    clip: unavailable('canvas.clip'),
+    piece,
+    keep: async () => null,
     remove: unavailable('canvas.remove'),
     local: async () => null,
     list: async () => [],

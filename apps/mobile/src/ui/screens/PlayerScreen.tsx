@@ -1,13 +1,19 @@
 import { memo, useCallback, useEffect, useState, type ComponentProps } from 'react';
-import { Pressable, View, useWindowDimensions } from 'react-native';
+import { Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
+import LinearGradient from 'react-native-linear-gradient';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useVisiblePlayer } from '../../hooks/useVisiblePlayer';
 import { GlassButton } from '../components/Buttons';
 import { CoverLight } from '../components/CoverLight';
 import { NoteBurst, Rise, Springy } from '../components/Motion';
-import { CoverStage } from '../components/CoverStage';
+import { CoverStage, coverSizeIn } from '../components/CoverStage';
+import { Artwork } from '../components/Artwork';
+import { CanvasLayer } from '../canvas/CanvasLayer';
+import { useSongCanvas } from '../canvas/useSongCanvas';
+import { useLyricsPreferences } from '../../services/lyrics/lyricsPreferences';
 import { Text } from '../components/Text';
 import { PlaybackControls, PreviewTag, SeekBar } from '../components/Playback';
 import { ConfirmDialog, BottomSheet, SheetRow, toast } from '../components/Overlays';
@@ -27,6 +33,28 @@ import { nativeBridge } from '../../services/native';
 import type { AudioOutputDevice } from '../../services/native/types';
 import type { RootStackParamList } from '../../app/navigation/types';
 
+/** Dark behind the buttons and the title, clear in the middle. */
+const CANVAS_SHADE = [
+  'rgba(11,15,14,0.55)',
+  'rgba(11,15,14,0)',
+  'rgba(11,15,14,0)',
+  'rgba(11,15,14,0.72)',
+  'rgba(11,15,14,0.94)',
+];
+const CANVAS_SHADE_AT = [0, 0.2, 0.42, 0.68, 1];
+
+const canvasStyles = StyleSheet.create({
+  pill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: radii.full,
+    backgroundColor: 'rgba(11,15,14,0.72)',
+  },
+});
+
 const LIKE_TINTS = [colors.accent, colors.accentBright, colors.white];
 
 export function PlayerScreen() {
@@ -35,13 +63,13 @@ export function PlayerScreen() {
   const deepLinkId = route.params?.trackId;
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
-  const track = usePlayerStore(selectCurrentTrack);
-  const status = usePlayerStore((state) => state.status);
-  const queue = usePlayerStore((state) => state.queue);
-  const currentIndex = usePlayerStore((state) => state.currentIndex);
-  const errorMessage = usePlayerStore((state) => state.errorMessage);
-  const shuffle = usePlayerStore((state) => state.shuffle);
-  const repeat = usePlayerStore((state) => state.repeat);
+  const track = useVisiblePlayer(selectCurrentTrack);
+  const status = useVisiblePlayer((state) => state.status);
+  const queue = useVisiblePlayer((state) => state.queue);
+  const currentIndex = useVisiblePlayer((state) => state.currentIndex);
+  const errorMessage = useVisiblePlayer((state) => state.errorMessage);
+  const shuffle = useVisiblePlayer((state) => state.shuffle);
+  const repeat = useVisiblePlayer((state) => state.repeat);
   const favoriteIds = useLibraryStore((state) => state.favoriteIds);
   const toggleFavorite = useLibraryStore((state) => state.toggleFavorite);
   const downloads = useDownloadsStore((state) => state.downloads);
@@ -83,20 +111,26 @@ export function PlayerScreen() {
 
   // Warm the next track's artwork while the current one is on screen, so
   // skipping shows the cover immediately instead of a placeholder flash.
-  useEffect(() => {
-    const upcoming = queue[currentIndex + 1];
-    if (upcoming && upcoming.id !== queue[currentIndex]?.id) {
-      prefetchArtworks([upcoming.artworkUrl], 1);
-    }
-  }, [queue, currentIndex]);
-
   const availableHeight = height - insets.top - insets.bottom;
   // On a short window (landscape phone, split screen) the artwork would push
   // the transport controls off screen: drop it and tighten spacing instead.
   const compactLayout = availableHeight < 560;
   // Whatever the title and controls leave free belongs to the cover.
   const [stage, setStage] = useState({ width: 0, height: 0, windowHeight: 0 });
+  const upcomingSize = coverSizeIn(stage.width, stage.height);
+  useEffect(() => {
+    const upcoming = queue[currentIndex + 1];
+    if (upcomingSize > 0 && upcoming && upcoming.id !== queue[currentIndex]?.id) {
+      prefetchArtworks([upcoming.artworkUrl], 1, upcomingSize);
+    }
+  }, [queue, currentIndex, upcomingSize]);
   const [likes, setLikes] = useState(0);
+  const canvas = useSongCanvas(track ?? null);
+  const canvasWanted = useLyricsPreferences((state) => state.playerCanvas);
+  const setCanvasWanted = useLyricsPreferences((state) => state.setPlayerCanvas);
+  const [canvasReady, setCanvasShowing] = useState(false);
+  // Coming back to a Canvas: the cover must not flash up before it.
+  const canvasShowing = canvasReady || (canvasWanted && canvas.familiar);
   const playNext = useCallback(() => void playerService.next(), []);
   const playPrevious = useCallback(() => void playerService.previous(), []);
 
@@ -194,6 +228,18 @@ export function PlayerScreen() {
         strength={0.7}
         style={{ position: 'absolute', top: 0, left: 0 }}
       />
+      <CanvasLayer
+        uri={canvasWanted ? canvas.uri : null}
+        playing={canvas.playing}
+        onError={canvas.handleError}
+        onShowing={setCanvasShowing}
+      >
+        <LinearGradient
+          colors={CANVAS_SHADE}
+          locations={CANVAS_SHADE_AT}
+          style={StyleSheet.absoluteFill}
+        />
+      </CanvasLayer>
       <View
         style={{
           flex: 1,
@@ -248,7 +294,21 @@ export function PlayerScreen() {
             height={stage.height}
             onNext={playNext}
             onPrevious={playPrevious}
+            hidden={canvasShowing}
           />
+          {canvas.uri && !canvasWanted ? (
+            <Springy
+              onPress={() => setCanvasWanted(true)}
+              label="Show Canvas"
+              outerStyle={{ position: 'absolute', bottom: 0, alignSelf: 'center' }}
+              style={canvasStyles.pill}
+            >
+              <Ionicons name="film-outline" size={15} color={colors.text} />
+              <Text variant="small" style={{ fontWeight: '800', color: colors.text }}>
+                Canvas
+              </Text>
+            </Springy>
+          ) : null}
         </View>
 
         <View style={{ gap: compactLayout ? spacing.sm : spacing.md }}>
@@ -260,14 +320,21 @@ export function PlayerScreen() {
               gap: spacing.md,
             }}
           >
+            {canvasShowing ? (
+              <Rise key={`cover-${track.id}`}>
+                <Springy onPress={() => setCanvasWanted(false)} label="Show the cover">
+                  <Artwork uri={track.artworkUrl} size={58} radius={12} />
+                </Springy>
+              </Rise>
+            ) : null}
             <Rise key={track.id} style={{ flex: 1, gap: 3 }}>
               <Text
                 accessibilityRole="header"
                 numberOfLines={2}
                 style={{
                   // Two lines hold about 26 characters at full size.
-                  fontSize: track.title.length > 26 ? 22 : 28,
-                  lineHeight: track.title.length > 26 ? 27 : 33,
+                  fontSize: canvasShowing ? 21 : track.title.length > 26 ? 22 : 28,
+                  lineHeight: canvasShowing ? 25 : track.title.length > 26 ? 27 : 33,
                   fontWeight: '900',
                   letterSpacing: -0.8,
                 }}

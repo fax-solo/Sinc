@@ -7,6 +7,8 @@
  * intended use (streaming and/or offline storage). Entries are validated on
  * read as well as on write, because this data is persisted across upgrades.
  *
+ * The song's own music video is a separate matter: see musicVideoCanvas.ts.
+ *
  * There is no public Canvas catalog configured in this build, so the registry
  * starts empty and the lyrics screen falls back to artwork. A deployment can
  * register authorized media (or point `config.canvasLookupUrl` at a

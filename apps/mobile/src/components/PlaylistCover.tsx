@@ -7,7 +7,7 @@ import { Image, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { CanonicalTrack } from '@sinc/shared';
 import { useTheme } from '../theme';
-import { artworkUrl } from '../api/artwork';
+import { artworkUrl, sharpArtworkUrl } from '../api/artwork';
 
 export const playlistArtworkUrl = (tracks: CanonicalTrack[]): string | undefined =>
   tracks.find((t) => t.artworkUrl)?.artworkUrl;
@@ -25,7 +25,12 @@ export const PlaylistCover = memo(function PlaylistCover({
   const uri = artworkUrl(playlistArtworkUrl(tracks));
 
   if (uri) {
-    return <Image source={{ uri }} style={{ width: size, height: size, borderRadius }} />;
+    return (
+      <Image
+        source={{ uri: sharpArtworkUrl(uri, size) }}
+        style={{ width: size, height: size, borderRadius }}
+      />
+    );
   }
   return (
     <View

@@ -1,0 +1,159 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CanonicalTrack } from '@sinc/shared';
+
+const { canvas, find, channel, picture, apple, NotReady } = vi.hoisted(() => ({
+  NotReady: class extends Error {},
+  canvas: { available: vi.fn(), local: vi.fn(), clip: vi.fn(), keep: vi.fn() },
+  find: vi.fn(),
+  channel: vi.fn(),
+  picture: vi.fn(),
+  apple: vi.fn(),
+}));
+vi.mock('../native', () => ({ nativeBridge: { canvas } }));
+vi.mock('../providers/ytmusic', () => ({
+  findOfficialVideos: find,
+  findChannelVideos: channel,
+  pictureOf: picture,
+  PictureNotReadyError: NotReady,
+}));
+
+vi.mock('./appleVideo', async (original) => ({
+  ...(await original<object>()),
+  findAppleVideo: apple,
+}));
+
+import { storage, STORAGE_KEYS } from '../../utils/storage';
+import { canvasStorageKey } from './canvasIdentity';
+import {
+  forgetStreamedClip,
+  keepMusicVideoClip,
+  loopWindow,
+  musicVideoClip,
+  musicVideoUnderway,
+} from './musicVideoCanvas';
+
+const track = { id: 'deezer:1', title: 'Song', artists: [] } as unknown as CanonicalTrack;
+const key = canvasStorageKey(track);
+const file = { key, localUri: 'file:///recent/song.mp4', sizeBytes: 9 };
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  storage.remove(STORAGE_KEYS.YT_CLIPS);
+  forgetStreamedClip(key);
+  canvas.available.mockReturnValue(true);
+  canvas.local.mockResolvedValue(null);
+  canvas.clip.mockResolvedValue(file);
+  canvas.keep.mockResolvedValue({ ...file, localUri: 'file:///canvas/song.mp4' });
+  find.mockResolvedValue(['video']);
+  channel.mockResolvedValue([]);
+  apple.mockResolvedValue(null);
+  picture.mockResolvedValue({ url: 'https://v.test/1', userAgent: 'UA', durationSeconds: 200 });
+});
+
+describe('music video Canvas', () => {
+  it('repeats twelve seconds from the middle, and never runs past the end', () => {
+    expect(loopWindow(200)).toEqual({ startMs: 70_000, endMs: 82_000 });
+    expect(loopWindow(14)).toEqual({ startMs: 2_000, endMs: 14_000 });
+    expect(loopWindow(8)).toEqual({ startMs: 0, endMs: 8_000 });
+  });
+
+  it('cuts the clip once for pages that ask together', async () => {
+    expect(musicVideoUnderway(track)).toBe(false);
+    const both = Promise.all([musicVideoClip(track), musicVideoClip(track)]);
+    expect(musicVideoUnderway(track)).toBe(true);
+    const [a, b] = await both;
+    expect(a?.uri).toBe(file.localUri);
+    expect(b).toBe(a);
+    expect(canvas.clip.mock.calls).toEqual([['https://v.test/1', 'UA', key, 70_000, 12_000]]);
+  });
+
+  it('needs no network for a clip that is on the phone', async () => {
+    canvas.local.mockResolvedValue(file);
+    expect((await musicVideoClip(track))?.uri).toBe(file.localUri);
+    expect(find).not.toHaveBeenCalled();
+  });
+
+  it('remembers that a song has no video, but not that nobody answered', async () => {
+    find.mockRejectedValueOnce(new Error('offline'));
+    await expect(musicVideoClip(track)).rejects.toThrow('offline');
+    find.mockResolvedValue([]);
+    expect(await musicVideoClip(track)).toBeNull();
+    expect(await musicVideoClip(track)).toBeNull();
+    expect(find).toHaveBeenCalledTimes(2);
+  });
+
+  it("looks on the artist's channel when the first video shows nothing", async () => {
+    const good = { url: 'https://v.test/2', userAgent: 'UA', durationSeconds: 200 };
+    channel.mockResolvedValue(['video', 'live']);
+    picture.mockImplementation(async (id: string) => (id === 'live' ? good : null));
+    await musicVideoClip(track);
+    expect(canvas.clip.mock.calls[0]?.[0]).toBe(good.url);
+    expect(picture.mock.calls.map(([id]) => id)).toEqual(['video', 'live']);
+    // Next time it goes straight to the one that worked.
+    await musicVideoClip(track);
+    expect(find).toHaveBeenCalledTimes(1);
+  });
+
+  it('takes the video from Apple when YouTube refuses, and remembers it', async () => {
+    const url = 'https://video-ssl.itunes.apple.com/a.m4v';
+    find.mockRejectedValue(new Error('refused'));
+    apple.mockResolvedValue(url);
+    await musicVideoClip(track);
+    expect(canvas.clip.mock.calls[0]).toEqual([url, 'Mozilla/5.0', key, 10_500, 8_000]);
+    expect(channel).not.toHaveBeenCalled();
+    await musicVideoClip(track);
+    expect(apple).toHaveBeenCalledTimes(1);
+    // Its address has died: look again instead of trying it forever.
+    canvas.clip.mockRejectedValueOnce(new Error('404'));
+    await expect(musicVideoClip(track)).rejects.toThrow('404');
+    await musicVideoClip(track);
+    expect(apple).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits for a video that is not ready only when Apple has none', async () => {
+    const ready = { url: 'https://v.test/3', userAgent: 'UA', durationSeconds: 200 };
+    picture.mockRejectedValueOnce(new NotReady()).mockResolvedValueOnce(ready);
+    await musicVideoClip(track);
+    expect(apple).toHaveBeenCalledTimes(1);
+    expect(picture).toHaveBeenLastCalledWith('video', undefined, { patient: true });
+    expect(canvas.clip.mock.calls[0]?.[0]).toBe(ready.url);
+    expect(channel).not.toHaveBeenCalled();
+  });
+
+  it('does not conclude "none" while one source is silent', async () => {
+    find.mockRejectedValue(new Error('refused'));
+    await expect(musicVideoClip(track)).rejects.toThrow('refused');
+    expect(await musicVideoClip(track).catch(() => 'again')).toBe('again');
+  });
+
+  it('looks again for songs an older version gave up on', async () => {
+    storage.setObject(STORAGE_KEYS.YT_CLIPS, [[track.id, null, Date.now()]]);
+    expect(await musicVideoClip(track)).not.toBeNull();
+  });
+
+  it('saves the clip with a download', async () => {
+    expect((await keepMusicVideoClip(track))?.uri).toBe('file:///canvas/song.mp4');
+    canvas.keep.mockResolvedValue(null);
+    await expect(keepMusicVideoClip(track)).rejects.toThrow();
+  });
+
+  it('repeats a part of the online video in the browser', async () => {
+    canvas.available.mockReturnValue(false);
+    expect((await musicVideoClip(track))?.uri).toBe('https://v.test/1#t=70,82');
+    await musicVideoClip(track);
+    expect(picture).toHaveBeenCalledTimes(1);
+    expect(await keepMusicVideoClip(track)).toBeNull();
+  });
+
+  it('prefers the piece it can hold in memory, and streams when that fails', async () => {
+    const piece = vi.fn().mockResolvedValue({ uri: 'blob:x#t=0,14.7', sizeBytes: 9 });
+    canvas.available.mockReturnValue(false);
+    Object.assign(canvas, { piece });
+    expect((await musicVideoClip(track))?.uri).toBe('blob:x#t=0,14.7');
+    expect(piece).toHaveBeenCalledWith('https://v.test/1', 'UA', 70, 12);
+    forgetStreamedClip(key);
+    piece.mockRejectedValue(new Error('403'));
+    expect((await musicVideoClip(track))?.uri).toBe('https://v.test/1#t=70,82');
+    Object.assign(canvas, { piece: undefined });
+  });
+});

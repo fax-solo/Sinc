@@ -12,6 +12,7 @@ import { SectionHeader } from './Screen';
 import { Sleeve, SLEEVE_OUT } from './Sleeve';
 import { SongRow } from './SongRow';
 import { EmptyState, ErrorState, ListSkeleton, SkeletonBlock } from './State';
+import { LIST_PACE } from './listPace';
 import { colors, pageGutter, radii, spacing } from '../theme';
 import { playerService } from '../../services/player/PlayerService';
 import { TrackSelectionFooter } from '../selection/TrackSelectionFooter';
@@ -291,6 +292,7 @@ export function CollectionScaffold({
       {light}
       {topBar}
       <Animated.FlatList
+        {...LIST_PACE}
         onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
           useNativeDriver: LOOP_ON_NATIVE,
         })}

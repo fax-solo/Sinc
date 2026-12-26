@@ -16,13 +16,15 @@ import LinearGradient from 'react-native-linear-gradient';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useLightEffects } from '../../hooks/useLightEffects';
+import { useVisiblePlayer } from '../../hooks/useVisiblePlayer';
 import { Text } from '../components/Text';
 import { IconButton, RoundPlayButton } from '../components/Buttons';
 import { Springy } from '../components/Motion';
 import { EmptyState, ErrorState, SkeletonBlock } from '../components/State';
 import { SeekBar } from '../components/Playback';
 import { colors, spacing } from '../theme';
-import { selectCurrentTrack, usePlayerStore } from '../../services/player/playerStore';
+import { selectCurrentTrack } from '../../services/player/playerStore';
 import { usePlayerProgressStore } from '../../services/player/playerProgressStore';
 import { playerService } from '../../services/player/PlayerService';
 import { useLibraryStore } from '../../services/library/libraryStore';
@@ -42,14 +44,13 @@ import { formatDuration } from '../../utils/format';
 import { useReduceMotion } from '../../hooks/useReduceMotion';
 import { useAppActive } from '../../hooks/useAppActive';
 import { nativeBridge } from '../../services/native';
-import { useDevicePerformance } from '../../services/display/devicePerformance';
 import { toast } from '../components/Overlays';
 import type { RootStackParamList } from '../../app/navigation/types';
 import { KaraokeLine } from './lyrics/KaraokeLine';
 import { LyricRow } from './lyrics/LyricRow';
 import { LyricsBackdrop } from './lyrics/LyricsBackdrop';
 import { LyricsSettingsSheet } from './lyrics/LyricsSettingsSheet';
-import { useCanvasPlayback } from './lyrics/useCanvasPlayback';
+import { useSongCanvas } from '../canvas/useSongCanvas';
 import {
   activeLineAnchor,
   landscapeColumns,
@@ -210,8 +211,8 @@ export function LyricsScreen() {
   const typography = lyricsTypography(layout.mode);
   const focused = useIsFocused();
   const appActive = useAppActive();
-  const track = usePlayerStore(selectCurrentTrack);
-  const status = usePlayerStore((state) => state.status);
+  const track = useVisiblePlayer(selectCurrentTrack);
+  const status = useVisiblePlayer((state) => state.status);
   const lyrics = useLyricsStore((state) => (track ? (state.cache[track.id] ?? null) : null));
   const loading = useLyricsStore((state) => (track ? Boolean(state.loading[track.id]) : false));
   const offset = useLyricsStore((state) => (track ? (state.offsets[track.id] ?? 0) : 0));
@@ -243,17 +244,14 @@ export function LyricsScreen() {
   const [settingsVisible, setSettingsVisible] = useState(false);
   const [controlsHeight, setControlsHeight] = useState(0);
   const reduceMotion = useReduceMotion();
-  const { powerSaveMode, lowRamDevice } = useDevicePerformance();
-  const reduceEffects = powerSaveMode || lowRamDevice;
+  const reduceEffects = useLightEffects();
   const favorite = track ? favoriteIds.has(track.id) : false;
   // Canvas resolution never blocks the screen: the hook starts at null and
   // only fills in when an authorized visual resolves. Decoding stops when the
   // screen is unfocused, the app is backgrounded, or motion is reduced.
-  const canvas = useCanvasPlayback(track ?? null, {
-    enabled: backgroundAllowsCanvas(prefs.backgroundMode),
-    active: focused && appActive && !reduceMotion && !reduceEffects,
-    onlineEnabled: prefs.onlineCanvas,
-  });
+  const [canvasReady, setCanvasShowing] = useState(false);
+  const canvas = useSongCanvas(track ?? null, backgroundAllowsCanvas(prefs.backgroundMode));
+  const canvasShowing = canvasReady || canvas.familiar;
 
   const synced = lyrics?.synced === true && lyrics.lines.length > 0;
   const syncLevel = synchronizationLevel(lyrics);
@@ -703,6 +701,7 @@ export function LyricsScreen() {
                     reduceMotion={reduceMotion}
                     reduceEffects={reduceEffects}
                     cinematic={isLandscape}
+                    onVideo={canvasShowing}
                     onSeek={handleSeekLine}
                     onShare={shareLine}
                   />
@@ -723,6 +722,7 @@ export function LyricsScreen() {
                 showRomanization={prefs.showRomanization}
                 experimental={experimental}
                 cinematic={isLandscape}
+                onVideo={canvasShowing}
                 onSeek={handleSeekLine}
                 onShare={shareLine}
                 onLayout={handleLineLayout}
@@ -755,8 +755,11 @@ export function LyricsScreen() {
     isLandscape ? Math.max(0, width - insets.left - insets.right) : width
   );
   const cinematic = isLandscape;
-  const fadeTop = cinematic ? 'rgba(2,5,11,0.9)' : 'rgba(4,7,6,0.92)';
-  const fadeBottom = cinematic ? 'rgba(2,4,9,0.96)' : 'rgba(4,7,6,0.95)';
+  // The Canvas carries its own shade; a second one would draw a dark band.
+  const clear = 'rgba(4,7,6,0)';
+  const fadeTop = canvasShowing ? clear : cinematic ? 'rgba(2,5,11,0.9)' : 'rgba(4,7,6,0.92)';
+  // Upright, the lines still have to end before the playback buttons.
+  const fadeBottom = !cinematic ? 'rgba(4,7,6,0.95)' : canvasShowing ? clear : 'rgba(2,4,9,0.96)';
 
   const portraitHeader = (
     <View
@@ -817,9 +820,10 @@ export function LyricsScreen() {
         reduceMotion={reduceMotion}
         active={focused && appActive}
         canvasUri={canvas.uri}
-        canvasActive={focused && appActive && !reduceMotion}
+        canvasPlaying={canvas.playing}
         cinematic={cinematic}
         onCanvasError={canvas.handleError}
+        onCanvasShowing={setCanvasShowing}
       />
 
       {isLandscape ? (
@@ -1028,6 +1032,8 @@ export function LyricsScreen() {
           <LinearGradient
             pointerEvents="box-none"
             colors={['rgba(4,7,6,0)', 'rgba(4,7,6,0.9)', 'rgba(4,7,6,0.99)']}
+            // Lines are brighter over a Canvas: end them before the seek bar.
+            locations={canvasShowing ? [0, 0.14, 0.4] : [0, 0.5, 1]}
             onLayout={(event) => {
               const measured = event.nativeEvent.layout.height;
               setControlsHeight((previous) =>

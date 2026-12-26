@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { createJSONStorage, persist } from 'zustand/middleware';
+import { persist, type PersistStorage } from 'zustand/middleware';
 import type { CanonicalTrack } from '@sinc/shared';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
 import { usePlayerProgressStore } from './playerProgressStore';
@@ -83,6 +83,39 @@ let shuffleHistory: number[] = [];
 function resetShuffleHistory(currentIndex: number): void {
   shuffleHistory = currentIndex >= 0 ? [currentIndex] : [];
 }
+
+type SavedPlayer = Pick<PlayerState, 'queue' | 'currentIndex' | 'shuffle' | 'repeat'>;
+
+let saved: SavedPlayer | null = null;
+
+/**
+ * Writes only when something that is kept has changed. Starting one song sets
+ * the status several times, and each time the whole queue was written again.
+ */
+const playerStorage: PersistStorage<SavedPlayer> = {
+  getItem: (key) => {
+    const raw = storage.getString(key);
+    return raw ? JSON.parse(raw) : null;
+  },
+  setItem: (key, value) => {
+    const next = value.state;
+    if (
+      saved &&
+      saved.queue === next.queue &&
+      saved.currentIndex === next.currentIndex &&
+      saved.shuffle === next.shuffle &&
+      saved.repeat === next.repeat
+    ) {
+      return;
+    }
+    storage.setString(key, JSON.stringify(value));
+    saved = next;
+  },
+  removeItem: (key) => {
+    saved = null;
+    storage.remove(key);
+  },
+};
 
 export const usePlayerStore = create<PlayerState>()(
   persist(
@@ -328,11 +361,7 @@ export const usePlayerStore = create<PlayerState>()(
     }),
     {
       name: STORAGE_KEYS.PLAYER,
-      storage: createJSONStorage(() => ({
-        getItem: (key) => storage.getString(key),
-        setItem: (key, value) => storage.setString(key, value),
-        removeItem: (key) => storage.remove(key),
-      })),
+      storage: playerStorage,
       partialize: (state) => ({
         queue: state.queue,
         currentIndex: state.currentIndex,

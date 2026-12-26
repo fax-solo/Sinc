@@ -30,6 +30,7 @@ export function CoverStage({
   height,
   onNext,
   onPrevious,
+  hidden = false,
 }: {
   track: CanonicalTrack;
   index: number;
@@ -37,6 +38,8 @@ export function CoverStage({
   height: number;
   onNext: () => void;
   onPrevious: () => void;
+  /** The Canvas has taken over: only the swipe stays. */
+  hidden?: boolean;
 }) {
   const calm = useCalmMotion();
   const { drag, panHandlers } = useSwipeSkip(onNext, onPrevious);
@@ -60,6 +63,17 @@ export function CoverStage({
     setScene({ ...scene, index });
   }
 
+  const [presence] = useState(() => new Animated.Value(hidden ? 0 : 1));
+  useEffect(() => {
+    const animation = Animated.timing(presence, {
+      toValue: hidden ? 0 : 1,
+      duration: 480,
+      useNativeDriver: true,
+    });
+    animation.start();
+    return () => animation.stop();
+  }, [hidden, presence]);
+
   const { swap } = scene;
   useEffect(() => {
     const animation = Animated.timing(swap, {
@@ -74,7 +88,7 @@ export function CoverStage({
     return () => animation.stop();
   }, [swap]);
 
-  const size = Math.floor(Math.min(width, height, MAX_COVER));
+  const size = coverSizeIn(width, height);
   if (size < MIN_COVER) return null;
 
   const travel = (width + size) / 2 + 40;
@@ -107,10 +121,11 @@ export function CoverStage({
           <Animated.View
             key={item.id}
             pointerEvents={arriving ? 'auto' : 'none'}
-            accessibilityElementsHidden={!arriving}
-            importantForAccessibility={arriving ? 'auto' : 'no-hide-descendants'}
+            accessibilityElementsHidden={!arriving || hidden}
+            importantForAccessibility={arriving && !hidden ? 'auto' : 'no-hide-descendants'}
             style={{
               position: 'absolute',
+              opacity: presence,
               transform: [
                 { translateX: swap.interpolate({ inputRange: [0, 1], outputRange: [from, to] }) },
               ],
@@ -123,6 +138,10 @@ export function CoverStage({
     </Animated.View>
   );
 }
+
+/** How wide the cover is on a stage of this size. */
+export const coverSizeIn = (width: number, height: number): number =>
+  Math.floor(Math.min(width, height, MAX_COVER));
 
 const Cover = memo(function Cover({ track, size }: { track: CanonicalTrack; size: number }) {
   return (

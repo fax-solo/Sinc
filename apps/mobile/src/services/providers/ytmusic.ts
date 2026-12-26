@@ -7,7 +7,11 @@
 import type { CanonicalTrack } from '@sinc/shared';
 import type { PlaybackSource } from '../../api/music';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
-import { matchVariantIdentity, normalizeVariantText } from '../library/trackVariant';
+import {
+  matchVariantIdentity,
+  normalizeVariantText,
+  parseVariantIdentity,
+} from '../library/trackVariant';
 import { searchTitle } from './download-source';
 import { ProviderError, providerFetchJson, providerFetchText } from './http';
 
@@ -40,6 +44,15 @@ const PLAYER_CLIENT = {
   hl: 'en',
 };
 /** Audio formats by preference: AAC plays everywhere, then Opus. */
+/** Silent H.264 pictures, which every phone decodes; sharp enough when cropped. */
+const PICTURE_FORMATS = [136, 135, 134];
+/**
+ * Below this nothing moves, bits per second. Covers measured up to 137, 76 and
+ * 43 thousand; the plainest real video had 90 and 62 in the last two.
+ */
+const STILL_BITRATE: Record<number, number> = { 136: 180_000, 135: 83_000, 134: 52_000 };
+/** Longer uploads are films or compilations around the song. */
+const MAX_VIDEO_SECONDS = 15 * 60;
 const AUDIO_FORMATS = [140, 251, 250, 249, 139];
 
 /** The lookup worked but found nothing it can vouch for. */
@@ -66,6 +79,8 @@ export interface SongCandidate {
   album: string;
   durationSeconds: number;
   explicit: boolean;
+  /** Marked as a music video. Covers and lessons get that mark as well. */
+  official?: boolean;
 }
 
 interface TextRun {
@@ -77,6 +92,21 @@ interface SongRow {
   flexColumns?: {
     musicResponsiveListItemFlexColumnRenderer?: { text?: { runs?: TextRun[] } };
   }[];
+  overlay?: {
+    musicItemThumbnailOverlayRenderer?: {
+      content?: {
+        musicPlayButtonRenderer?: {
+          playNavigationEndpoint?: {
+            watchEndpoint?: {
+              watchEndpointMusicSupportedConfigs?: {
+                watchEndpointMusicConfig?: { musicVideoType?: string };
+              };
+            };
+          };
+        };
+      };
+    };
+  };
   badges?: { musicInlineBadgeRenderer?: { icon?: { iconType?: string } } }[];
 }
 
@@ -88,6 +118,8 @@ interface PlayerResponse {
       itag?: number;
       url?: string;
       mimeType?: string;
+      averageBitrate?: number;
+      contentLength?: string;
       isDrc?: boolean;
       audioTrack?: { audioIsDefault?: boolean };
     }[];
@@ -170,6 +202,16 @@ function collectRows(node: unknown, rows: SongRow[]): void {
 }
 
 /** Reads "Artist • Album • 3:31" song rows out of a search response. */
+function isOfficialVideo(row: SongRow): boolean {
+  const play =
+    row.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer
+      ?.playNavigationEndpoint?.watchEndpoint;
+  return (
+    play?.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig?.musicVideoType ===
+    'MUSIC_VIDEO_TYPE_OMV'
+  );
+}
+
 export function parseSongs(response: unknown): SongCandidate[] {
   const rows: SongRow[] = [];
   collectRows(response, rows);
@@ -193,6 +235,7 @@ export function parseSongs(response: unknown): SongCandidate[] {
       explicit: (row.badges ?? []).some(
         (badge) => badge.musicInlineBadgeRenderer?.icon?.iconType === 'MUSIC_EXPLICIT_BADGE'
       ),
+      ...(isOfficialVideo(row) ? { official: true } : {}),
     });
   }
   return songs;
@@ -381,8 +424,8 @@ function matchingVideos(track: CanonicalTrack, videos: SongCandidate[]): SongCan
   );
 }
 
-/** The audio address of one video, or null when it cannot be played. */
-async function audioOf(videoId: string, signal?: AbortSignal): Promise<PlaybackSource | null> {
+/** What YouTube says about one video, or null when it cannot be played. */
+async function askPlayer(videoId: string, signal?: AbortSignal): Promise<PlayerResponse | null> {
   if (!visitorId) return null;
   const response = await post<PlayerResponse>(
     'https://www.youtube.com/youtubei/v1/player',
@@ -397,13 +440,274 @@ async function audioOf(videoId: string, signal?: AbortSignal): Promise<PlaybackS
     signal
   );
   const status = response.playabilityStatus?.status;
-  if (status === 'LOGIN_REQUIRED') {
+  // "Sign in to confirm your age" is about this video, not about us.
+  const ageLimit = /\bage\b/i.test(response.playabilityStatus?.reason ?? '');
+  if (status === 'LOGIN_REQUIRED' && !ageLimit) {
     refusals += 1;
     if (refusals >= MAX_REFUSALS) refusedUntil = Date.now() + REFUSAL_PAUSE_MS;
     throw new DirectRefusedError();
   }
   refusals = 0;
-  if (status !== 'OK') return null;
+  return status === 'OK' ? response : null;
+}
+
+/** "Song (Remastered 2011)", "Song - 2011 Remaster": the same pictures as "Song". */
+const withoutRemaster = (title: string): string =>
+  title.replace(
+    /\s*(?:[([][^()[\]]*\bremaster(?:ed)?\b[^()[\]]*[)\]]|\s-\s[^-]*\bremaster(?:ed)?\b.*$)/i,
+    ''
+  );
+
+/** The song without its version, which is what its videos are named after. */
+const baseTitleOf = (title: string): string => {
+  const plain = withoutFeatures(title);
+  return parseVariantIdentity(plain).baseTitle || plain;
+};
+
+/** Official videos of a song on YouTube Music, best first. */
+export async function findOfficialVideos(
+  track: CanonicalTrack,
+  signal?: AbortSignal
+): Promise<string[]> {
+  const artist = track.artists[0]?.name ?? '';
+  const title = searchTitle(withoutRemaster(track.title));
+  if (!artist) return [];
+  // As with songs, swapping the words often finds what the first search left out.
+  for (const query of [`${artist} ${title}`, `${title} ${artist}`]) {
+    const found = officialVideosAmong(track, await searchSongs(query, signal, VIDEOS_ONLY));
+    if (found.length > 0) return found;
+  }
+  return [];
+}
+
+/** A video has its own intro and ending, so its length proves nothing here. */
+export function officialVideosAmong(track: CanonicalTrack, videos: SongCandidate[]): string[] {
+  const anyLength = { ...track, title: withoutRemaster(track.title), durationMs: 0 };
+  const base = squash(baseTitleOf(track.title));
+  const own = videos.filter(
+    (video) =>
+      video.official === true &&
+      // The artist's own channel, not somebody's cover of the song.
+      sameArtist(track.artists[0]?.name ?? '', video.artists) &&
+      video.durationSeconds <= MAX_VIDEO_SECONDS &&
+      !NO_PICTURE.test(video.title)
+  );
+  const exact = own.filter((video) => isSameRecording(anyLength, videoAsSong(video)));
+  // A slowed song or a remix rarely has a video of its own: the song's will do.
+  const sameSong = own.filter(
+    (video) =>
+      !exact.includes(video) &&
+      base !== '' &&
+      squash(baseTitleOf(videoAsSong(video).title)) === base
+  );
+  return [...exact, ...sameSong].map((video) => video.videoId);
+}
+
+/** Those show text, a still picture, or something other than the song. */
+const NO_PICTURE =
+  /\b(?:lyrics?|letras?|paroles|audio|karaoke|instrumental|teaser|trailer|snippet|behind the scenes|making of|interview|reaction|commentary|track by track)\b/i;
+
+export interface ChannelVideo {
+  videoId: string;
+  title: string;
+  channel: string;
+  /** YouTube's mark for the artist's own channel. */
+  artistChannel: boolean;
+  durationSeconds: number;
+}
+
+interface VideoRow {
+  videoId?: string;
+  title?: { runs?: TextRun[] };
+  ownerText?: { runs?: TextRun[] };
+  lengthText?: { simpleText?: string };
+  ownerBadges?: { metadataBadgeRenderer?: { style?: string } }[];
+}
+
+function collectVideos(node: unknown, rows: VideoRow[]): void {
+  if (Array.isArray(node)) {
+    for (const child of node) collectVideos(child, rows);
+    return;
+  }
+  if (typeof node !== 'object' || node === null) return;
+  for (const [key, child] of Object.entries(node)) {
+    if (key === 'videoRenderer') rows.push(child as VideoRow);
+    else collectVideos(child, rows);
+  }
+}
+
+export function parseChannelVideos(response: unknown): ChannelVideo[] {
+  const rows: VideoRow[] = [];
+  collectVideos(response, rows);
+  const joined = (runs?: TextRun[]) => (runs ?? []).map((run) => run.text ?? '').join('');
+  return rows.flatMap((row) => {
+    const length = (row.lengthText?.simpleText ?? '').split(':').map(Number);
+    if (!row.videoId || length.length < 2 || length.some(Number.isNaN)) return [];
+    return [
+      {
+        videoId: row.videoId,
+        title: joined(row.title?.runs),
+        channel: joined(row.ownerText?.runs),
+        artistChannel: (row.ownerBadges ?? []).some(
+          (badge) => badge.metadataBadgeRenderer?.style === 'BADGE_STYLE_TYPE_VERIFIED_ARTIST'
+        ),
+        durationSeconds: length.reduce((total, part) => total * 60 + part, 0),
+      },
+    ];
+  });
+}
+
+/** Videos of this song on the artist's own channel: the official one, then live ones. */
+export function channelVideosAmong(track: CanonicalTrack, videos: ChannelVideo[]): string[] {
+  const artist = track.artists[0]?.name ?? '';
+  const base = normalizeVariantText(baseTitleOf(track.title));
+  if (!base) return [];
+  const rank = ({ title }: ChannelVideo): number => {
+    if (/\b(?:official|music) .*video\b|\bM\/?V\b|\bvideo\s?clip\b|\bclip officiel\b/i.test(title))
+      return 0;
+    return /\blive\b|\bperformance\b|\bsession\b/i.test(title) ? 2 : 1;
+  };
+  return videos
+    .filter(
+      (video) =>
+        video.artistChannel &&
+        // "Wegz - ويجز" is one name in two alphabets.
+        video.channel.split(/\s+[-–|]\s+/).some((name) => sameArtist(artist, name)) &&
+        ` ${normalizeVariantText(video.title)} `.includes(` ${base} `) &&
+        video.durationSeconds <= MAX_VIDEO_SECONDS &&
+        !NO_PICTURE.test(video.title)
+    )
+    .map((video, index) => ({ video, order: rank(video) * 100 + index }))
+    .sort((a, b) => a.order - b.order)
+    .map(({ video }) => video.videoId);
+}
+
+/**
+ * YouTube itself knows videos that YouTube Music's search leaves out: many
+ * official ones, and nearly every live performance.
+ */
+export async function findChannelVideos(
+  track: CanonicalTrack,
+  signal?: AbortSignal
+): Promise<string[]> {
+  const artist = track.artists[0]?.name ?? '';
+  if (!artist) return [];
+  if (Date.now() < refusedUntil) throw new DirectRefusedError();
+  const response = await post<unknown>(
+    'https://www.youtube.com/youtubei/v1/search',
+    { clientName: 'WEB', clientVersion: '2.20260701.00.00', hl: 'en' },
+    { query: `${artist} ${searchTitle(baseTitleOf(track.title))}`, params: 'EgIQAQ==' },
+    { Origin: 'https://www.youtube.com', 'User-Agent': PLAYER_USER_AGENT },
+    signal
+  );
+  return channelVideosAmong(track, parseChannelVideos(response));
+}
+
+export interface VideoPicture {
+  url: string;
+  userAgent: string;
+  durationSeconds: number;
+}
+
+/** The silent picture of one video, or null when there is none to show. */
+export async function pictureOf(
+  videoId: string,
+  signal?: AbortSignal,
+  options?: { patient?: boolean }
+): Promise<VideoPicture | null> {
+  const found = await addressOf(videoId, signal);
+  if (!found) return null;
+  const checks = options?.patient ? PATIENT_CHECKS_MS : QUICK_CHECKS_MS;
+  if (await becomesReady(found.picture.url, found.middle, checks, signal)) return found.picture;
+  throw new PictureNotReadyError();
+}
+
+/**
+ * Whether the server gives out this address within the time of the checks.
+ * Asked for the middle: some addresses give the beginning and refuse the rest.
+ */
+async function becomesReady(
+  url: string,
+  middle: number,
+  checks: number[],
+  signal?: AbortSignal
+): Promise<boolean> {
+  for (const pause of checks) {
+    if (pause > 0) await wait(pause, signal);
+    if (await answers(url, signal, middle)) return true;
+  }
+  return false;
+}
+
+/** Ends early, with an error, when the song is skipped. */
+function wait(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const stop = () => {
+      clearTimeout(timer);
+      reject(new Error('Cancelled'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', stop);
+      resolve();
+    }, ms);
+    if (signal?.aborted) stop();
+    else signal?.addEventListener('abort', stop, { once: true });
+  });
+}
+
+/**
+ * For some videos the server refuses everybody for the first seconds, and then
+ * the same address works. A new address does not help; waiting does.
+ */
+export class PictureNotReadyError extends Error {
+  constructor() {
+    super('The video server does not give out this video yet');
+    this.name = 'PictureNotReadyError';
+  }
+}
+const QUICK_CHECKS_MS = [0, 500];
+const PATIENT_CHECKS_MS = [0, 800, 1200, 1700, 2300];
+/**
+ * A refused song usually stays refused for about a minute, for every address.
+ * So these only bridge a hiccup: another route is quicker than waiting.
+ */
+const AUDIO_CHECKS_MS = [0, 400, 800];
+/** The browser has no other route to the full song: ask once more after this. */
+const LAST_TRY_MS = 2_500;
+
+async function addressOf(
+  videoId: string,
+  signal?: AbortSignal
+): Promise<{ picture: VideoPicture; middle: number } | null> {
+  if (Date.now() < refusedUntil) throw new DirectRefusedError();
+  restoreVisitor();
+  // Only a search hands out a visitor, and YouTube refuses to play without one.
+  if (!visitorId) await askYouTubeMusic('search', { query: videoId }, { signal });
+  const response = await askPlayer(videoId, signal);
+  const durationSeconds = Number(response?.videoDetails?.lengthSeconds ?? 0);
+  if (durationSeconds < MIN_FULL_LENGTH_SECONDS) return null;
+  const formats = response?.streamingData?.adaptiveFormats ?? [];
+  for (const itag of PICTURE_FORMATS) {
+    const { url, averageBitrate, contentLength } =
+      formats.find((format) => format.itag === itag) ?? {};
+    // Songs without a video are uploaded with their cover as the picture.
+    if (url && averageBitrate !== undefined && averageBitrate < STILL_BITRATE[itag]) return null;
+    if (!url) continue;
+    return {
+      picture: { url, userAgent: PLAYER_USER_AGENT, durationSeconds },
+      middle: Math.floor(Number(contentLength ?? 0) / 2),
+    };
+  }
+  return null;
+}
+
+/** The audio address of one video, or null when it cannot be played. */
+async function audioOf(
+  videoId: string,
+  signal?: AbortSignal
+): Promise<{ source: PlaybackSource; middle: number } | null> {
+  const response = await askPlayer(videoId, signal);
+  if (!response) return null;
   if (Number(response.videoDetails?.lengthSeconds ?? 0) < MIN_FULL_LENGTH_SECONDS) return null;
   const formats = (response.streamingData?.adaptiveFormats ?? []).filter(
     (format) => format.url && !format.isDrc && format.audioTrack?.audioIsDefault !== false
@@ -412,19 +716,26 @@ async function audioOf(videoId: string, signal?: AbortSignal): Promise<PlaybackS
     const format = formats.find((candidate) => candidate.itag === itag);
     if (!format?.url) continue;
     return {
-      uri: format.url,
-      mimeType: format.mimeType?.split(';')[0] ?? 'audio/mp4',
-      quality: 'high',
-      provider: 'youtube-music',
+      source: {
+        uri: format.url,
+        mimeType: format.mimeType?.split(';')[0] ?? 'audio/mp4',
+        quality: 'high',
+        provider: 'youtube-music',
+      },
+      middle: Math.floor(Number(format.contentLength ?? 0) / 2),
     };
   }
   return null;
 }
 
 /** False when the audio server refuses this address, which happens now and then. */
-async function answers(uri: string, signal?: AbortSignal): Promise<boolean> {
+async function answers(uri: string, signal?: AbortSignal, from = 0): Promise<boolean> {
   try {
-    await providerFetchText(uri, { headers: { Range: 'bytes=0-1' }, signal }, CHECK_TIMEOUT_MS);
+    await providerFetchText(
+      uri,
+      { headers: { Range: `bytes=${from}-${from + 1}` }, signal },
+      CHECK_TIMEOUT_MS
+    );
     return true;
   } catch (error) {
     // Only a clear refusal counts: a slow connection says nothing about it.
@@ -432,16 +743,26 @@ async function answers(uri: string, signal?: AbortSignal): Promise<boolean> {
   }
 }
 
-/** Like audioOf, asking for a second address when the first one is dead. */
+/** Like audioOf, but only an address the server really gives out. */
 async function workingAudioOf(
   videoId: string,
   signal?: AbortSignal
 ): Promise<PlaybackSource | null> {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const source = await audioOf(videoId, signal);
-    if (!source || (await answers(source.uri, signal))) return source;
+  // Now and then only the address is dead: it gets one replacement.
+  for (const checks of [AUDIO_CHECKS_MS, [0]]) {
+    const found = await audioOf(videoId, signal);
+    if (!found) return null;
+    if (await becomesReady(found.source.uri, found.middle, checks, signal)) return found.source;
   }
-  throw new ProviderError('The audio server refused this song', 0, 'unavailable');
+  throw new AudioRefusedError();
+}
+
+/** The song is there, but the audio server does not give it out right now. */
+export class AudioRefusedError extends ProviderError {
+  constructor() {
+    super('The audio server refused this song', 0, 'unavailable');
+    this.name = 'AudioRefusedError';
+  }
 }
 
 /**
@@ -464,6 +785,7 @@ export async function resolveDirect(
   // Songs found before are remembered.
   const known =
     track.providerIds.ytmusic ?? readMatches().videos.find(([id]) => id === track.id)?.[1];
+  const refused: string[] = [];
   if (known) restoreVisitor();
   if (known && visitorId) {
     try {
@@ -471,12 +793,15 @@ export async function resolveDirect(
       if (source) return source;
       forgetMatch(track.id);
     } catch (error) {
+      if (error instanceof AudioRefusedError && options?.videos) refused.push(known);
       // Only the old visitor was refused; the search below gets a new one.
-      if (!(error instanceof DirectRefusedError && visitorRestored)) throw error;
-      if (Date.now() < refusedUntil) throw error;
-      refusals = 0;
-      visitorId = null;
-      visitorRestored = false;
+      else if (!(error instanceof DirectRefusedError && visitorRestored)) throw error;
+      else {
+        if (Date.now() < refusedUntil) throw error;
+        refusals = 0;
+        visitorId = null;
+        visitorRestored = false;
+      }
     }
   }
   const needsKnown = Boolean(known) && !visitorId;
@@ -497,12 +822,40 @@ export async function resolveDirect(
       await searchSongs(`${artist} ${title}`.trim(), signal, VIDEOS_ONLY)
     );
   }
-  for (const song of songs.slice(0, MAX_ATTEMPTS)) {
-    const source = await workingAudioOf(song.videoId, signal);
-    if (source) {
-      rememberMatch(track.id, song.videoId);
+  const firstWorking = async (
+    candidates: SongCandidate[],
+    remembering = true
+  ): Promise<PlaybackSource | null> => {
+    for (const { videoId } of candidates.slice(0, MAX_ATTEMPTS)) {
+      if (refused.includes(videoId)) continue;
+      const source = await workingAudioOf(videoId, signal).catch((error: unknown) => {
+        if (!(error instanceof AudioRefusedError)) throw error;
+        refused.push(videoId);
+        return null;
+      });
+      if (!source) continue;
+      if (remembering) rememberMatch(track.id, videoId);
       return source;
     }
+    return null;
+  };
+  const source = await firstWorking(songs);
+  if (source) return source;
+  const [first] = refused;
+  if (first && options?.videos) {
+    // The official video has the same music.
+    const query = `${artist} ${title}`.trim();
+    const video = await firstWorking(
+      matchingVideos(track, await searchSongs(query, signal, VIDEOS_ONLY)),
+      // Only standing in: the song itself is better next time.
+      false
+    );
+    if (video) return video;
+    await wait(LAST_TRY_MS, signal);
+    const late = await workingAudioOf(first, signal);
+    if (late) return late;
   }
+  // Refused is not missing: the next play may well get it.
+  if (first) throw new AudioRefusedError();
   throw new NoDirectMatchError();
 }

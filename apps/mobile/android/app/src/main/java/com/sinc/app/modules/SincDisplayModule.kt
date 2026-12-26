@@ -13,6 +13,7 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import java.io.File
 
 /**
  * Display capabilities and opt-in refresh-rate requests (`NativeModules.SincDisplay`).
@@ -47,6 +48,24 @@ class SincDisplayModule(reactContext: ReactApplicationContext) :
         reactApplicationContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
       windowManager?.defaultDisplay
     }
+  }
+
+  /** Top speed of the fastest core; 0 when the kernel does not let apps read it. */
+  private val maxCpuMhz: Int by lazy {
+    (0 until Runtime.getRuntime().availableProcessors()).maxOfOrNull { core ->
+      try {
+        val file = File("/sys/devices/system/cpu/cpu$core/cpufreq/cpuinfo_max_freq")
+        file.readText().trim().toInt() / 1000
+      } catch (e: Exception) {
+        0
+      }
+    } ?: 0
+  }
+
+  private fun totalMemoryMb(manager: ActivityManager?): Int {
+    if (manager == null) return 0
+    val info = ActivityManager.MemoryInfo().also { manager.getMemoryInfo(it) }
+    return (info.totalMem / (1024 * 1024)).toInt()
   }
 
   @ReactMethod
@@ -90,6 +109,8 @@ class SincDisplayModule(reactContext: ReactApplicationContext) :
             putArray("modes", modes)
             putBoolean("powerSaveMode", powerManager?.isPowerSaveMode ?: false)
             putBoolean("lowRamDevice", activityManager?.isLowRamDevice ?: false)
+            putInt("totalMemoryMb", totalMemoryMb(activityManager))
+            putInt("maxCpuMhz", maxCpuMhz)
             putInt("thermalStatus", thermalStatus)
           },
         )

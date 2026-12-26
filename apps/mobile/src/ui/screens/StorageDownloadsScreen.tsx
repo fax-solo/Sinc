@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { useVisiblePlayer } from '../../hooks/useVisiblePlayer';
 import { Text } from '../components/Text';
 import { SettingsGroup, SettingsPage, SettingsRow, ToggleRow } from '../components/Settings';
 import { colors, spacing } from '../theme';
@@ -30,7 +31,7 @@ import {
 } from '../../services/library/downloadPreferences';
 import { canvasStorageStats, clearAllCanvasAssets } from '../../services/canvas/canvasAssets';
 import { retainLyricsPins, lyricsStorageBytes } from '../../services/lyrics/lyricsStore';
-import { selectCurrentTrack, usePlayerStore } from '../../services/player/playerStore';
+import { selectCurrentTrack } from '../../services/player/playerStore';
 import type { RootStackParamList } from '../../app/navigation/types';
 
 type PendingStorageAction = 'backup' | 'restore' | 'scan';
@@ -43,7 +44,7 @@ export function StorageDownloadsScreen() {
   const downloads = useDownloadsStore((state) => state.downloads);
   const removeLyricsAsset = useDownloadsStore((state) => state.removeLyricsAsset);
   const removeCanvasAsset = useDownloadsStore((state) => state.removeCanvasAsset);
-  const currentTrackId = usePlayerStore(selectCurrentTrack)?.id ?? null;
+  const currentTrackId = useVisiblePlayer(selectCurrentTrack)?.id ?? null;
 
   const isSaving = useBackupStore((s) => s.isSaving);
   const isRestoring = useBackupStore((s) => s.isRestoring);

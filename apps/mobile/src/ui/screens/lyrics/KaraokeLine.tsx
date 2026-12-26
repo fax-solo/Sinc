@@ -40,6 +40,7 @@ const GLOW: Record<KaraokeStyleOptions['activeWordIntensity'], { radius: number;
 
 const UPCOMING = 'rgba(255,255,255,0.30)';
 const UPCOMING_EXPERIMENTAL = 'rgba(255,255,255,0.42)';
+const UPCOMING_ON_VIDEO = 'rgba(255,255,255,0.7)';
 const SUNG = '#FFFFFF';
 
 type WordStatus = 'sung' | 'current' | 'upcoming';
@@ -216,6 +217,8 @@ export interface KaraokeLineProps {
   reduceEffects?: boolean;
   /** Cinematic two-column treatment: white spotlight, blue-gray neighbours. */
   cinematic?: boolean;
+  /** A Canvas is playing behind the lyrics. */
+  onVideo?: boolean;
   onSeek: (timeMs: number) => void;
   onShare: (text: string) => void;
 }
@@ -237,6 +240,7 @@ export const KaraokeLine = memo(function KaraokeLine({
   reduceMotion = false,
   reduceEffects = false,
   cinematic = false,
+  onVideo = false,
   onSeek,
   onShare,
 }: KaraokeLineProps) {
@@ -245,11 +249,13 @@ export const KaraokeLine = memo(function KaraokeLine({
   const experimental = options.experimental;
   // Cinematic mode spotlights the whole active line in white; muted blue-gray
   // belongs to the surrounding lines, not to the line the singer is on.
-  const upcomingColor = cinematic
-    ? 'rgba(255,255,255,0.92)'
-    : experimental
-      ? UPCOMING_EXPERIMENTAL
-      : UPCOMING;
+  const upcomingColor = onVideo
+    ? UPCOMING_ON_VIDEO
+    : cinematic
+      ? 'rgba(255,255,255,0.92)'
+      : experimental
+        ? UPCOMING_EXPERIMENTAL
+        : UPCOMING;
   // An Animated.Value is a stable mutable handle, not render state; useMemo
   // keeps it for the component's lifetime without tripping the refs rule.
   const enter = useMemo(() => new Animated.Value(0), []);
@@ -297,7 +303,8 @@ export const KaraokeLine = memo(function KaraokeLine({
   return (
     <Animated.View
       style={{
-        opacity: enter,
+        // From dim, not from nothing: the line was already readable before.
+        opacity: enter.interpolate({ inputRange: [0, 1], outputRange: [0.6, 1] }),
         transform: [
           {
             translateY: enter.interpolate({

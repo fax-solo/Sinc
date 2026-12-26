@@ -3,6 +3,8 @@ import { FlatList, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation } from '@react-navigation/native';
+import { LIST_PACE } from '../components/listPace';
+import { useVisiblePlayer } from '../../hooks/useVisiblePlayer';
 import { PageHeader, Screen } from '../components/Screen';
 import { GlassButton } from '../components/Buttons';
 import { PlayActions } from '../components/Rows';
@@ -12,7 +14,7 @@ import { EmptyState } from '../components/State';
 import { spacing } from '../theme';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import { useDownloadsStore } from '../../services/library/downloadsStore';
-import { selectCurrentTrack, usePlayerStore } from '../../services/player/playerStore';
+import { selectCurrentTrack } from '../../services/player/playerStore';
 import { playerService } from '../../services/player/PlayerService';
 import { openSongMenu } from '../songMenu/songMenuStore';
 import { shuffled } from '../../services/local/affinity';
@@ -27,8 +29,8 @@ export function RecentlyPlayedScreen() {
   const removeFromHistory = useLibraryStore((state) => state.removeFromHistory);
   const clearHistory = useLibraryStore((state) => state.clearHistory);
   const downloads = useDownloadsStore((state) => state.downloads);
-  const currentTrack = usePlayerStore(selectCurrentTrack);
-  const playing = usePlayerStore((state) => state.status === 'playing');
+  const currentTrack = useVisiblePlayer(selectCurrentTrack);
+  const playing = useVisiblePlayer((state) => state.status === 'playing');
   const [clearOpen, setClearOpen] = useState(false);
   const selection = useTrackSelection();
 
@@ -49,6 +51,7 @@ export function RecentlyPlayedScreen() {
   return (
     <Screen light>
       <FlatList
+        {...LIST_PACE}
         style={{ flex: 1 }}
         data={tracks}
         keyExtractor={(item) => item.id}

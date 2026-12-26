@@ -5,6 +5,7 @@
  */
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
+import type { EffectsPreference } from '../../services/display/displayModes';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
 
 export type RefreshRatePreference = 'system' | number;
@@ -12,6 +13,8 @@ export type RefreshRatePreference = 'system' | number;
 interface DisplayPreferencesState {
   refreshRate: RefreshRatePreference;
   setRefreshRate: (value: RefreshRatePreference) => void;
+  effects: EffectsPreference;
+  setEffects: (value: EffectsPreference) => void;
 }
 
 export const useDisplayPreferences = create<DisplayPreferencesState>()(
@@ -19,6 +22,8 @@ export const useDisplayPreferences = create<DisplayPreferencesState>()(
     (set) => ({
       refreshRate: 'system',
       setRefreshRate: (refreshRate) => set({ refreshRate }),
+      effects: 'auto',
+      setEffects: (effects) => set({ effects }),
     }),
     {
       name: STORAGE_KEYS.DISPLAY_PREFS,
@@ -27,7 +32,7 @@ export const useDisplayPreferences = create<DisplayPreferencesState>()(
         setItem: (key, value) => storage.setString(key, value),
         removeItem: (key) => storage.remove(key),
       })),
-      partialize: (state) => ({ refreshRate: state.refreshRate }),
+      partialize: (state) => ({ refreshRate: state.refreshRate, effects: state.effects }),
     }
   )
 );

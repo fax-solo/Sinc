@@ -3,6 +3,8 @@ import { ActivityIndicator, FlatList, Pressable, Share, View } from 'react-nativ
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation } from '@react-navigation/native';
+import { LIST_PACE } from '../components/listPace';
+import { useVisiblePlayer } from '../../hooks/useVisiblePlayer';
 import { PageHeader, Screen, SectionHeader } from '../components/Screen';
 import { Text } from '../components/Text';
 import { Artwork } from '../components/Artwork';
@@ -33,7 +35,7 @@ import {
   buildDownloadFailureReport,
   downloadFailureLabel,
 } from '../../services/library/downloadDiagnostic';
-import { selectCurrentTrack, usePlayerStore } from '../../services/player/playerStore';
+import { selectCurrentTrack } from '../../services/player/playerStore';
 import { playerService } from '../../services/player/PlayerService';
 import { openSongMenu } from '../songMenu/songMenuStore';
 import { shuffled } from '../../services/local/affinity';
@@ -59,8 +61,8 @@ export function DownloadsScreen() {
   const liveProgress = useDownloadProgressStore((state) => state.progress);
   const liveIndeterminate = useDownloadProgressStore((state) => state.indeterminate);
   const liveSpeeds = useDownloadProgressStore((state) => state.speeds);
-  const currentTrack = usePlayerStore(selectCurrentTrack);
-  const playing = usePlayerStore((state) => state.status === 'playing');
+  const currentTrack = useVisiblePlayer(selectCurrentTrack);
+  const playing = useVisiblePlayer((state) => state.status === 'playing');
   const [pendingRemove, setPendingRemove] = useState<DownloadRecord | null>(null);
   const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
   const [pendingCancelAll, setPendingCancelAll] = useState(false);
@@ -374,6 +376,7 @@ export function DownloadsScreen() {
   return (
     <Screen light>
       <FlatList
+        {...LIST_PACE}
         style={{ flex: 1 }}
         data={completed}
         keyExtractor={(item) => item.jobId}

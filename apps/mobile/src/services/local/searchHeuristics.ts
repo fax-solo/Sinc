@@ -167,14 +167,40 @@ export function rankTracks(
   // The shared pipeline owns dedupe, typo re-scoring and the bounded
   // popularity lift; provider order only breaks remaining ties.
   return diversifyByProvider(
-    rankTracksForQuery(tracks, query, {
-      correctedQuery,
-      popularityWeight,
-      correctionConfidence,
-      providerPositionOf,
-      tasteOf,
-    })
+    withoutTwins(
+      rankTracksForQuery(tracks, query, {
+        correctedQuery,
+        popularityWeight,
+        correctionConfidence,
+        providerPositionOf,
+        tasteOf,
+      })
+    )
   );
+}
+
+const TWIN_DURATION_MS = 2_000;
+
+/**
+ * A single and its album release are filed as two recordings, but in a list
+ * they are the same row twice. The better-ranked one stays; a clean and an
+ * explicit version, or another length, are a real choice and both stay.
+ */
+function withoutTwins(rows: RankedTrack[]): RankedTrack[] {
+  const kept = new Map<string, number[]>();
+  return rows.filter(({ track }) => {
+    const names = track.artists.map((artist) => normalizeText(artist.name)).join('+');
+    const key = `${normalizeText(track.title)}|${names}|${track.explicit}`;
+    const lengths = kept.get(key) ?? [];
+    if (
+      track.durationMs > 0 &&
+      lengths.some((length) => Math.abs(length - track.durationMs) <= TWIN_DURATION_MS)
+    ) {
+      return false;
+    }
+    kept.set(key, [...lengths, track.durationMs]);
+    return true;
+  });
 }
 
 /** Position of an album or artist in its provider's own order. */

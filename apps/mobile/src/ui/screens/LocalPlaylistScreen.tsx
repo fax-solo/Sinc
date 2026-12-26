@@ -4,6 +4,7 @@ import { View } from 'react-native';
 
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useVisiblePlayer } from '../../hooks/useVisiblePlayer';
 import { CollectionScaffold } from '../components/CollectionScaffold';
 import { Text } from '../components/Text';
 import { GlassButton, IconButton } from '../components/Buttons';
@@ -16,7 +17,7 @@ import { colors, spacing } from '../theme';
 import { useLibraryStore } from '../../services/library/libraryStore';
 
 import { queueTracksForDownload } from '../../services/library/downloadQueue';
-import { selectCurrentTrack, usePlayerStore } from '../../services/player/playerStore';
+import { selectCurrentTrack } from '../../services/player/playerStore';
 import { playerService } from '../../services/player/PlayerService';
 import { openSongMenu } from '../songMenu/songMenuStore';
 
@@ -38,8 +39,8 @@ export function LocalPlaylistScreen({
   const deletePlaylist = useLibraryStore((state) => state.deletePlaylist);
   const recordPlaylistPlayed = useLibraryStore((state) => state.recordPlaylistPlayed);
   const downloadedIds = useDownloadedIds();
-  const currentTrack = usePlayerStore(selectCurrentTrack);
-  const playing = usePlayerStore((state) => state.status === 'playing');
+  const currentTrack = useVisiblePlayer(selectCurrentTrack);
+  const playing = useVisiblePlayer((state) => state.status === 'playing');
   const [reorderMode, setReorderMode] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);

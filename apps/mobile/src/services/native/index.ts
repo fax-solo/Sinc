@@ -266,6 +266,8 @@ function createUnavailableCanvas(): NativeCanvasModule {
   return {
     available: () => false,
     cache: unavailable('canvas.cache'),
+    clip: unavailable('canvas.clip'),
+    keep: async () => null,
     remove: unavailable('canvas.remove'),
     local: async () => null,
     list: async () => [],
@@ -279,6 +281,9 @@ function createCanvas(): NativeCanvasModule {
   return {
     available: () => true,
     cache: (url, key) => module.cache(url, key),
+    clip: (url, userAgent, key, startMs, durationMs) =>
+      module.clip(url, userAgent, key, startMs, durationMs),
+    keep: async (key) => (await module.keep(key)) ?? null,
     remove: (key) => module.remove(key),
     local: async (key: string) => {
       const raw = (await module.local(key)) as NativeCanvasAsset | null;
@@ -464,6 +469,8 @@ function createDisplay(): NativeDisplayModule {
         modes: Array.from(raw?.modes ?? []),
         powerSaveMode: Boolean(raw?.powerSaveMode),
         lowRamDevice: Boolean(raw?.lowRamDevice),
+        totalMemoryMb: Number(raw?.totalMemoryMb ?? 0),
+        maxCpuMhz: Number(raw?.maxCpuMhz ?? 0),
         thermalStatus: Number(raw?.thermalStatus ?? 0),
       };
     },

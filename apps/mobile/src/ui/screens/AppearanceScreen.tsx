@@ -13,8 +13,14 @@ import {
   type ThemeMode,
 } from '../../features/profile/profileStore';
 import { useDevicePerformance } from '../../services/display/devicePerformance';
-import { availableRefreshRates } from '../../services/display/displayModes';
+import { availableRefreshRates, type EffectsPreference } from '../../services/display/displayModes';
 import { useDisplayPreferences } from '../../features/display/displayPreferences';
+
+const EFFECTS: Array<{ value: EffectsPreference; label: string }> = [
+  { value: 'auto', label: 'Automatic' },
+  { value: 'light', label: 'Light' },
+  { value: 'full', label: 'Full' },
+];
 
 export function AppearanceScreen() {
   const navigation = useNavigation();
@@ -22,6 +28,8 @@ export function AppearanceScreen() {
   const display = useDevicePerformance();
   const refreshRate = useDisplayPreferences((state) => state.refreshRate);
   const setRefreshRate = useDisplayPreferences((state) => state.setRefreshRate);
+  const effects = useDisplayPreferences((state) => state.effects);
+  const setEffects = useDisplayPreferences((state) => state.setEffects);
   const currentMode = display.modes.find((mode) => mode.id === display.currentModeId) ?? null;
   // Only rates the panel reports at the current resolution can be requested;
   // a single-rate display has nothing to choose.
@@ -139,7 +147,25 @@ export function AppearanceScreen() {
         </SettingsGroup>
       ) : null}
 
-      <SettingsGroup title="Feel" order={3}>
+      <SettingsGroup
+        title="Effects"
+        order={3}
+        plain
+        note="Light keeps records still and leaves out glow, so scrolling stays smooth. Automatic picks it on entry-level phones and in battery saver."
+      >
+        <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', gap: spacing.xs }}>
+          {EFFECTS.map((option) => (
+            <FilterChip
+              key={option.value}
+              label={option.label}
+              active={effects === option.value}
+              onPress={() => setEffects(option.value)}
+            />
+          ))}
+        </View>
+      </SettingsGroup>
+
+      <SettingsGroup title="Feel" order={4}>
         <ToggleRow
           icon="color-wand-outline"
           title="Dynamic color"

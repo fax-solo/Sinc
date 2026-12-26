@@ -139,3 +139,22 @@ describe('download assets', () => {
     expect(result.state).toBe('failed');
   });
 });
+
+describe('a Canvas that turns up after the download', () => {
+  const done = { phase: 'completed', requestedAssets: { lyrics: true, canvas: true } };
+  it('is saved when it was asked for and is still missing', async () => {
+    const { downloadStillWantsCanvas: wants } = await import('./downloadAssets');
+    expect(wants({ ...done, canvasAsset: { state: 'unavailable' } }, true)).toBe(true);
+    expect(wants({ ...done, canvasAsset: { state: 'failed' } }, true)).toBe(true);
+    expect(wants({ phase: 'completed' }, true)).toBe(true);
+  });
+  it('is left alone when removed, saved, unwanted or not downloaded', async () => {
+    const { downloadStillWantsCanvas: wants } = await import('./downloadAssets');
+    for (const state of ['off', 'disabled', 'downloaded', 'downloading'] as const) {
+      expect(wants({ ...done, canvasAsset: { state } }, true)).toBe(false);
+    }
+    expect(wants({ phase: 'completed' }, false)).toBe(false);
+    expect(wants({ ...done, phase: 'transfer' }, true)).toBe(false);
+    expect(wants(undefined, true)).toBe(false);
+  });
+});

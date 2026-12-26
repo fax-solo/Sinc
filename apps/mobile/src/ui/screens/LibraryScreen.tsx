@@ -4,6 +4,8 @@ import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { CanonicalAlbum, CanonicalArtist, CanonicalTrack } from '@sinc/shared';
+import { LIST_PACE } from '../components/listPace';
+import { useVisiblePlayer } from '../../hooks/useVisiblePlayer';
 import { PageTitle, Screen, SectionHeader } from '../components/Screen';
 import { Text } from '../components/Text';
 import { SearchInput, FilterChip } from '../components/Fields';
@@ -16,7 +18,7 @@ import { EmptyState } from '../components/State';
 import { colors, pageGutter, spacing } from '../theme';
 import { useLibraryStore, type LocalPlaylist } from '../../services/library/libraryStore';
 import { isDownloadInProgress, useDownloadsStore } from '../../services/library/downloadsStore';
-import { selectCurrentTrack, usePlayerStore } from '../../services/player/playerStore';
+import { selectCurrentTrack } from '../../services/player/playerStore';
 import { playerService } from '../../services/player/PlayerService';
 import { openSongMenu } from '../songMenu/songMenuStore';
 import { shuffled } from '../../services/local/affinity';
@@ -76,8 +78,8 @@ export function LibraryScreen() {
     () => downloads.filter((record) => record.phase === 'completed' && record.localUri),
     [downloads]
   );
-  const currentTrack = usePlayerStore(selectCurrentTrack);
-  const playing = usePlayerStore((state) => state.status === 'playing');
+  const currentTrack = useVisiblePlayer(selectCurrentTrack);
+  const playing = useVisiblePlayer((state) => state.status === 'playing');
 
   const selectCategory = (next: Category) => {
     setCategory(next);
@@ -403,6 +405,7 @@ export function LibraryScreen() {
   return (
     <Screen padded={false} light>
       <FlatList
+        {...LIST_PACE}
         style={{ flex: 1 }}
         data={items}
         keyExtractor={(item) =>

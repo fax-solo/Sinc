@@ -16,6 +16,8 @@ import { RoundPlayButton } from './Buttons';
 import { CoverLight } from './CoverLight';
 import { Rise, Springy } from './Motion';
 import { CoverRecord, useRecordTints } from './Record';
+import { CanvasLayer } from '../canvas/CanvasLayer';
+import { useSongCanvas } from '../canvas/useSongCanvas';
 import { useSwipeSkip } from './useSwipeSkip';
 import {
   selectCurrentTrack,
@@ -27,6 +29,8 @@ import {
 import { usePlayerProgressStore } from '../../services/player/playerProgressStore';
 import { playerService } from '../../services/player/PlayerService';
 import type { RootStackParamList } from '../../app/navigation/types';
+import { useLightEffects } from '../../hooks/useLightEffects';
+import { useVisiblePlayer } from '../../hooks/useVisiblePlayer';
 import { formatDuration } from '../../utils/format';
 import { seekRatioFromDrag, seekRatioFromTouch } from './seekMath';
 
@@ -366,14 +370,17 @@ export function PreviewTag({ small = false }: { small?: boolean }) {
 const MINI_MARGIN = 8;
 const MINI_RECORD = 46;
 
-/** The song that is on, as a small record that keeps turning over every tab. */
+/** The song that is on: a small record that keeps turning, or its Canvas. */
 export function MiniPlayer() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { width } = useWindowDimensions();
   const visible = useIsFocused();
   const tints = useRecordTints();
-  const track = usePlayerStore(selectCurrentTrack);
-  const status = usePlayerStore((state) => state.status);
+  const track = useVisiblePlayer(selectCurrentTrack);
+  const status = useVisiblePlayer((state) => state.status);
+  // A slow phone keeps its video decoder for the Player and the lyrics.
+  const light = useLightEffects();
+  const canvas = useSongCanvas(track ?? null, !light);
   const { drag, panHandlers } = useSwipeSkip(
     () => void playerService.next(),
     () => void playerService.previous()
@@ -411,13 +418,21 @@ export function MiniPlayer() {
           })}
         >
           <Animated.View style={[styles.miniSong, { transform: [{ translateX: drag }] }]}>
-            <CoverRecord
-              uri={track.artworkUrl}
-              size={MINI_RECORD}
-              spinning={playing && visible}
-              tints={tints.slice(0, 1)}
-              labelRatio={0.62}
-            />
+            <View style={styles.miniCover}>
+              <CoverRecord
+                uri={track.artworkUrl}
+                size={MINI_RECORD}
+                spinning={playing && visible}
+                tints={tints.slice(0, 1)}
+                labelRatio={0.62}
+              />
+              <CanvasLayer
+                uri={canvas.uri}
+                playing={canvas.playing}
+                onError={canvas.handleError}
+                style={styles.miniCanvas}
+              />
+            </View>
             <Rise key={track.id} style={{ flex: 1, gap: 1 }}>
               <Text variant="bodyStrong" numberOfLines={1} style={{ fontSize: 15 }}>
                 {track.title}
@@ -555,5 +570,11 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(11,15,14,0.42)',
   },
   miniSong: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  miniCover: { width: MINI_RECORD, height: miniPlayerHeight - 10, justifyContent: 'center' },
+  miniCanvas: {
+    borderRadius: 12,
+    overflow: 'hidden',
+    backgroundColor: '#0B0F0E',
+  },
   miniProgress: { position: 'absolute', left: 14, right: 14, bottom: 0 },
 });

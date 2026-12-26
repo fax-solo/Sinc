@@ -6,7 +6,7 @@
  * may have changed the refresh rate or battery saver meanwhile). Components
  * subscribe through [useDevicePerformance]; nothing here blocks rendering.
  */
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 import { nativeBridge } from '../native';
 import { sanitizeDisplayInfo, type DisplayModeLike } from './displayModes';
@@ -20,6 +20,8 @@ export interface DevicePerformance {
   modes: DisplayModeLike[];
   powerSaveMode: boolean;
   lowRamDevice: boolean;
+  /** Entry-level hardware: see [isModestDevice]. */
+  modestDevice: boolean;
   /** 0 none … 6 shutdown; 2+ means the device is thermally throttling. */
   thermalStatus: number;
 }
@@ -33,6 +35,7 @@ let cached: DevicePerformance = {
   modes: [],
   powerSaveMode: false,
   lowRamDevice: false,
+  modestDevice: false,
   thermalStatus: 0,
 };
 let loaded = false;
@@ -64,19 +67,23 @@ export function refreshDevicePerformance(): Promise<DevicePerformance> {
   return inFlight;
 }
 
+/** Many small components ask, so all of them share one foreground listener. */
+let foreground: { remove: () => void } | null = null;
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  if (!loaded) void refreshDevicePerformance();
+  foreground ??= AppState.addEventListener('change', (state) => {
+    if (state === 'active') void refreshDevicePerformance();
+  });
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size > 0) return;
+    foreground?.remove();
+    foreground = null;
+  };
+}
+
 export function useDevicePerformance(): DevicePerformance {
-  const [info, setInfo] = useState(cached);
-  useEffect(() => {
-    const listener = () => setInfo(cached);
-    listeners.add(listener);
-    if (!loaded) void refreshDevicePerformance();
-    const subscription = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void refreshDevicePerformance();
-    });
-    return () => {
-      listeners.delete(listener);
-      subscription.remove();
-    };
-  }, []);
-  return info;
+  return useSyncExternalStore(subscribe, getDevicePerformance, getDevicePerformance);
 }

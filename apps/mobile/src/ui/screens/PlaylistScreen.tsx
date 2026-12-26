@@ -4,6 +4,7 @@ import { useState } from 'react';
 import type { CanonicalPlaylist } from '@sinc/shared';
 import { useQuery } from '@tanstack/react-query';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useVisiblePlayer } from '../../hooks/useVisiblePlayer';
 import { CollectionScaffold } from '../components/CollectionScaffold';
 
 import { GlassButton } from '../components/Buttons';
@@ -14,7 +15,7 @@ import { musicApi } from '../../api/music';
 import { useLibraryStore } from '../../services/library/libraryStore';
 
 import { queueTracksForDownload } from '../../services/library/downloadQueue';
-import { selectCurrentTrack, usePlayerStore } from '../../services/player/playerStore';
+import { selectCurrentTrack } from '../../services/player/playerStore';
 import { playerService } from '../../services/player/PlayerService';
 import { openSongMenu } from '../songMenu/songMenuStore';
 import { shareEntity } from '../../utils/share';
@@ -46,8 +47,8 @@ export function PlaylistScreen({
   const addPlaylist = useLibraryStore((state) => state.addPlaylist);
   const playlists = useLibraryStore((state) => state.playlists);
   const downloadedIds = useDownloadedIds();
-  const currentTrack = usePlayerStore(selectCurrentTrack);
-  const playing = usePlayerStore((state) => state.status === 'playing');
+  const currentTrack = useVisiblePlayer(selectCurrentTrack);
+  const playing = useVisiblePlayer((state) => state.status === 'playing');
   const [saved, setSaved] = useState(false);
   const [downloadBusy, setDownloadBusy] = useState(false);
 

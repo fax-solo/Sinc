@@ -26,6 +26,7 @@ import {
   ensureCanvasOffline,
   removeCanvasAsset as deleteLocalCanvas,
 } from '../canvas/canvasAssets';
+import { keepMusicVideoClip } from '../canvas/musicVideoCanvas';
 import { forgetCanvasFailure } from '../canvas/canvasFailureCache';
 import { canvasStorageKey } from '../canvas/canvasIdentity';
 import {
@@ -64,6 +65,7 @@ import {
   type DownloadPermission,
   type DownloadPermissionState,
 } from './downloadPermission';
+import { coverForSystem } from '../../api/artwork';
 export * from './downloadValidation';
 import {
   backoffDelayMs,
@@ -1357,7 +1359,10 @@ export const useDownloadsStore = create<DownloadsState>()(
       const runCanvasAsset = async (jobId: string, track: CanonicalTrack): Promise<void> => {
         patchAsset(jobId, 'canvasAsset', { state: 'downloading' });
         const onlineEnabled = useLyricsPreferences.getState().onlineCanvas;
-        const result = await ensureCanvasOffline(track, { onlineEnabled });
+        const result = await ensureCanvasOffline(track, {
+          onlineEnabled,
+          musicVideo: keepMusicVideoClip,
+        });
         patchAsset(jobId, 'canvasAsset', {
           state: result.state,
           reason: result.reason,
@@ -1700,7 +1705,7 @@ export const useDownloadsStore = create<DownloadsState>()(
                     title: track.title,
                     artist: track.artists[0]?.name ?? 'Unknown Artist',
                     album: track.album?.title,
-                    artworkUrl: track.artworkUrl,
+                    artworkUrl: coverForSystem(track.artworkUrl, 1000),
                     publicFileName: publicName,
                     expectedDurationMs: direct.expectedDurationMs,
                     previewUrl: previewUrl ?? undefined,
@@ -1866,7 +1871,7 @@ export const useDownloadsStore = create<DownloadsState>()(
               resumeNext,
               track.artists[0]?.name ?? null,
               track.album?.title ?? null,
-              track.artworkUrl ?? null,
+              coverForSystem(track.artworkUrl, 1000) ?? null,
               publicFileName(track),
               previewUrl,
               nativeQualityFor(qualityTier),

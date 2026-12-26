@@ -1,19 +1,26 @@
-import { memo, type ComponentProps, type ReactNode } from 'react';
+import { Children, memo, useState, type ComponentProps, type ReactNode } from 'react';
 import {
   Pressable,
   ScrollView,
   StyleSheet,
+  useWindowDimensions,
   View,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
+import { useLightEffects } from '../../hooks/useLightEffects';
+import { useStableCallback } from '../../hooks/useStableCallback';
 import { colors, pageGutter, radii, spacing } from '../theme';
 import { Text } from './Text';
 import { Artwork } from './Artwork';
 import { Springy } from './Motion';
 import { centred, RecordDisc, RecordSheen } from './Record';
 
+/** The narrowest card any rail holds, with its gap. */
+const SMALLEST_CARD = 124;
+
+/** Cards past the screen's edge are built once the rail is moved. */
 export function SectionRail({
   children,
   contentContainerStyle,
@@ -24,9 +31,15 @@ export function SectionRail({
   /** Page gutter to scroll through, so cards leave at the screen's edge. */
   bleed?: number;
 }) {
+  const { width } = useWindowDimensions();
+  const [moved, setMoved] = useState(false);
+  const cards = Children.toArray(children);
+  const ahead = Math.ceil(width / SMALLEST_CARD) + 2;
   return (
     <ScrollView
       horizontal
+      onScroll={moved ? undefined : () => setMoved(true)}
+      scrollEventThrottle={16}
       showsHorizontalScrollIndicator={false}
       style={{ marginHorizontal: -bleed }}
       contentContainerStyle={[
@@ -34,7 +47,7 @@ export function SectionRail({
         contentContainerStyle,
       ]}
     >
-      {children}
+      {moved ? cards : cards.slice(0, ahead)}
     </ScrollView>
   );
 }
@@ -42,6 +55,7 @@ export function SectionRail({
 /** How much of the record shows beside a sleeve in a rail. */
 const PEEK_RATIO = 0.13;
 const PEEK_GROOVES = [0.94, 0.87, 0.8];
+const NO_GROOVES: number[] = [];
 
 /** Sleeve size that fits two records side by side, `gap` apart. */
 export function recordGridSize(pageWidth: number, gap: number = spacing.sm): number {
@@ -78,18 +92,7 @@ function Caption({ title, subtitle }: { title: string; subtitle?: string }) {
   );
 }
 
-export const MediaCard = memo(function MediaCard({
-  title,
-  subtitle,
-  artworkUri,
-  onPress,
-  width = 150,
-  size = 150,
-  radius = radii.md,
-  circular = false,
-  kind,
-  current = false,
-}: {
+interface MediaCardProps {
   title: string;
   subtitle?: string;
   artworkUri?: string | null;
@@ -102,13 +105,31 @@ export const MediaCard = memo(function MediaCard({
   kind?: 'record' | 'song';
   /** This is the song that is on right now. */
   current?: boolean;
-}) {
+}
+
+export function MediaCard({ onPress, ...rest }: MediaCardProps) {
+  return <MediaCardBody {...rest} onPress={useStableCallback(onPress)} />;
+}
+
+const MediaCardBody = memo(function MediaCardBody({
+  title,
+  subtitle,
+  artworkUri,
+  onPress,
+  width = 150,
+  size = 150,
+  radius = radii.md,
+  circular = false,
+  kind,
+  current = false,
+}: MediaCardProps) {
+  const light = useLightEffects();
   const peek = kind === 'record' ? Math.round(size * PEEK_RATIO) : 0;
   return (
     <CardShell onPress={onPress} accessibilityLabel={title} width={width + peek}>
       {peek > 0 ? (
         <View style={{ position: 'absolute', left: peek + size * 0.06, top: size * 0.03 }}>
-          <RecordDisc size={size * 0.94} grooves={PEEK_GROOVES} />
+          <RecordDisc size={size * 0.94} grooves={light ? NO_GROOVES : PEEK_GROOVES} />
         </View>
       ) : null}
       <View style={{ width: size, height: size }}>
@@ -136,17 +157,23 @@ export const MediaCard = memo(function MediaCard({
   );
 });
 
-export const ArtistCard = memo(function ArtistCard({
-  name,
-  artworkUri,
-  onPress,
-  size = 112,
-}: {
+interface ArtistCardProps {
   name: string;
   artworkUri?: string | null;
   onPress: () => void;
   size?: number;
-}) {
+}
+
+export function ArtistCard({ onPress, ...rest }: ArtistCardProps) {
+  return <ArtistCardBody {...rest} onPress={useStableCallback(onPress)} />;
+}
+
+const ArtistCardBody = memo(function ArtistCardBody({
+  name,
+  artworkUri,
+  onPress,
+  size = 112,
+}: ArtistCardProps) {
   return (
     <CardShell onPress={onPress} accessibilityLabel={name} width={size}>
       <Artwork

@@ -45,6 +45,8 @@ interface LyricsPreferencesState {
   autoScroll: boolean;
   /** May stream an authorized Canvas while online (never un-authorized media). */
   onlineCanvas: boolean;
+  /** Fill the Player with the Canvas; off keeps the cover. */
+  playerCanvas: boolean;
   setFontSize: (value: LyricsFontSize) => void;
   setLineSpacing: (value: LyricsLineSpacing) => void;
   setAlignment: (value: LyricsAlignment) => void;
@@ -60,6 +62,7 @@ interface LyricsPreferencesState {
   setShowRomanization: (value: boolean) => void;
   setAutoScroll: (value: boolean) => void;
   setOnlineCanvas: (value: boolean) => void;
+  setPlayerCanvas: (value: boolean) => void;
   reset: () => void;
 }
 
@@ -114,6 +117,7 @@ const DEFAULTS = {
   showRomanization: true,
   autoScroll: true,
   onlineCanvas: true,
+  playerCanvas: true,
 };
 
 export const useLyricsPreferences = create<LyricsPreferencesState>()(
@@ -135,6 +139,7 @@ export const useLyricsPreferences = create<LyricsPreferencesState>()(
       setShowRomanization: (showRomanization) => set({ showRomanization }),
       setAutoScroll: (autoScroll) => set({ autoScroll }),
       setOnlineCanvas: (onlineCanvas) => set({ onlineCanvas }),
+      setPlayerCanvas: (playerCanvas) => set({ playerCanvas }),
       reset: () => set({ ...DEFAULTS }),
     }),
     {
@@ -160,6 +165,7 @@ export const useLyricsPreferences = create<LyricsPreferencesState>()(
         showRomanization: state.showRomanization,
         autoScroll: state.autoScroll,
         onlineCanvas: state.onlineCanvas,
+        playerCanvas: state.playerCanvas,
       }),
     }
   )

@@ -1,6 +1,7 @@
 import { useMemo, type ComponentProps } from 'react';
 import { RefreshControl, View, useWindowDimensions } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useVisiblePlayer } from '../../hooks/useVisiblePlayer';
 import { PageHeader, Screen, SectionHeader } from '../components/Screen';
 import { Rise } from '../components/Motion';
 import {
@@ -16,7 +17,7 @@ import { colors, pageGutter, spacing } from '../theme';
 import { useHomeFeed } from '../../features/home/useHomeFeed';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import { useDownloadsStore } from '../../services/library/downloadsStore';
-import { selectCurrentTrack, usePlayerStore } from '../../services/player/playerStore';
+import { selectCurrentTrack } from '../../services/player/playerStore';
 import { playerService } from '../../services/player/PlayerService';
 import { openSongMenu } from '../songMenu/songMenuStore';
 import type { RootStackParamList } from '../../app/navigation/types';
@@ -58,8 +59,8 @@ export function BrowseCategoryScreen({
   const { home, sections, personalized } = useHomeFeed();
   const playlists = useLibraryStore((state) => state.playlists);
   const downloads = useDownloadsStore((state) => state.downloads);
-  const currentTrack = usePlayerStore(selectCurrentTrack);
-  const playing = usePlayerStore((state) => state.status === 'playing');
+  const currentTrack = useVisiblePlayer(selectCurrentTrack);
+  const playing = useVisiblePlayer((state) => state.status === 'playing');
   const cardSize = recordGridSize(width);
 
   const tileWidth = Math.floor((width - pageGutter * 2 - spacing.sm) / 2);

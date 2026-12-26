@@ -710,31 +710,42 @@ export async function searchCatalog(
     if (signal?.aborted) return {};
   }
 
+  // Songs carry exactly the typed name, so it is not misspelled: "blinding
+  // lights" must not become the artist "Blinding Light". One word proves
+  // nothing: some unknown song is called "Arlena", and Arlene MC was meant.
+  const spelledRight =
+    plan.tokens.length >= 2 &&
+    !trackCorrection &&
+    literalTrackRanking.some((row) => row.features.exactTitle);
+
   const artistPopularity = buildPopularityNormalizer(
     deduplicateArtists(artistPool),
     artistPopularitySignals
   );
-  const artistCorrection = needArtists
-    ? deriveQueryCorrection(
-        trimmed,
-        correctionCandidates(artistOutcomes, (entry) => [entry.name], artistPopularity),
-        localVocabulary()
-      )
-    : null;
-  const albumCorrection = needAlbums
-    ? deriveQueryCorrection(
-        trimmed,
-        correctionCandidates(albumOutcomes, (entry) => [entry.title, entry.artist?.name ?? '']),
-        localVocabulary()
-      )
-    : null;
-  const playlistCorrection = needPlaylists
-    ? deriveQueryCorrection(
-        trimmed,
-        correctionCandidates(playlistOutcomes, (entry) => [entry.name, entry.owner?.name ?? '']),
-        localVocabulary()
-      )
-    : null;
+  const artistCorrection =
+    needArtists && !spelledRight
+      ? deriveQueryCorrection(
+          trimmed,
+          correctionCandidates(artistOutcomes, (entry) => [entry.name], artistPopularity),
+          localVocabulary()
+        )
+      : null;
+  const albumCorrection =
+    needAlbums && !spelledRight
+      ? deriveQueryCorrection(
+          trimmed,
+          correctionCandidates(albumOutcomes, (entry) => [entry.title, entry.artist?.name ?? '']),
+          localVocabulary()
+        )
+      : null;
+  const playlistCorrection =
+    needPlaylists && !spelledRight
+      ? deriveQueryCorrection(
+          trimmed,
+          correctionCandidates(playlistOutcomes, (entry) => [entry.name, entry.owner?.name ?? '']),
+          localVocabulary()
+        )
+      : null;
 
   const dedupedArtistPool = artistPoolFor(artistPool, trackPool);
   const dedupedAlbumPool = deduplicateAlbums(albumPool);

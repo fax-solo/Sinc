@@ -59,7 +59,7 @@ export function DownloadSettingsScreen() {
         <ToggleRow
           icon="videocam-outline"
           title="Canvas"
-          detail="The short video behind the song, when there is one"
+          detail="A short loop from the music video, when there is one"
           value={downloadPrefs.downloadCanvas}
           onChange={downloadPrefs.setDownloadCanvas}
         />

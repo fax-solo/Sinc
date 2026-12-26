@@ -112,6 +112,29 @@ describe('canvas resolver', () => {
     expect(resolution.status).toBe('unavailable');
   });
 
+  it('streams a known Canvas only when both the user and its owner allow it', async () => {
+    const t = track();
+    const known = deps({ authorizedSource: () => source(t) });
+    expect((await resolveCanvas(t, known, { onlineEnabled: false })).status).toBe('unavailable');
+    const save = await resolveCanvas(t, known, { onlineEnabled: false, purpose: 'save' });
+    expect(save.status).toBe('available');
+
+    const downloadOnly = deps({ authorizedSource: () => source(t, { streamAllowed: false }) });
+    expect((await resolveCanvas(t, downloadOnly)).status).toBe('unavailable');
+    expect((await resolveCanvas(t, downloadOnly, { purpose: 'save' })).status).toBe('available');
+  });
+
+  it('tells "there is none" apart from "nobody answered"', async () => {
+    const t = track();
+    const none = await resolveCanvas(t, deps({ lookupOnline: async () => null }));
+    expect(none).not.toHaveProperty('retryable');
+    const offline = await resolveCanvas(
+      t,
+      deps({ lookupOnline: () => Promise.reject(new Error('Network request failed')) })
+    );
+    expect(offline).toMatchObject({ status: 'unavailable', retryable: true });
+  });
+
   it('times out a slow lookup instead of delaying the lyrics screen', async () => {
     const t = track();
     const started = Date.now();

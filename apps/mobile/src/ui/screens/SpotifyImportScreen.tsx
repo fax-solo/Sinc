@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { FlatList, Keyboard, Linking, Pressable, View } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useVisiblePlayer } from '../../hooks/useVisiblePlayer';
 import { Text } from '../components/Text';
 import { PageHeader, SectionHeader } from '../components/Screen';
 import { RoomLight } from '../components/RoomLight';
@@ -21,7 +22,7 @@ import { useLibraryStore } from '../../services/library/libraryStore';
 import { queueTracksForDownload } from '../../services/library/downloadQueue';
 import { useNotificationStore } from '../../features/notifications/notificationStore';
 import { usePreferencesStore } from '../../features/preferences/preferencesStore';
-import { selectCurrentTrack, usePlayerStore } from '../../services/player/playerStore';
+import { selectCurrentTrack } from '../../services/player/playerStore';
 import { playerService } from '../../services/player/PlayerService';
 import { openSongMenu } from '../songMenu/songMenuStore';
 import { TrackSelectionFooter } from '../selection/TrackSelectionFooter';
@@ -52,8 +53,8 @@ export function SpotifyImportScreen({
   const fetchSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const addPlaylist = useLibraryStore((state) => state.addPlaylist);
-  const currentTrack = usePlayerStore(selectCurrentTrack);
-  const playing = usePlayerStore((state) => state.status === 'playing');
+  const currentTrack = useVisiblePlayer(selectCurrentTrack);
+  const playing = useVisiblePlayer((state) => state.status === 'playing');
   const selection = useTrackSelection();
 
   useEffect(() => {

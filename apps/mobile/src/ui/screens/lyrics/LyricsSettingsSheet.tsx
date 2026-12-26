@@ -251,8 +251,8 @@ export function LyricsSettingsSheet({
           }))}
         />
         <Text variant="small" style={{ lineHeight: 18 }}>
-          Canvas appears only when an authorized visual exists for this exact recording; it falls
-          back to artwork. Automatic and Canvas-first modes need a Canvas-capable build.
+          Canvas is a short silent loop from the song&apos;s official music video. Songs without one
+          keep their artwork.
         </Text>
         <Switches>
           <ToggleRow
@@ -262,8 +262,8 @@ export function LyricsSettingsSheet({
           />
         </Switches>
         <Text variant="small" style={{ lineHeight: 18 }}>
-          Offline playback always uses a downloaded Canvas or the artwork. Downloading Canvas is
-          controlled in Settings → Downloads.
+          Uses about 1 to 3 MB per new song. Downloaded songs keep their Canvas for offline; you can
+          turn that off in Settings → Downloads.
         </Text>
         <OptionChips
           label="Artwork blur"

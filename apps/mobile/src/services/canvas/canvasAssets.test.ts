@@ -114,4 +114,30 @@ describe('canvas assets', () => {
     expect(result).toMatchObject({ state: 'downloaded', uri: 'file:///canvas/existing.mp4' });
     expect(cacheMock).not.toHaveBeenCalled();
   });
+
+  it('falls back to the music video, unless online Canvas is off', async () => {
+    const none = { resolverDeps: deps(track(), { authorizedSource: () => null }) };
+    const musicVideo = vi.fn(async () => ({ uri: 'file:///canvas/v.mp4', sizeBytes: 5 }));
+    expect(await ensureCanvasOffline(track(), { ...none, musicVideo })).toMatchObject({
+      state: 'downloaded',
+      uri: 'file:///canvas/v.mp4',
+    });
+    const off = await ensureCanvasOffline(track(), { ...none, musicVideo, onlineEnabled: false });
+    expect(off.state).toBe('unavailable');
+    expect(musicVideo).toHaveBeenCalledTimes(1);
+    const offline = vi.fn(() => Promise.reject(new Error('offline')));
+    const failed = await ensureCanvasOffline(track(), { ...none, musicVideo: offline });
+    expect(failed.state).toBe('failed');
+  });
+
+  it('saves a clip that so far was only kept for a while', async () => {
+    const recent = { key: 'k', localUri: 'file:///recent/k.mp4', sizeBytes: 5, kept: false };
+    const musicVideo = vi.fn(async () => ({ uri: 'file:///canvas/k.mp4' }));
+    const result = await ensureCanvasOffline(track(), {
+      resolverDeps: deps(track(), { local: async () => recent }),
+      onlineEnabled: false,
+      musicVideo,
+    });
+    expect(result.uri).toBe('file:///canvas/k.mp4');
+  });
 });

@@ -1,8 +1,8 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Animated, Easing, StyleSheet, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
+import { useLightEffects } from '../../hooks/useLightEffects';
 import { useCalmMotion } from '../../hooks/useReduceMotion';
-import { useDevicePerformance } from '../../services/display/devicePerformance';
 import { usePersonalizationStore } from '../../services/local/personalizationStore';
 import { genreColor } from '../onboarding/palette';
 import { colors } from '../theme';
@@ -80,10 +80,11 @@ export function useRecordTints(): string[] {
  */
 function useSpin(spinning: boolean) {
   const calm = useCalmMotion();
-  const { powerSaveMode, lowRamDevice } = useDevicePerformance();
+  // A loop that never rests redraws the screen for as long as the song plays.
+  const light = useLightEffects();
   const [angle] = useState(() => new Animated.Value(0));
   const turning = useRef(false);
-  const run = spinning && !calm && !powerSaveMode && !lowRamDevice;
+  const run = spinning && !calm && !light;
 
   useEffect(() => {
     if (!run && !turning.current) return;

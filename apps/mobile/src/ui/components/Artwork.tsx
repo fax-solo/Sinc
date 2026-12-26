@@ -8,7 +8,7 @@ import {
   type ViewStyle,
 } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
-import { artworkUrl } from '../../api/artwork';
+import { artworkUrl, sharpArtworkUrl } from '../../api/artwork';
 import { colors } from '../theme';
 
 interface ArtworkProps {
@@ -35,11 +35,55 @@ export const Artwork = memo(function Artwork({
   const resolved = artworkUrl(uri);
   const [failed, setFailed] = useState(false);
 
+  const sharp = resolved ? sharpArtworkUrl(resolved, size) : undefined;
+  const [sharpFailed, setSharpFailed] = useState(false);
+
   useEffect(() => {
     setFailed(false);
-  }, [resolved]);
+    setSharpFailed(false);
+  }, [resolved, sharp]);
 
   const borderRadius = radius ?? 10;
+
+  if (resolved && sharp && sharp !== resolved && !(failed && sharpFailed)) {
+    // The lists have shown the small one, so it is there at once (offline too)
+    // until the sharp one has loaded over it.
+    return (
+      <View
+        style={[
+          styles.image,
+          { width: size, height: size, borderRadius, backgroundColor: colors.card },
+          style,
+        ]}
+      >
+        {failed ? null : (
+          <Image
+            source={{ uri: resolved }}
+            onError={() => setFailed(true)}
+            accessible={false}
+            accessibilityIgnoresInvertColors
+            resizeMethod="resize"
+            fadeDuration={0}
+            style={StyleSheet.absoluteFill}
+            resizeMode="cover"
+          />
+        )}
+        {sharpFailed ? null : (
+          <Image
+            key={sharp}
+            source={{ uri: sharp }}
+            onError={() => setSharpFailed(true)}
+            accessibilityIgnoresInvertColors
+            accessibilityLabel={accessibilityLabel}
+            resizeMethod="resize"
+            fadeDuration={0}
+            style={StyleSheet.absoluteFill}
+            resizeMode="cover"
+          />
+        )}
+      </View>
+    );
+  }
 
   if (resolved && !failed) {
     return (

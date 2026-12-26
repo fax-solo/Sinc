@@ -2,6 +2,7 @@ import { memo, useEffect, useState } from 'react';
 import { Animated, Easing, Image, Platform, Pressable, StyleSheet, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import Ionicons from '@react-native-vector-icons/ionicons';
+import { sharpArtworkUrl } from '../../api/artwork';
 import { deezer } from '../../services/providers/deezer';
 import { colors } from '../theme';
 import { WALL_TINTS } from './palette';
@@ -259,7 +260,7 @@ function Cover({
         {uri ? (
           <Animated.View style={[StyleSheet.absoluteFill, { opacity: shown }]}>
             <Image
-              source={{ uri }}
+              source={{ uri: sharpArtworkUrl(uri, size) }}
               fadeDuration={0}
               onLoad={() =>
                 Animated.timing(shown, {

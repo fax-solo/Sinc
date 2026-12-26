@@ -1,6 +1,9 @@
 package com.sinc.app
 
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -24,7 +27,31 @@ class MainActivity : ReactActivity() {
     // instead of a hard black strip beside the lyrics. Safe-area insets keep
     // interactive controls out of the gesture/nav area.
     WindowCompat.setDecorFitsSystemWindows(window, false)
+    drawAroundCamera(resources.configuration)
     hideStatusBar()
+  }
+
+  /** Turning the phone does not recreate the activity (see configChanges). */
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    drawAroundCamera(newConfig)
+  }
+
+  /**
+   * With the status bar hidden, Android keeps the strip beside the camera out
+   * of the window and paints it black unless the app asks for it. Upright,
+   * every screen pads its content by the top inset, so the page may fill it.
+   * Sideways most screens ignore the side insets; there the default stays.
+   */
+  private fun drawAroundCamera(configuration: Configuration) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+    val upright = configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
+    window.attributes =
+        window.attributes.apply {
+          layoutInDisplayCutoutMode =
+              if (upright) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+              else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+        }
   }
 
   /**

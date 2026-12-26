@@ -9,6 +9,7 @@
 export const CANVAS_FAILURE_TTL_MS = 5 * 60 * 1000;
 
 const failedAt = new Map<string, number>();
+const forgottenListeners = new Set<(key: string) => void>();
 
 export function canvasRecentlyFailed(key: string, now = Date.now()): boolean {
   const at = failedAt.get(key);
@@ -25,7 +26,16 @@ export function markCanvasFailed(key: string, now = Date.now()): void {
 }
 
 export function forgetCanvasFailure(key: string): void {
-  failedAt.delete(key);
+  if (!failedAt.delete(key)) return;
+  for (const listener of [...forgottenListeners]) listener(key);
+}
+
+/** Tells an open screen that a song it gave up on has a Canvas after all. */
+export function onCanvasFailureForgotten(listener: (key: string) => void): () => void {
+  forgottenListeners.add(listener);
+  return () => {
+    forgottenListeners.delete(listener);
+  };
 }
 
 export function resetCanvasFailureCacheForTests(): void {

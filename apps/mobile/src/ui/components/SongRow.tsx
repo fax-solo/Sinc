@@ -7,6 +7,7 @@ import { Text } from './Text';
 import { Artwork } from './Artwork';
 import { SelectMark } from './SelectMark';
 import { formatDuration } from '../../utils/format';
+import { useStableCallback } from '../../hooks/useStableCallback';
 import { playerService } from '../../services/player/PlayerService';
 
 /** A finger that only starts a scroll has moved on by then. Browsers already wait 50 ms. */
@@ -29,8 +30,23 @@ interface SongRowProps {
   selected?: boolean;
 }
 
-/** A roomy, virtualisation-friendly song row with artwork and one trailing menu. */
-export const SongRow = memo(function SongRow({
+/**
+ * A roomy, virtualisation-friendly song row with artwork and one trailing menu.
+ * The page may redraw as often as it likes: a row redraws when it looks different.
+ */
+export function SongRow({ onPress, onMore, onLongPress, isPlaying, ...rest }: SongRowProps) {
+  return (
+    <SongRowBody
+      {...rest}
+      isPlaying={Boolean(rest.isCurrent && isPlaying)}
+      onPress={useStableCallback(onPress)}
+      onMore={useStableCallback(onMore)}
+      onLongPress={useStableCallback(onLongPress)}
+    />
+  );
+}
+
+const SongRowBody = memo(function SongRowBody({
   track,
   onPress,
   onMore,

@@ -41,7 +41,8 @@ export interface CanvasVideoProps {
   /** Screen focused AND app in the foreground. False pauses decoding. */
   active: boolean;
   style?: ViewProps['style'];
-  onReady?: (size: { width: number; height: number }) => void;
+  /** The first frame is on screen. */
+  onReady?: () => void;
   onError?: (message: string) => void;
 }
 
@@ -59,9 +60,7 @@ export function CanvasVideo({ uri, active, style, onReady, onError }: CanvasVide
           onError?.(payload.message ?? 'Canvas playback failed');
           return;
         }
-        if (payload.state === 'ready' && payload.width && payload.height) {
-          onReady?.({ width: payload.width, height: payload.height });
-        }
+        if (payload.state === 'ready') onReady?.();
       }}
     />
   );

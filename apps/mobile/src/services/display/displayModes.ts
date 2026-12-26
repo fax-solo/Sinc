@@ -15,6 +15,8 @@ export interface RawDisplayInfoLike {
   modes?: ReadonlyArray<DisplayModeLike>;
   powerSaveMode?: boolean;
   lowRamDevice?: boolean;
+  totalMemoryMb?: number;
+  maxCpuMhz?: number;
   thermalStatus?: number;
 }
 
@@ -25,6 +27,8 @@ export interface DisplaySnapshot {
   modes: DisplayModeLike[];
   powerSaveMode: boolean;
   lowRamDevice: boolean;
+  /** An entry-level phone: too little memory or too slow a chip for every effect. */
+  modestDevice: boolean;
   /** 0 none … 6 shutdown; 2+ means the device is thermally throttling. */
   thermalStatus: number;
 }
@@ -42,11 +46,39 @@ export function sanitizeDisplayInfo(raw: RawDisplayInfoLike | null | undefined):
     modes: sanitizeModes(raw?.modes),
     powerSaveMode: Boolean(raw?.powerSaveMode),
     lowRamDevice: Boolean(raw?.lowRamDevice),
+    modestDevice: isModestDevice(raw),
     thermalStatus:
       raw && Number.isFinite(raw.thermalStatus)
         ? Math.min(6, Math.max(0, Math.round(raw.thermalStatus as number)))
         : 0,
   };
+}
+
+/** A phone sold as 4 GB reports a little less than that. */
+const MODEST_MEMORY_MB = 4_300;
+/** Entry-level chips top out at 2.0 GHz (Helio G85, Exynos 850, Unisoc T606). */
+const MODEST_CPU_MHZ = 2_100;
+
+/**
+ * Android's own low-RAM flag is only set on phones with about 2 GB, so a slow
+ * 4 GB phone would get every effect. An unreadable value never counts.
+ */
+export function isModestDevice(raw: RawDisplayInfoLike | null | undefined): boolean {
+  if (raw?.lowRamDevice) return true;
+  const under = (value: number | undefined, limit: number) =>
+    value !== undefined && Number.isFinite(value) && value > 0 && value < limit;
+  return under(raw?.totalMemoryMb, MODEST_MEMORY_MB) || under(raw?.maxCpuMhz, MODEST_CPU_MHZ);
+}
+
+/** `auto` lets the phone decide. */
+export type EffectsPreference = 'auto' | 'light' | 'full';
+
+export function wantsLightEffects(
+  preference: EffectsPreference,
+  device: { powerSaveMode: boolean; modestDevice: boolean }
+): boolean {
+  if (device.powerSaveMode || preference === 'light') return true;
+  return preference === 'auto' && device.modestDevice;
 }
 
 export interface DisplayModeLike {

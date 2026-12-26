@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { RefreshControl, View, useWindowDimensions } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
 import type { CanonicalPlaylist, CanonicalTrack } from '@sinc/shared';
+import { useVisiblePlayer } from '../../hooks/useVisiblePlayer';
 import { Screen, SectionHeader } from '../components/Screen';
 import { Text } from '../components/Text';
 import { HomeSkeleton, EmptyState, ErrorState, ListSkeleton } from '../components/State';
@@ -22,7 +23,7 @@ import {
   useNotificationStore,
   selectUnreadCount,
 } from '../../features/notifications/notificationStore';
-import { selectCurrentTrack, usePlayerStore } from '../../services/player/playerStore';
+import { selectCurrentTrack } from '../../services/player/playerStore';
 import { playerService } from '../../services/player/PlayerService';
 import { openSongMenu } from '../songMenu/songMenuStore';
 import { playlistArtworkUrl } from '../../components/PlaylistCover';
@@ -35,6 +36,8 @@ import type { RootStackParamList } from '../../app/navigation/types';
 
 /** Reaches past the hero, then the page is back to plain dark. */
 const LIGHT_HEIGHT = 520;
+/** How far below the screen the next sections are already built. */
+const READ_AHEAD = 1_400;
 const SOFT_WHITE = 'rgba(255,255,255,0.82)';
 const HERO_NAME = {
   fontSize: 34,
@@ -105,7 +108,7 @@ function HomeSection({
 
 export function HomeScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const focused = useIsFocused();
   const username = useProfileStore((state) => state.username);
   const displayName = useProfileStore((state) => state.displayName);
@@ -119,13 +122,22 @@ export function HomeScreen() {
   const hiddenArtistNames = useLibraryStore((state) => state.hiddenArtistNames);
   const playlists = useLibraryStore((state) => state.playlists);
   const downloads = useDownloadsStore((state) => state.downloads);
-  const currentTrack = usePlayerStore(selectCurrentTrack);
-  const status = usePlayerStore((state) => state.status);
+  const currentTrack = useVisiblePlayer(selectCurrentTrack);
+  const status = useVisiblePlayer((state) => state.status);
   const onboardingCompleted = usePersonalizationStore((state) => state.onboardingCompleted);
   // The full first-launch flow also lives above Home; never stack the old
   // taste picker behind it.
   const fullOnboardingVisible = useOnboardingStore((state) => state.record?.status === 'pending');
+  // The page is built as far as it has been read, plus some way ahead.
+  const [depth, setDepth] = useState(() => Math.ceil(height / 300) + 1);
+  const readTo = useRef(height);
   const [pickerDismissed, setPickerDismissed] = useState(false);
+
+  const buildAhead = (contentHeight: number) => {
+    if (depth < sections.length && contentHeight - readTo.current < READ_AHEAD) {
+      setDepth(depth + 2);
+    }
+  };
 
   const showTastePicker =
     !onboardingCompleted &&
@@ -310,6 +322,13 @@ export function HomeScreen() {
       scroll
       padded={false}
       scrollProps={{
+        scrollEventThrottle: 100,
+        onScroll: ({ nativeEvent: { contentOffset, layoutMeasurement, contentSize } }) => {
+          readTo.current = contentOffset.y + layoutMeasurement.height;
+          buildAhead(contentSize.height);
+        },
+        // Also after a flick straight to the end, when no more scrolling follows.
+        onContentSizeChange: (_, contentHeight) => buildAhead(contentHeight),
         refreshControl: (
           <RefreshControl
             refreshing={home.isRefetching || personalized.isRefetching}
@@ -461,7 +480,7 @@ export function HomeScreen() {
           </HomeSection>
         ) : null}
 
-        {sections.map((section, sectionIndex) => {
+        {sections.slice(0, depth).map((section, sectionIndex) => {
           if (section.kind === 'mixes') return null;
           // Stable while other sections come and go, so nothing arrives twice.
           const name = `${section.kind}-${section.title}`;

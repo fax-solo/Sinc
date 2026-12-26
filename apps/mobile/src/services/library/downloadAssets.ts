@@ -65,6 +65,22 @@ export function assetStateLabel(state: OptionalAssetState | undefined): string {
   }
 }
 
+/**
+ * A Canvas can turn up after its song was downloaded. True when that download
+ * should get it now: asked for, not there yet, and not removed by the user.
+ */
+export function downloadStillWantsCanvas(
+  record:
+    | { phase: string; requestedAssets?: RequestedAssets; canvasAsset?: OptionalAssetInfo }
+    | undefined,
+  downloadCanvas: boolean
+): boolean {
+  if (record?.phase !== 'completed') return false;
+  if (!(record.requestedAssets?.canvas ?? downloadCanvas)) return false;
+  const state = record.canvasAsset?.state;
+  return state === undefined || state === 'unavailable' || state === 'failed';
+}
+
 /** Short tone for compact badges: success, error, muted. */
 export function assetStateTone(
   state: OptionalAssetState | undefined

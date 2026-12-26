@@ -1,0 +1,61 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SearchResults } from '../../api/music';
+import { createEarlyPaint, EARLY_PAINT_MS, resultsToKeep } from './searchPainting';
+
+const answer = (...ids: string[]): SearchResults =>
+  ({
+    artists: { data: ids.map((id) => ({ id, name: id })), meta: {} },
+  }) as unknown as SearchResults;
+
+describe('createEarlyPaint', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('stays quiet when the search finishes in time', () => {
+    const paint = vi.fn();
+    const early = createEarlyPaint(paint);
+    early.offer(answer('a'));
+    early.offer(answer('a', 'b'));
+    early.stop();
+    vi.advanceTimersByTime(EARLY_PAINT_MS * 2);
+    expect(paint).not.toHaveBeenCalled();
+  });
+
+  it('paints a slow search once, with the most it has', () => {
+    const paint = vi.fn();
+    const early = createEarlyPaint(paint);
+    early.offer(answer('a'));
+    early.offer(answer('a', 'b'));
+    vi.advanceTimersByTime(EARLY_PAINT_MS);
+    early.offer(answer('a', 'b', 'c'));
+    expect(paint.mock.calls).toEqual([[answer('a', 'b')]]);
+  });
+
+  it('paints the first answer that comes after the wait', () => {
+    const paint = vi.fn();
+    const early = createEarlyPaint(paint);
+    vi.advanceTimersByTime(EARLY_PAINT_MS);
+    expect(paint).not.toHaveBeenCalled();
+    early.offer(answer('a'));
+    expect(paint).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('resultsToKeep', () => {
+  const shown = { pages: [answer('a')] };
+  const key = (query: string, type = 'all') => ['search', query, type, 'live'];
+
+  it('keeps results for the same words, and while typing on or deleting', () => {
+    for (const query of ['blinding', 'blinding lights', 'blin']) {
+      expect(resultsToKeep(shown, key('blinding'), query, 'all')).toBe(shown);
+    }
+  });
+
+  it('drops them for another search, another tab, or when there was nothing', () => {
+    expect(resultsToKeep(shown, key('blinding'), 'espresso', 'all')).toBeUndefined();
+    expect(resultsToKeep(shown, key('blinding'), 'blinding', 'tracks')).toBeUndefined();
+    expect(
+      resultsToKeep({ pages: [answer()] }, key('blinding'), 'blinding', 'all')
+    ).toBeUndefined();
+  });
+});

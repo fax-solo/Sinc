@@ -13,6 +13,7 @@ import {
   type ViewStyle,
 } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
+import { useLightEffects } from '../../hooks/useLightEffects';
 import { useCalmMotion } from '../../hooks/useReduceMotion';
 import { colors } from '../theme';
 
@@ -83,7 +84,9 @@ export function Rise({
   children: ReactNode;
   style?: StyleProp<ViewStyle>;
 }) {
-  const calm = useCalmMotion();
+  // A page opens with a dozen of these at once: too much for a slow phone.
+  const light = useLightEffects();
+  const calm = useCalmMotion() || light;
   const [enter] = useState(() => new Animated.Value(calm ? 1 : 0));
   useEffect(() => {
     if (calm) {

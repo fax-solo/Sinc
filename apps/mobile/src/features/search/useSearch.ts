@@ -5,6 +5,7 @@ import { musicApi, type SearchResults, type SearchType } from '../../api/music';
 import { getCachedSearch, setCachedSearch } from '../../api/resultCache';
 import { mergeSearchPages } from './mergeSearchPages';
 import { initialDataUpdatedAtFor, shouldKeepPreviousSearchResults } from './searchCachePolicy';
+import { createEarlyPaint, resultsToKeep } from './searchPainting';
 import { track } from '../../services/analytics/analytics';
 import { MIN_QUERY_CHARS } from './searchStore';
 
@@ -45,24 +46,28 @@ export function useSearch(
       // with nothing cached; a background refresh must not replace good data
       // with a thinner partial.
       const streamPartials =
-        page === 1 && !signal.aborted && queryClient.getQueryData(queryKey) === undefined;
+        page === 1 &&
+        !signal.aborted &&
+        queryClient.getQueryData(queryKey) === undefined &&
+        // Enter after typing: the finished live results are still on screen.
+        !(
+          mode === 'full' &&
+          queryClient.getQueryState(['search', normalizedKey, type, 'live'])?.status === 'success'
+        );
+      const early = streamPartials
+        ? createEarlyPaint((partial) => {
+            if (signal.aborted) return;
+            queryClient.setQueryData<InfiniteData<SearchResults>>(queryKey, {
+              pages: [partial],
+              pageParams: [1],
+            });
+          })
+        : null;
       const existingFirstPage =
         queryClient.getQueryData<InfiniteData<SearchResults>>(queryKey)?.pages[0];
-      const fetched = await musicApi.search(trimmed, type, signal, {
-        page,
-        mode,
-        ...(streamPartials
-          ? {
-              onPartial: (partial: SearchResults) => {
-                if (signal.aborted) return;
-                queryClient.setQueryData<InfiniteData<SearchResults>>(queryKey, {
-                  pages: [partial],
-                  pageParams: [1],
-                });
-              },
-            }
-          : {}),
-      });
+      const fetched = await musicApi
+        .search(trimmed, type, signal, { page, mode, ...(early ? { onPartial: early.offer } : {}) })
+        .finally(() => early?.stop());
       // A partial refresh is not allowed to downgrade a complete page that is
       // already on screen (or cached): keep the good rows, provider failures
       // are retried on the next mount.
@@ -97,6 +102,8 @@ export function useSearch(
     // immediately stale so reopening the search refreshes them in the
     // background while the cached rows remain visible.
     initialDataUpdatedAt: initialDataUpdatedAtFor(cached),
+    placeholderData: (previous, previousQuery) =>
+      resultsToKeep(previous, previousQuery?.queryKey, normalizedKey, type),
     enabled: ready,
     staleTime: 5 * 60 * 1000,
     retry: 1,

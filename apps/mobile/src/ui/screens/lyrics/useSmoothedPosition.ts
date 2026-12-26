@@ -10,9 +10,8 @@
  * it updates once per displayed frame, so a 90/120 Hz panel actually gets
  * 90/120 updates per second when the device keeps up. requestAnimationFrame
  * follows Android's current display cadence, so thermal throttling and
- * system refresh-rate limits are respected automatically. In battery saver
- * or on a low-RAM device updates are limited to every other frame (still
- * relative to the panel rate). There is no global FPS cap.
+ * system refresh-rate limits are respected automatically. With light effects
+ * (battery saver, entry-level phones) it updates about 20 times a second.
  *
  * Explicit seeks are signalled by the progress store's `seekSerial`; a seek,
  * a pause/resume and a track change all re-anchor instead of being mistaken for
@@ -31,8 +30,12 @@ import {
   type PlaybackAnchor,
 } from '../../../services/lyrics/lyricSync';
 import { useDevicePerformance } from '../../../services/display/devicePerformance';
+import { useLightEffects } from '../../../hooks/useLightEffects';
 import { useAppActive } from '../../../hooks/useAppActive';
 import { frameIntervalMs, shouldPublishPosition, smoothFrameInterval } from './frameTiming';
+
+/** A little under 50 ms, so the third frame of a 60 Hz panel still counts. */
+const LIGHT_INTERVAL_MS = 48;
 
 export function useSmoothedPosition(enabled = true): number {
   const positionMs = usePlayerProgressStore((state) => state.positionMs);
@@ -40,7 +43,8 @@ export function useSmoothedPosition(enabled = true): number {
   const playing = usePlayerStore((state) => state.status === 'playing');
   const trackId = usePlayerStore((state) => selectCurrentTrack(state)?.id ?? '');
   const appActive = useAppActive();
-  const { refreshRate, powerSaveMode, lowRamDevice } = useDevicePerformance();
+  const { refreshRate } = useDevicePerformance();
+  const constrained = useLightEffects();
   const anchorRef = useRef<PlaybackAnchor>({ positionMs, atMs: 0, rate: 1 });
   const seekRef = useRef(seekSerial);
   const trackRef = useRef(trackId);
@@ -70,10 +74,9 @@ export function useSmoothedPosition(enabled = true): number {
     anchorRef.current = nextPlaybackAnchor(null, { positionMs: current, atMs: Date.now() });
 
     const targetFrameMs = frameIntervalMs(refreshRate);
-    // Battery saver / low-RAM: update every other frame. This scales with the
-    // panel (30 Hz on 60 Hz, 60 Hz on 120 Hz) instead of hardcoding a rate.
-    const constrained = powerSaveMode || lowRamDevice;
-    const minIntervalMs = constrained ? targetFrameMs * 2 : 0;
+    // Every update lays the line's text out again. A slow phone gets a steady
+    // 20 a second instead of missing most of 60.
+    const minIntervalMs = constrained ? Math.max(targetFrameMs * 2, LIGHT_INTERVAL_MS) : 0;
 
     let raf = 0;
     let lastPaintAt = 0;
@@ -117,7 +120,7 @@ export function useSmoothedPosition(enabled = true): number {
     };
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
-  }, [playing, enabled, appActive, refreshRate, powerSaveMode, lowRamDevice]);
+  }, [playing, enabled, appActive, refreshRate, constrained]);
 
   return playing && enabled && appActive ? display : positionMs;
 }

@@ -17,6 +17,7 @@ import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { ArtistDetail, ArtistFollowState, CanonicalArtist, ExternalLinks } from '@sinc/shared';
 import { formatCompactNumber } from '@sinc/shared';
+import { useVisiblePlayer } from '../../hooks/useVisiblePlayer';
 import { Text } from '../components/Text';
 import { GlassButton, IconButton, PrimaryButton } from '../components/Buttons';
 import { Rise, Springy } from '../components/Motion';
@@ -33,7 +34,7 @@ import { getArtistStatisticsClient } from '../../api/artistStatistics';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import { useDownloadsStore } from '../../services/library/downloadsStore';
 import { queueTracksForDownload } from '../../services/library/downloadQueue';
-import { selectCurrentTrack, usePlayerStore } from '../../services/player/playerStore';
+import { selectCurrentTrack } from '../../services/player/playerStore';
 import { playerService } from '../../services/player/PlayerService';
 import { openSongMenu } from '../songMenu/songMenuStore';
 import { shareEntity } from '../../utils/share';
@@ -42,6 +43,7 @@ import { openSpotifyUrl } from '../../services/providers/spotifyUrl';
 import { useTrackSelection } from '../selection/useTrackSelection';
 import { TrackSelectionFooter } from '../selection/TrackSelectionFooter';
 import type { RootStackParamList } from '../../app/navigation/types';
+import { sharpArtworkUrl } from '../../api/artwork';
 import { styles } from './artistHubStyles';
 import {
   albumSubtitle,
@@ -257,8 +259,8 @@ export function ArtistHubScreen({ route, navigation }: Props) {
   });
 
   const downloads = useDownloadsStore((state) => state.downloads);
-  const currentTrack = usePlayerStore(selectCurrentTrack);
-  const playing = usePlayerStore((state) => state.status === 'playing');
+  const currentTrack = useVisiblePlayer(selectCurrentTrack);
+  const playing = useVisiblePlayer((state) => state.status === 'playing');
 
   const [downloadBusy, setDownloadBusy] = useState(false);
   const [bioExpanded, setBioExpanded] = useState(false);
@@ -406,7 +408,7 @@ export function ArtistHubScreen({ route, navigation }: Props) {
         <View style={{ height: hero }}>
           {artist?.artworkUrl ? (
             <Image
-              source={{ uri: artist.artworkUrl }}
+              source={{ uri: sharpArtworkUrl(artist.artworkUrl, Math.max(width, hero)) }}
               style={StyleSheet.absoluteFill}
               resizeMode="cover"
               accessibilityLabel={`${artist.name} photo`}

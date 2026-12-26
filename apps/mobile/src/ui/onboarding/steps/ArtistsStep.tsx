@@ -12,6 +12,7 @@ import {
 } from '../../../features/onboarding/artistSearch';
 import { useOnboardingStore } from '../../../features/onboarding/onboardingStore';
 import { deezer } from '../../../services/providers/deezer';
+import { sharpArtworkUrl } from '../../../api/artwork';
 import { useLimitNotice } from '../useLimitNotice';
 import { BigButton, Footer, Rise, Springy, StepTitle } from '../parts';
 import { initialColor, suggestedArtists } from '../palette';
@@ -455,7 +456,7 @@ function ArtistArtwork({
   if (artworkUrl) {
     return (
       <Image
-        source={{ uri: artworkUrl }}
+        source={{ uri: sharpArtworkUrl(artworkUrl, size) }}
         style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: colors.input }}
       />
     );

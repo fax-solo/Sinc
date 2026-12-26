@@ -518,6 +518,10 @@ export interface NativeDisplayInfo {
   powerSaveMode: boolean;
   /** The OS classified this as a low-RAM device. */
   lowRamDevice: boolean;
+  /** Memory of the phone, 0 when unknown. */
+  totalMemoryMb: number;
+  /** Top speed of its fastest core, 0 when unreadable. */
+  maxCpuMhz: number;
   /**
    * PowerManager thermal status (0 none … 6 shutdown), 0 when unavailable.
    * 2+ means the device is throttling and Sinc must not pin a high mode.
@@ -547,6 +551,8 @@ export interface NativeCanvasAsset {
   height?: number;
   durationMs?: number;
   mimeType?: string;
+  /** False for a clip that may be cleared to make room; it is not saved. */
+  kept?: boolean;
 }
 
 export interface NativeCanvasStorageStats {
@@ -562,6 +568,26 @@ export interface NativeCanvasStorageStats {
 export interface NativeCanvasModule {
   available(): boolean;
   cache(url: string, key: string): Promise<NativeCanvasAsset>;
+  /** Cuts a short silent piece out of an online video, reading only that part. */
+  clip(
+    url: string,
+    userAgent: string,
+    key: string,
+    startMs: number,
+    durationMs: number
+  ): Promise<NativeCanvasAsset>;
+  /**
+   * Browser only: the seconds from `startSeconds` on, held in memory and ready to
+   * repeat. Null for a file that cannot be cut.
+   */
+  piece?(
+    url: string,
+    userAgent: string,
+    startSeconds: number,
+    seconds: number
+  ): Promise<{ uri: string; sizeBytes: number } | null>;
+  /** Turns a clip into a saved Canvas; null when there is none. */
+  keep(key: string): Promise<NativeCanvasAsset | null>;
   remove(key: string): Promise<void>;
   local(key: string): Promise<NativeCanvasAsset | null>;
   list(): Promise<NativeCanvasAsset[]>;

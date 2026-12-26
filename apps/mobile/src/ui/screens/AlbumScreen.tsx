@@ -3,6 +3,7 @@ import { useState } from 'react';
 
 import { useQuery } from '@tanstack/react-query';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useVisiblePlayer } from '../../hooks/useVisiblePlayer';
 import { CollectionScaffold } from '../components/CollectionScaffold';
 
 import { GlassButton } from '../components/Buttons';
@@ -13,7 +14,7 @@ import { musicApi } from '../../api/music';
 import { useLibraryStore } from '../../services/library/libraryStore';
 
 import { queueTracksForDownload } from '../../services/library/downloadQueue';
-import { selectCurrentTrack, usePlayerStore } from '../../services/player/playerStore';
+import { selectCurrentTrack } from '../../services/player/playerStore';
 import { playerService } from '../../services/player/PlayerService';
 import { openSongMenu } from '../songMenu/songMenuStore';
 import { shareEntity } from '../../utils/share';
@@ -36,8 +37,8 @@ export function AlbumScreen({
   const followedAlbums = useLibraryStore((state) => state.followedAlbums);
   const toggleFollowAlbum = useLibraryStore((state) => state.toggleFollowAlbum);
   const downloadedIds = useDownloadedIds();
-  const currentTrack = usePlayerStore(selectCurrentTrack);
-  const playing = usePlayerStore((state) => state.status === 'playing');
+  const currentTrack = useVisiblePlayer(selectCurrentTrack);
+  const playing = useVisiblePlayer((state) => state.status === 'playing');
   const [downloadBusy, setDownloadBusy] = useState(false);
 
   const album = query.data?.album;

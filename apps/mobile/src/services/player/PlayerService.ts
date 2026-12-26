@@ -37,6 +37,7 @@ import type {
 } from '../native/types';
 import { similarSongsFor } from './autoplay';
 import { selectCurrentTrack, usePlayerStore } from './playerStore';
+import { coverForSystem } from '../../api/artwork';
 import { usePlayerProgressStore } from './playerProgressStore';
 import { usePersonalizationStore } from '../local/personalizationStore';
 import { playbackTracker } from '../history/playbackTracker';
@@ -1086,7 +1087,7 @@ class PlayerService {
         title: track.title,
         artist: track.artists.map((a) => a.name).join(', '),
         albumTitle: track.album?.title,
-        artworkUrl: track.artworkUrl,
+        artworkUrl: coverForSystem(track.artworkUrl),
         durationMs: track.durationMs > 0 ? track.durationMs : undefined,
         favorite: useLibraryStore.getState().favoriteIds.has(track.id),
       });
@@ -1356,7 +1357,7 @@ class PlayerService {
           title: next.title,
           artist: next.artists.map((a) => a.name).join(', '),
           albumTitle: next.album?.title,
-          artworkUrl: next.artworkUrl,
+          artworkUrl: coverForSystem(next.artworkUrl),
           durationMs: next.durationMs > 0 ? next.durationMs : undefined,
           favorite: useLibraryStore.getState().favoriteIds.has(next.id),
         })

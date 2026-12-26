@@ -5,6 +5,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQuery } from '@tanstack/react-query';
 import type { CanonicalTrack } from '@sinc/shared';
+import { LIST_PACE } from '../components/listPace';
 import { FilterChip, SearchInput } from '../components/Fields';
 import { RoomLight } from '../components/RoomLight';
 import { PageHeader, SectionHeader } from '../components/Screen';
@@ -305,6 +306,7 @@ export function AddSongsScreen({
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <RoomLight />
       <FlatList
+        {...LIST_PACE}
         style={{ flex: 1 }}
         data={results}
         keyExtractor={(item) => item.id}

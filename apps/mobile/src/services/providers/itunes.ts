@@ -142,7 +142,31 @@ function searchPath(term: string, entity: string, limit: number, offset = 0): st
   return offset > 0 ? `${base}&offset=${offset}` : base;
 }
 
+export interface MusicVideoPreview {
+  title: string;
+  artist: string;
+  seconds: number;
+  previewUrl: string;
+}
+
 export const itunes = {
+  /** Official music videos that come with a playable preview. */
+  async searchVideos(query: string, limit = 10): Promise<MusicVideoPreview[]> {
+    const json = await request<{ results?: iTunesTrack[] }>(searchPath(query, 'musicVideo', limit));
+    return (json.results ?? []).flatMap((row) =>
+      row.previewUrl && row.trackName && row.artistName
+        ? [
+            {
+              title: row.trackName,
+              artist: row.artistName,
+              seconds: Math.round((row.trackTimeMillis ?? 0) / 1000),
+              previewUrl: row.previewUrl,
+            },
+          ]
+        : []
+    );
+  },
+
   async searchTracks(
     query: string,
     limit = 25,

@@ -1,9 +1,12 @@
 package com.sinc.app.modules
 
+import android.media.MediaCodec
 import android.media.MediaCodecList
+import android.media.MediaDataSource
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
 import android.net.Uri
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
@@ -15,6 +18,7 @@ import com.facebook.react.bridge.WritableMap
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 
 /**
@@ -31,15 +35,21 @@ class SincCanvasModule(private val reactContext: ReactApplicationContext) :
   override fun getName(): String = "SincCanvas"
 
   private val executor = Executors.newSingleThreadExecutor()
-  private val metadataCache = mutableMapOf<String, VideoInfo>()
+  /** Cutting a clip takes seconds; the songs after it must not wait for that. */
+  private val clipExecutor = Executors.newSingleThreadExecutor()
+  private val metadataCache = java.util.concurrent.ConcurrentHashMap<String, VideoInfo>()
 
   private val directory: File
     get() = File(reactContext.filesDir, "canvas").apply { mkdirs() }
 
+  /** Clips of recently played songs. Android may clear these when space is low. */
+  private val recentDirectory: File
+    get() = File(reactContext.cacheDir, "canvas-recent").apply { mkdirs() }
+
   private fun validKey(key: String): Boolean = KEY_PATTERN.matches(key)
 
-  private fun filesForKey(key: String): List<File> =
-    directory.listFiles()?.filter { it.isFile && it.name.startsWith("$key.") } ?: emptyList()
+  private fun filesForKey(key: String, from: File = directory): List<File> =
+    from.listFiles()?.filter { it.isFile && it.name.startsWith("$key.") } ?: emptyList()
 
   private data class VideoInfo(val width: Int, val height: Int, val durationMs: Long)
 
@@ -114,6 +124,7 @@ class SincCanvasModule(private val reactContext: ReactApplicationContext) :
       putInt("height", info.height)
       putDouble("durationMs", info.durationMs.toDouble())
       putString("mimeType", mimeForExtension(file.extension))
+      putBoolean("kept", file.parentFile == directory)
     }
   }
 
@@ -213,6 +224,174 @@ class SincCanvasModule(private val reactContext: ReactApplicationContext) :
   }
 
   @ReactMethod
+  fun clip(
+    url: String,
+    userAgent: String,
+    key: String,
+    startMs: Double,
+    durationMs: Double,
+    promise: Promise,
+  ) {
+    if (!validKey(key)) {
+      promise.reject("CANVAS_INVALID_KEY", "Invalid Canvas storage key")
+      return
+    }
+    clipExecutor.execute {
+      val part = File(recentDirectory, ".part-$key")
+      try {
+        if (!URL(url).protocol.equals("https", ignoreCase = true)) {
+          throw IllegalArgumentException("Canvas media must be an https URL")
+        }
+        RangeSource(url, userAgent).use { source ->
+          cutClip(source, part, startMs.toLong() * 1000, durationMs.toLong() * 1000)
+        }
+        probeVideo(part, requireVideoTrack = true)
+        val target = File(recentDirectory, "$key.mp4")
+        target.delete()
+        if (!part.renameTo(target)) throw IllegalStateException("The clip could not be stored")
+        trimRecent()
+        promise.resolve(assetFor(target))
+      } catch (error: Exception) {
+        part.delete()
+        promise.reject("CANVAS_CLIP_FAILED", error.message ?: "The clip failed", error)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun keep(key: String, promise: Promise) {
+    if (!validKey(key)) {
+      promise.reject("CANVAS_INVALID_KEY", "Invalid Canvas storage key")
+      return
+    }
+    executor.execute {
+      try {
+        val saved = filesForKey(key).firstOrNull()
+        val recent = filesForKey(key, recentDirectory).firstOrNull()
+        if (saved != null || recent == null) {
+          promise.resolve(saved?.let { assetFor(it) })
+          return@execute
+        }
+        // A copy, not a move: this clip may be on screen right now.
+        val target = File(directory, recent.name)
+        val part = File(directory, ".part-$key-${System.currentTimeMillis()}")
+        recent.copyTo(part, overwrite = true)
+        if (!part.renameTo(target)) {
+          part.delete()
+          throw IllegalStateException("The clip could not be stored")
+        }
+        promise.resolve(assetFor(target))
+      } catch (error: Exception) {
+        promise.reject("CANVAS_KEEP_FAILED", error.message ?: "The clip was not saved", error)
+      }
+    }
+  }
+
+  private fun trimRecent() {
+    val clips = recentDirectory.listFiles()?.filter { it.isFile } ?: return
+    clips.sortedByDescending { it.lastModified() }.drop(MAX_RECENT_CLIPS).forEach { it.delete() }
+  }
+
+  /** Copies the pictures of one part into a file of their own, without re-encoding. */
+  private fun cutClip(source: MediaDataSource, target: File, startUs: Long, lengthUs: Long) {
+    val extractor = MediaExtractor()
+    var muxer: MediaMuxer? = null
+    try {
+      extractor.setDataSource(source)
+      val track = (0 until extractor.trackCount).firstOrNull { index ->
+        extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+      } ?: throw IllegalArgumentException("The video has no picture")
+      extractor.selectTrack(track)
+      extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+      val firstUs = extractor.sampleTime
+      if (firstUs < 0) throw IllegalArgumentException("The video ends before the clip")
+      val output = MediaMuxer(target.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+      muxer = output
+      val outputTrack = output.addTrack(extractor.getTrackFormat(track))
+      output.start()
+      val buffer = ByteBuffer.allocate(MAX_SAMPLE_BYTES)
+      val info = MediaCodec.BufferInfo()
+      while (true) {
+        val timeUs = extractor.sampleTime - firstUs
+        if (extractor.sampleTime < 0 || timeUs > lengthUs) break
+        val size = extractor.readSampleData(buffer, 0)
+        if (size < 0) break
+        // Pictures that belong before the first one cannot be shown.
+        if (timeUs >= 0) {
+          val key = extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
+          info.set(0, size, timeUs, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+          output.writeSampleData(outputTrack, buffer, info)
+        }
+        if (!extractor.advance()) break
+      }
+      output.stop()
+    } finally {
+      try {
+        muxer?.release()
+      } catch (_: Exception) {
+        // Nothing was written; the first error says why.
+      }
+      extractor.release()
+    }
+  }
+
+  /** An online file read in blocks, so that a clip costs only its own part. */
+  private class RangeSource(private val url: String, private val userAgent: String) :
+    MediaDataSource() {
+    private var size = -1L
+    private val blocks = object : LinkedHashMap<Long, ByteArray>(16, 0.75f, true) {
+      override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>?) =
+        this.size > MAX_BLOCKS
+    }
+
+    @Synchronized
+    override fun getSize(): Long {
+      if (size < 0) block(0)
+      return size
+    }
+
+    @Synchronized
+    override fun readAt(position: Long, buffer: ByteArray, offset: Int, length: Int): Int {
+      if (length == 0) return 0
+      if (position >= getSize()) return -1
+      val data = block(position / BLOCK_BYTES)
+      val from = (position % BLOCK_BYTES).toInt()
+      val count = minOf(length, data.size - from)
+      if (count <= 0) return -1
+      System.arraycopy(data, from, buffer, offset, count)
+      return count
+    }
+
+    private fun block(index: Long): ByteArray = blocks.getOrPut(index) {
+      val from = index * BLOCK_BYTES
+      val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 10_000
+        readTimeout = 20_000
+        setRequestProperty("User-Agent", userAgent)
+        setRequestProperty("Accept-Encoding", "identity")
+        setRequestProperty("Range", "bytes=$from-${from + BLOCK_BYTES - 1}")
+      }
+      try {
+        if (connection.responseCode != HttpURLConnection.HTTP_PARTIAL) {
+          throw java.io.IOException("Video request failed with HTTP ${connection.responseCode}")
+        }
+        size = connection.getHeaderField("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
+          ?: throw java.io.IOException("The video server did not state a size")
+        connection.inputStream.use { it.readBytes() }
+      } finally {
+        connection.disconnect()
+      }
+    }
+
+    override fun close() = blocks.clear()
+
+    private companion object {
+      const val BLOCK_BYTES = 512L * 1024
+      const val MAX_BLOCKS = 8
+    }
+  }
+
+  @ReactMethod
   fun remove(key: String, promise: Promise) {
     if (!validKey(key)) {
       promise.reject("CANVAS_INVALID_KEY", "Invalid Canvas storage key")
@@ -220,7 +399,7 @@ class SincCanvasModule(private val reactContext: ReactApplicationContext) :
     }
     executor.execute {
       try {
-        for (file in filesForKey(key)) file.delete()
+        for (file in filesForKey(key) + filesForKey(key, recentDirectory)) file.delete()
         promise.resolve(null)
       } catch (error: Exception) {
         promise.reject("CANVAS_REMOVE_FAILED", error.message, error)
@@ -236,8 +415,11 @@ class SincCanvasModule(private val reactContext: ReactApplicationContext) :
     }
     executor.execute {
       try {
-        val file = filesForKey(key).firstOrNull()
-        promise.resolve(if (file != null) assetFor(file) else null)
+        val saved = filesForKey(key).firstOrNull()
+        val recent = if (saved == null) filesForKey(key, recentDirectory).firstOrNull() else null
+        // Playing it again makes it the last one to be cleared.
+        recent?.setLastModified(System.currentTimeMillis())
+        promise.resolve((saved ?: recent)?.let { assetFor(it) })
       } catch (error: Exception) {
         promise.resolve(null)
       }
@@ -288,6 +470,7 @@ class SincCanvasModule(private val reactContext: ReactApplicationContext) :
 
   override fun invalidate() {
     executor.shutdownNow()
+    clipExecutor.shutdownNow()
     super.invalidate()
   }
 
@@ -295,6 +478,8 @@ class SincCanvasModule(private val reactContext: ReactApplicationContext) :
     private val KEY_PATTERN = Regex("^[A-Za-z0-9._-]{1,128}$")
     /** A Canvas is a short loop; anything larger is not kept in memory/disk. */
     private const val MAX_BYTES = 60L * 1024 * 1024
+    private const val MAX_RECENT_CLIPS = 30
+    private const val MAX_SAMPLE_BYTES = 2 * 1024 * 1024
     private const val MAX_DURATION_MS = 3L * 60 * 1000
   }
 }

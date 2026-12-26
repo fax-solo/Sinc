@@ -11,6 +11,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.ReactContext
 import com.facebook.react.uimanager.UIManagerHelper
@@ -46,15 +47,26 @@ class SincCanvasView(private val reactContext: ReactContext) : FrameLayout(react
   fun setSource(uri: String?) {
     val trimmed = uri?.trim().orEmpty()
     if (trimmed == source) return
-    source = trimmed.ifEmpty { null }
+    val next = trimmed.ifEmpty { null }
+    source = next
+    textureView.animate().cancel()
     textureView.alpha = 0f
-    if (source == null) {
+    if (next == null) {
       player?.stop()
       player?.clearMediaItems()
       return
     }
     val current = ensurePlayer()
-    current.setMediaItem(MediaItem.fromUri(source!!))
+    // A loop reads its video again on every round. Through the stream cache an
+    // online Canvas is downloaded once instead of every few seconds.
+    val dataSource = if (StreamCache.isRemote(next)) {
+      StreamCache.playbackDataSourceFactory(reactContext)
+    } else {
+      StreamCache.localDataSourceFactory(reactContext)
+    }
+    current.setMediaSource(
+      DefaultMediaSourceFactory(dataSource).createMediaSource(MediaItem.fromUri(next)),
+    )
     current.prepare()
     updatePlayback()
   }
@@ -89,14 +101,16 @@ class SincCanvasView(private val reactContext: ReactContext) : FrameLayout(react
 
       override fun onRenderedFirstFrame() {
         textureView.animate().alpha(1f).setDuration(280).start()
+        // Only now is there a picture: the cover may step aside.
+        emitState("ready", width = videoWidth, height = videoHeight)
       }
 
       override fun onPlaybackStateChanged(playbackState: Int) {
-        if (playbackState == Player.STATE_READY) emitState("ready")
         if (playbackState == Player.STATE_ENDED) created.seekTo(0)
       }
 
       override fun onPlayerError(error: PlaybackException) {
+        textureView.animate().cancel()
         textureView.alpha = 0f
         emitState("error", message = error.errorCodeName)
       }

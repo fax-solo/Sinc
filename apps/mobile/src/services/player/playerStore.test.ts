@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CanonicalTrack } from '@sinc/shared';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
 import { selectCurrentTrack, usePlayerStore } from './playerStore';
@@ -40,6 +40,21 @@ beforeEach(() => {
 });
 
 describe('playerStore', () => {
+  it('writes the queue when it changes, not whenever the status does', () => {
+    usePlayerStore.getState().playQueue([t1, t2, t3], 0);
+    const write = vi.spyOn(storage, 'setString');
+    usePlayerStore.getState().setStatus('playing');
+    usePlayerStore.getState().setError('x');
+    usePlayerStore.getState().setStatus('paused');
+    expect(write).not.toHaveBeenCalled();
+    usePlayerStore.getState().next();
+    expect(write).toHaveBeenCalledTimes(1);
+    write.mockRestore();
+    const kept = JSON.parse(storage.getString(STORAGE_KEYS.PLAYER) ?? '{}');
+    expect(kept.state.currentIndex).toBe(1);
+    expect(kept.state.queue).toHaveLength(3);
+  });
+
   it('playQueue sets queue, index and loading status', () => {
     usePlayerStore.getState().playQueue([t1, t2, t3], 1);
 
@@ -166,10 +181,7 @@ describe('playerStore', () => {
     usePlayerStore.getState().playQueue([t1], 0);
     expect(usePlayerStore.getState().addToQueue(t2)).toBe(true);
     expect(usePlayerStore.getState().addToQueue(t2)).toBe(false);
-    expect(usePlayerStore.getState().queue.map((t) => t.id)).toEqual([
-      'itunes:1',
-      'itunes:2',
-    ]);
+    expect(usePlayerStore.getState().queue.map((t) => t.id)).toEqual(['itunes:1', 'itunes:2']);
     expect(usePlayerStore.getState().currentIndex).toBe(0);
   });
 
@@ -177,10 +189,7 @@ describe('playerStore', () => {
     expect(usePlayerStore.getState().addTracksToQueue([t1, t2, t1])).toBe(2);
     expect(usePlayerStore.getState().currentIndex).toBe(0);
     expect(usePlayerStore.getState().status).toBe('loading');
-    expect(usePlayerStore.getState().queue.map((t) => t.id)).toEqual([
-      'itunes:1',
-      'itunes:2',
-    ]);
+    expect(usePlayerStore.getState().queue.map((t) => t.id)).toEqual(['itunes:1', 'itunes:2']);
   });
 
   it('playNext inserts after the current track, not at the queue end', () => {
