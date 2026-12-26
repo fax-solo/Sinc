@@ -17,12 +17,14 @@ import { colors, pageGutter, radii, spacing } from '../theme';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import { playlistArtworkUrl } from '../../components/PlaylistCover';
 import type { RootStackParamList } from '../../app/navigation/types';
+import { usePageSides } from '../../hooks/usePageSides';
 
 export function PlaylistEditorScreen({
   route,
   navigation,
 }: NativeStackScreenProps<RootStackParamList, 'PlaylistEditor'>) {
   const insets = useSafeAreaInsets();
+  const sides = usePageSides();
   const playlistId = route.params?.playlistId;
   const mode = route.params?.mode ?? (playlistId ? 'edit' : 'create');
   const playlists = useLibraryStore((state) => state.playlists);
@@ -52,7 +54,7 @@ export function PlaylistEditorScreen({
 
   if (mode === 'edit' && !playlist) {
     return (
-      <View style={{ flex: 1, backgroundColor: colors.background, paddingHorizontal: spacing.lg }}>
+      <View style={{ flex: 1, backgroundColor: colors.background, ...sides.pad(spacing.lg) }}>
         <View style={{ flexDirection: 'row', paddingTop: insets.top + spacing.xs }}>
           <GlassButton icon="chevron-back" label="Back" onPress={() => navigation.goBack()} />
         </View>
@@ -105,7 +107,7 @@ export function PlaylistEditorScreen({
       <ScrollView
         contentContainerStyle={{
           paddingTop: insets.top + spacing.xs,
-          paddingHorizontal: pageGutter,
+          ...sides.pad(pageGutter),
           paddingBottom: insets.bottom + spacing.xxl,
         }}
         keyboardShouldPersistTaps="handled"

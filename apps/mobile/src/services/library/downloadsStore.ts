@@ -290,6 +290,8 @@ const PROGRESS_THROTTLE_MS = 250;
 
 /** Automatic transfer retries: three waits before the job is marked failed. */
 const RETRY_DELAYS_MS = [2_000, 5_000, 15_000] as const;
+/** YouTube refuses a song for about a minute; asking sooner is pointless. */
+const REFUSED_DELAYS_MS = [40_000, 90_000, 180_000] as const;
 
 /**
  * One short retry for a preview/decode failure. The downloaded file is kept,
@@ -2037,21 +2039,26 @@ export const useDownloadsStore = create<DownloadsState>()(
                   attemptIndex < RETRY_DELAYS_MS.length &&
                   (failureCategory === 'DOWNLOAD_FAILED' ||
                     failureCategory === 'NETWORK_INTERRUPTED' ||
+                    failureCategory === 'SOURCE_REFUSED' ||
                     failureCategory === 'HTTP_RATE_LIMITED') &&
                   isTransientDownloadError(err)
                 ) {
-                  const delayMs = backoffDelayMs(attemptIndex, RETRY_DELAYS_MS, err);
+                  const refused = failureCategory === 'SOURCE_REFUSED';
+                  const delays = refused ? REFUSED_DELAYS_MS : RETRY_DELAYS_MS;
+                  const delayMs = backoffDelayMs(attemptIndex, delays, err);
                   const nextAttempt = attemptIndex + 1;
                   upsert(jobId, {
                     phase: 'source',
-                    error: `Retrying in ${Math.round(delayMs / 1000)}s…`,
+                    error: refused
+                      ? `YouTube is busy. Trying again in ${Math.round(delayMs / 1000)}s…`
+                      : `Retrying in ${Math.round(delayMs / 1000)}s…`,
                     attempts: nextAttempt,
                     retryAt: Date.now() + delayMs,
                     failureCategory: undefined,
                   });
                   // The last automatic retry starts clean: the surviving
                   // partial may belong to a dead source/URL.
-                  const freshSource = attemptIndex === RETRY_DELAYS_MS.length - 1;
+                  const freshSource = refused || attemptIndex === RETRY_DELAYS_MS.length - 1;
                   if (freshSource) directJobSources.delete(jobId);
                   await sleepUnlessStopped(delayMs, stopped);
                   if (launchToken.get(jobId) !== token) return;

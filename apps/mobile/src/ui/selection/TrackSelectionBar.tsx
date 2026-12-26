@@ -9,6 +9,7 @@ import { GlassButton } from '../components/Buttons';
 import { IconDisc } from '../components/Cards';
 import { Rise, SlideUp } from '../components/Motion';
 import { PillButton } from '../components/Rows';
+import { usePageSides } from '../../hooks/usePageSides';
 
 const COVER = 46;
 /** Newest pick in front, the ones before it peeking out behind. */
@@ -78,6 +79,7 @@ export function TrackSelectionBar({
   bottomInset,
 }: TrackSelectionBarProps) {
   const insets = useSafeAreaInsets();
+  const sides = usePageSides();
   const count = tracks.length;
 
   return (
@@ -88,7 +90,7 @@ export function TrackSelectionBar({
           backgroundColor: colors.backgroundRaised,
           borderTopLeftRadius: radii.xxl,
           borderTopRightRadius: radii.xxl,
-          paddingHorizontal: spacing.lg,
+          ...sides.pad(spacing.lg),
           paddingTop: spacing.lg,
           paddingBottom: bottomInset ?? insets.bottom + spacing.sm,
           gap: spacing.md,

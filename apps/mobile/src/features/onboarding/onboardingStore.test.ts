@@ -7,7 +7,11 @@ import { usePersonalizationStore } from '../../services/local/personalizationSto
 import { listeningJournal } from '../../services/history/listeningJournal';
 import { buildLocalEvidence } from '../../services/local/homeRecommendations';
 import { computeTasteProfile } from '../../services/local/tasteProfile';
-import { ensureOnboardingDecision, useOnboardingStore } from './onboardingStore';
+import {
+  ensureOnboardingDecision,
+  hasEstablishedData,
+  useOnboardingStore,
+} from './onboardingStore';
 import { createOnboardingRecord, type OnboardingRecord } from './onboardingModel';
 
 function emptyLibraryFields() {
@@ -89,6 +93,22 @@ describe('onboarding migration', () => {
     const decision = ensureOnboardingDecision();
     expect(decision?.show).toBe(false);
     expect(decision?.record.status).toBe('legacy');
+  });
+
+  it('counts neither caches nor an earlier version as a person who used Sinc', () => {
+    storage.setObject(STORAGE_KEYS.HOME_CACHE, { at: 1 });
+    storage.setObject(STORAGE_KEYS.UPDATES, { state: {} });
+    storage.setObject(STORAGE_KEYS.TELEMETRY, { createdAt: 1 });
+    expect(ensureOnboardingDecision()?.show).toBe(true);
+  });
+
+  it('reopens on the next start after an empty backup had closed it', () => {
+    useOnboardingStore.setState({
+      record: createOnboardingRecord({ status: 'completed', legacyReason: 'backup-restored' }),
+    });
+    expect(hasEstablishedData()).toBe(false);
+    expect(ensureOnboardingDecision()?.show).toBe(true);
+    expect(persistedOnboarding()?.status).toBe('pending');
   });
 
   it('is a no-op once a record exists', () => {

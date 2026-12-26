@@ -42,7 +42,7 @@ export interface CanvasVideoProps {
   active: boolean;
   style?: ViewProps['style'];
   /** The first frame is on screen. */
-  onReady?: () => void;
+  onReady?: (video: { width: number; height: number } | null) => void;
   onError?: (message: string) => void;
 }
 
@@ -60,7 +60,9 @@ export function CanvasVideo({ uri, active, style, onReady, onError }: CanvasVide
           onError?.(payload.message ?? 'Canvas playback failed');
           return;
         }
-        if (payload.state === 'ready') onReady?.();
+        if (payload.state !== 'ready') return;
+        const { width, height } = payload;
+        onReady?.(width && height ? { width, height } : null);
       }}
     />
   );

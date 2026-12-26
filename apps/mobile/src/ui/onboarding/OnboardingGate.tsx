@@ -4,6 +4,7 @@ import { usePersonalizationStore } from '../../services/local/personalizationSto
 import { useBackupStore } from '../../services/backup/backupService';
 import {
   ensureOnboardingDecision,
+  hasEstablishedData,
   useOnboardingStore,
   useOnboardingVisible,
 } from '../../features/onboarding/onboardingStore';
@@ -30,11 +31,12 @@ export function OnboardingGate({ children }: { children: ReactNode }) {
 
   // Data restored while the flow was open wins over the flow.
   useEffect(() => {
-    if (!restoreSummary) return;
+    // Sinc also backs up an empty app; restoring that changes nothing here.
+    if (!restoreSummary || !hasEstablishedData()) return;
     useOnboardingStore.getState().markCompletedFromExistingData('backup-restored');
   }, [restoreSummary]);
 
-  // The old taste picker (or a restore) marked the profile as onboarded.
+  // A restore marked the profile as onboarded.
   useEffect(() => {
     if (personalizationDone && recordStatus === 'pending') {
       useOnboardingStore.getState().markCompletedFromExistingData('personalization-completed');

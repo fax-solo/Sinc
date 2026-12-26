@@ -26,7 +26,7 @@ export interface DevicePerformance {
   thermalStatus: number;
 }
 
-const nativeAvailable = nativeBridge.display.available();
+const nativeAvailable = nativeBridge.display?.available() ?? false;
 
 let cached: DevicePerformance = {
   available: nativeAvailable,

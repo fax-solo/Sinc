@@ -12,6 +12,13 @@ package com.sinc.app.modules
 object SincYtdlpError {
   private const val MAX_DETAIL = 300
 
+  /** A whole audio address is ~1100 characters and would push out the reason. */
+  private val audioAddress = Regex("videoplayback\\?\\S*")
+  private val refusal = Regex("HTTP Error 403|403:? Forbidden", RegexOption.IGNORE_CASE)
+
+  /** YouTube turned the audio address away; the same song often works later. */
+  fun isRefused(message: String?): Boolean = message != null && refusal.containsMatchIn(message)
+
   fun describe(stderr: String, exitCode: Int): String {
     val lines = stderr.lineSequence()
       .map { it.trim() }
@@ -20,7 +27,7 @@ object SincYtdlpError {
     val detail = (
       lines.lastOrNull { it.startsWith("ERROR", ignoreCase = true) }
         ?: lines.lastOrNull()
-      )?.take(MAX_DETAIL)
+      )?.replace(audioAddress, "videoplayback:")?.take(MAX_DETAIL)
     return if (detail != null) {
       "yt-dlp exit $exitCode: $detail"
     } else {

@@ -9,7 +9,6 @@ import {
   StyleSheet,
   Text as RNText,
   View,
-  useWindowDimensions,
 } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import LinearGradient from 'react-native-linear-gradient';
@@ -63,6 +62,8 @@ import {
   shouldShowReturnToCurrentLine,
   syncLevelLabel,
 } from './lyrics/lyricsView';
+import { usePageSides } from '../../hooks/usePageSides';
+import { usePageSize } from '../../hooks/usePageSize';
 
 const MANUAL_SCROLL_TIMEOUT = 4500;
 
@@ -205,7 +206,8 @@ function SyncPill({ level }: { level: 'word' | 'line' | 'static' }) {
 export function LyricsScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const insets = useSafeAreaInsets();
-  const { height, width } = useWindowDimensions();
+  const sides = usePageSides();
+  const { height, width } = usePageSize();
   const layout = lyricsLayoutFor(width, height);
   const isLandscape = layout.mode === 'landscape';
   const typography = lyricsTypography(layout.mode);
@@ -406,7 +408,7 @@ export function LyricsScreen() {
     return (
       <View style={styles.root}>
         <LinearGradient colors={['#0B0F0E', '#14201A']} style={StyleSheet.absoluteFillObject} />
-        <View style={{ paddingTop: insets.top + spacing.xs, paddingHorizontal: spacing.lg }}>
+        <View style={{ paddingTop: insets.top + spacing.xs, ...sides.pad(spacing.lg) }}>
           <IconButton
             icon="chevron-down"
             label="Close lyrics"
@@ -751,9 +753,7 @@ export function LyricsScreen() {
     </ScrollView>
   );
 
-  const columns = landscapeColumns(
-    isLandscape ? Math.max(0, width - insets.left - insets.right) : width
-  );
+  const columns = landscapeColumns(isLandscape ? Math.max(0, sides.width) : width);
   const cinematic = isLandscape;
   // The Canvas carries its own shade; a second one would draw a dark band.
   const clear = 'rgba(4,7,6,0)';
@@ -836,8 +836,7 @@ export function LyricsScreen() {
             // behind it instead of leaving a pure black strip.
             paddingTop: insets.top,
             paddingBottom: insets.bottom,
-            paddingLeft: insets.left,
-            paddingRight: insets.right,
+            ...sides.pad(),
           }}
         >
           {/* Player column: 44% */}

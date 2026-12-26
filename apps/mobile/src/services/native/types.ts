@@ -586,6 +586,8 @@ export interface NativeCanvasModule {
     startSeconds: number,
     seconds: number
   ): Promise<{ uri: string; sizeBytes: number } | null>;
+  /** Drops the clips of recent songs; saved ones stay. Missing in older builds. */
+  clearRecent?(): Promise<void>;
   /** Turns a clip into a saved Canvas; null when there is none. */
   keep(key: string): Promise<NativeCanvasAsset | null>;
   remove(key: string): Promise<void>;

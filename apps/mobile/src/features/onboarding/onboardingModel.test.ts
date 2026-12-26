@@ -24,7 +24,6 @@ function freshSnapshot(overrides: Partial<InstallSnapshot> = {}): InstallSnapsho
     libraryItemCount: 0,
     listeningEventCount: 0,
     journalRecordCount: 0,
-    persistedKeys: [],
     ...overrides,
   };
 }
@@ -65,33 +64,24 @@ describe('decideOnboardingEntry', () => {
     expect(decision.legacySignals).toContain('username');
   });
 
-  it('treats persisted app data (even without a profile) as an existing installation', () => {
-    const decision = decideOnboardingEntry(
-      freshSnapshot({ persistedKeys: ['sinc.library'] }),
-      1000
-    );
-    expect(decision.show).toBe(false);
-    expect(decision.legacySignals).toContain('persisted-data');
-  });
-
-  it('treats an app update as existing even when no other key was written', () => {
-    const now = 1_000_000_000;
-    const decision = decideOnboardingEntry(
-      freshSnapshot({ installLedgerCreatedAt: now - 120_000 }),
-      now
-    );
-    expect(decision.show).toBe(false);
-    expect(decision.legacySignals).toContain('previous-install');
-  });
-
-  it('does not treat the install ledger written by this launch as a previous install', () => {
-    const now = 1_000_000_000;
-    const decision = decideOnboardingEntry(
-      freshSnapshot({ installLedgerCreatedAt: now - 2_000 }),
-      now
-    );
+  it.each([
+    ['legacy', undefined],
+    ['completed', 'backup-restored'],
+  ] as const)('opens after all when the app closed it (%s) without any data', (status, reason) => {
+    const record = createOnboardingRecord({ status, legacyReason: reason });
+    const decision = decideOnboardingEntry(freshSnapshot({ record }), 1000);
     expect(decision.show).toBe(true);
-    expect(decision.reason).toBe('fresh-install');
+    expect(decision.record.status).toBe('pending');
+    expect(decision.persist).toBe(true);
+    // With data it stays closed.
+    expect(decideOnboardingEntry(freshSnapshot({ record, libraryItemCount: 1 })).show).toBe(false);
+  });
+
+  it('stays closed when the person finished or skipped it', () => {
+    for (const status of ['completed', 'skipped'] as const) {
+      const record = createOnboardingRecord({ status });
+      expect(decideOnboardingEntry(freshSnapshot({ record }), 1000).show).toBe(false);
+    }
   });
 
   it('never treats an install with completed personalization as fresh', () => {

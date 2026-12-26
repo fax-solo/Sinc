@@ -1,12 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Animated,
-  PanResponder,
-  Pressable,
-  StyleSheet,
-  View,
-  useWindowDimensions,
-} from 'react-native';
+import { Animated, PanResponder, Pressable, StyleSheet, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
@@ -33,6 +26,7 @@ import { useLightEffects } from '../../hooks/useLightEffects';
 import { useVisiblePlayer } from '../../hooks/useVisiblePlayer';
 import { formatDuration } from '../../utils/format';
 import { seekRatioFromDrag, seekRatioFromTouch } from './seekMath';
+import { usePageSides } from '../../hooks/usePageSides';
 
 const clamp = (value: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, value));
 
@@ -373,7 +367,7 @@ const MINI_RECORD = 46;
 /** The song that is on: a small record that keeps turning, or its Canvas. */
 export function MiniPlayer() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const { width } = useWindowDimensions();
+  const { width } = usePageSides();
   const visible = useIsFocused();
   const tints = useRecordTints();
   const track = useVisiblePlayer(selectCurrentTrack);

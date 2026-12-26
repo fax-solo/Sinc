@@ -23,5 +23,5 @@ class SincPackage : ReactPackage {
     )
 
   override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> =
-    listOf(SincCanvasViewManager())
+    listOf(SincCanvasViewManager(), SincSheetWindowManager())
 }

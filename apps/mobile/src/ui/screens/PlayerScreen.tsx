@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useState, type ComponentProps } from 'react';
-import { Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -32,6 +32,8 @@ import { prefetchArtworks } from '../../api/artwork';
 import { nativeBridge } from '../../services/native';
 import type { AudioOutputDevice } from '../../services/native/types';
 import type { RootStackParamList } from '../../app/navigation/types';
+import { usePageSides } from '../../hooks/usePageSides';
+import { usePageSize } from '../../hooks/usePageSize';
 
 /** Dark behind the buttons and the title, clear in the middle. */
 const CANVAS_SHADE = [
@@ -62,7 +64,8 @@ export function PlayerScreen() {
   const route = useRoute<RouteProp<RootStackParamList, 'Player'>>();
   const deepLinkId = route.params?.trackId;
   const insets = useSafeAreaInsets();
-  const { width, height } = useWindowDimensions();
+  const sides = usePageSides();
+  const { width, height } = usePageSize();
   const track = useVisiblePlayer(selectCurrentTrack);
   const status = useVisiblePlayer((state) => state.status);
   const queue = useVisiblePlayer((state) => state.queue);
@@ -142,6 +145,7 @@ export function PlayerScreen() {
           backgroundColor: colors.background,
           paddingTop: insets.top,
           paddingBottom: insets.bottom,
+          ...sides.pad(),
         }}
       >
         <View style={{ paddingHorizontal: spacing.md, flexDirection: 'row' }}>
@@ -233,6 +237,7 @@ export function PlayerScreen() {
         playing={canvas.playing}
         onError={canvas.handleError}
         onShowing={setCanvasShowing}
+        ground={colors.background}
       >
         <LinearGradient
           colors={CANVAS_SHADE}
@@ -245,7 +250,7 @@ export function PlayerScreen() {
           flex: 1,
           paddingTop: insets.top + spacing.xs,
           paddingBottom: insets.bottom + spacing.sm,
-          paddingHorizontal: spacing.lg,
+          ...sides.pad(spacing.lg),
         }}
       >
         <View

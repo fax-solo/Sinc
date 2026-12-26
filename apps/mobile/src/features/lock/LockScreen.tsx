@@ -4,6 +4,7 @@ import { Text } from '../../ui/components/Text';
 import { IconButton, PrimaryButton } from '../../ui/components/Buttons';
 import { CoverRecord, useRecordTints } from '../../ui/components/Record';
 import { RoomLight } from '../../ui/components/RoomLight';
+import { usePageSides } from '../../hooks/usePageSides';
 import { colors, radii, spacing } from '../../ui/theme';
 import { useLockStore } from './lockStore';
 import {
@@ -26,6 +27,7 @@ function mmss(ms: number): string {
 }
 
 export function LockScreen() {
+  const sides = usePageSides();
   const verifyPin = useLockStore((s) => s.verifyPin);
   const unlock = useLockStore((s) => s.unlock);
 
@@ -109,7 +111,7 @@ export function LockScreen() {
   }, [unlock]);
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.background }]}>
+    <View style={[styles.container, { backgroundColor: colors.background, ...sides.pad(24) }]}>
       <RoomLight height={520} />
       <CoverRecord size={150} spinning={false} tints={tints} />
       <Text

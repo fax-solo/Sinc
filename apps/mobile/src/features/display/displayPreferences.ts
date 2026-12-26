@@ -7,14 +7,35 @@ import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import type { EffectsPreference } from '../../services/display/displayModes';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
+import { setArtworkQuality, type ArtworkQuality } from '../../api/artwork';
 
 export type RefreshRatePreference = 'system' | number;
+/** Lines of the video; `auto` lets the phone decide. */
+export type CanvasQuality = 'auto' | 480 | 720 | 1080;
+
+/** An upright page shows more of a wide video, or lets it fill the screen. */
+export type CanvasFrame = 'wide' | 'full';
+
+/** An entry-level phone decodes 1080p, but not beside everything else. */
+export function canvasLines(
+  quality: CanvasQuality,
+  device: { modestDevice: boolean }
+): 480 | 720 | 1080 {
+  if (quality !== 'auto') return quality;
+  return device.modestDevice ? 720 : 1080;
+}
 
 interface DisplayPreferencesState {
   refreshRate: RefreshRatePreference;
   setRefreshRate: (value: RefreshRatePreference) => void;
   effects: EffectsPreference;
   setEffects: (value: EffectsPreference) => void;
+  artworkQuality: ArtworkQuality;
+  setArtworkQuality: (value: ArtworkQuality) => void;
+  canvasQuality: CanvasQuality;
+  setCanvasQuality: (value: CanvasQuality) => void;
+  canvasFrame: CanvasFrame;
+  setCanvasFrame: (value: CanvasFrame) => void;
 }
 
 export const useDisplayPreferences = create<DisplayPreferencesState>()(
@@ -24,6 +45,15 @@ export const useDisplayPreferences = create<DisplayPreferencesState>()(
       setRefreshRate: (refreshRate) => set({ refreshRate }),
       effects: 'auto',
       setEffects: (effects) => set({ effects }),
+      artworkQuality: 'best',
+      setArtworkQuality: (artworkQuality) => {
+        setArtworkQuality(artworkQuality);
+        set({ artworkQuality });
+      },
+      canvasQuality: 'auto',
+      setCanvasQuality: (canvasQuality) => set({ canvasQuality }),
+      canvasFrame: 'wide',
+      setCanvasFrame: (canvasFrame) => set({ canvasFrame }),
     }),
     {
       name: STORAGE_KEYS.DISPLAY_PREFS,
@@ -32,7 +62,16 @@ export const useDisplayPreferences = create<DisplayPreferencesState>()(
         setItem: (key, value) => storage.setString(key, value),
         removeItem: (key) => storage.remove(key),
       })),
-      partialize: (state) => ({ refreshRate: state.refreshRate, effects: state.effects }),
+      partialize: (state) => ({
+        refreshRate: state.refreshRate,
+        effects: state.effects,
+        artworkQuality: state.artworkQuality,
+        canvasQuality: state.canvasQuality,
+        canvasFrame: state.canvasFrame,
+      }),
+      onRehydrateStorage: () => (state) => {
+        if (state) setArtworkQuality(state.artworkQuality);
+      },
     }
   )
 );

@@ -12,6 +12,7 @@ import { Text } from './Text';
 import { GlassButton } from './Buttons';
 import { RoomLight } from './RoomLight';
 import { PillButton } from './Rows';
+import { usePageSides } from '../../hooks/usePageSides';
 
 const SOFT_WHITE = 'rgba(255,255,255,0.78)';
 
@@ -38,8 +39,9 @@ export function Screen({
   scrollProps,
 }: ScreenProps) {
   const insets = useSafeAreaInsets();
+  const sides = usePageSides();
   const paddingTop = topInset ? insets.top + spacing.xs : 0;
-  const paddingHorizontal = padded ? pageGutter : 0;
+  const paddingSides = sides.pad(padded ? pageGutter : 0);
   const room =
     light === false ? null : <RoomLight uri={typeof light === 'string' ? light : undefined} />;
 
@@ -52,7 +54,7 @@ export function Screen({
           contentContainerStyle={[
             {
               paddingTop,
-              paddingHorizontal,
+              ...paddingSides,
               paddingBottom: spacing.xxxl,
             },
             contentContainerStyle,
@@ -67,10 +69,7 @@ export function Screen({
 
   return (
     <View
-      style={[
-        { flex: 1, backgroundColor: colors.background, paddingTop, paddingHorizontal },
-        style,
-      ]}
+      style={[{ flex: 1, backgroundColor: colors.background, paddingTop, ...paddingSides }, style]}
     >
       {room}
       {children}

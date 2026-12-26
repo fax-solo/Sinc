@@ -579,6 +579,25 @@ describe('pictureOf', () => {
     expect((await pictureOf('moving'))?.url).toBe('https://v/136');
   });
 
+  it('gives the lines asked for, or the nearest there are', async () => {
+    resetRefusals();
+    const response = playable({ itag: 136, url: 'https://v/136', averageBitrate: 900_000 });
+    response.streamingData.adaptiveFormats.push(
+      { itag: 137, url: 'https://v/137', averageBitrate: 2_000_000 },
+      { itag: 135, url: 'https://v/135', averageBitrate: 400_000 }
+    );
+    fetchJson.mockImplementation(async (url: string) =>
+      url.includes('/player') ? response : searchAnswer()
+    );
+    const url = async (lines: 480 | 720 | 1080) =>
+      (await pictureOf('moving', undefined, { lines }))?.url;
+    expect(await url(1080)).toBe('https://v/137');
+    expect(await url(720)).toBe('https://v/136');
+    expect(await url(480)).toBe('https://v/135');
+    response.streamingData.adaptiveFormats.splice(1, 1);
+    expect(await url(1080)).not.toBe('https://v/137');
+  });
+
   it('waits for a video that is not ready, with the same address', async () => {
     vi.useFakeTimers();
     answer(900_000);

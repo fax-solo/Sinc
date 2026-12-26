@@ -61,6 +61,8 @@ import {
   type DiscographySort,
   type DiscographyTab,
 } from './artistHubModel';
+import { usePageSides } from '../../hooks/usePageSides';
+import { usePullToRefresh } from '../../hooks/usePullToRefresh';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Artist'>;
 
@@ -241,6 +243,7 @@ function StatTile({
 
 export function ArtistHubScreen({ route, navigation }: Props) {
   const insets = useSafeAreaInsets();
+  const sides = usePageSides();
   const { width, height } = useWindowDimensions();
   const { id } = route.params;
   const wide = width >= 600;
@@ -257,6 +260,7 @@ export function ArtistHubScreen({ route, navigation }: Props) {
     placeholderData: () => musicApi.peekArtistDetail(id) ?? undefined,
     retry: 1,
   });
+  const pull = usePullToRefresh(query.refetch);
 
   const downloads = useDownloadsStore((state) => state.downloads);
   const currentTrack = useVisiblePlayer(selectCurrentTrack);
@@ -332,7 +336,7 @@ export function ArtistHubScreen({ route, navigation }: Props) {
 
   if (query.isLoading && !detail) {
     return (
-      <View style={[styles.root, { paddingTop: insets.top }]}>
+      <View style={[styles.root, { paddingTop: insets.top, ...sides.pad() }]}>
         <View style={styles.topBarStatic}>
           <GlassButton icon="chevron-back" label="Back" onPress={() => navigation.goBack()} />
         </View>
@@ -351,7 +355,7 @@ export function ArtistHubScreen({ route, navigation }: Props) {
 
   if (query.isError || !detail) {
     return (
-      <View style={[styles.root, { paddingTop: insets.top }]}>
+      <View style={[styles.root, { paddingTop: insets.top, ...sides.pad() }]}>
         <View style={styles.topBarStatic}>
           <GlassButton icon="chevron-back" label="Back" onPress={() => navigation.goBack()} />
         </View>
@@ -390,12 +394,12 @@ export function ArtistHubScreen({ route, navigation }: Props) {
   return (
     <View style={styles.root}>
       <ScrollView
-        contentContainerStyle={{ paddingBottom: insets.bottom + 96 }}
+        contentContainerStyle={{ paddingBottom: insets.bottom + 96, ...sides.pad() }}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
-            refreshing={query.isRefetching && !query.isLoading}
-            onRefresh={() => void query.refetch()}
+            refreshing={pull.refreshing}
+            onRefresh={pull.onRefresh}
             tintColor={colors.accent}
             colors={[colors.accent]}
             progressBackgroundColor={colors.card}
@@ -405,7 +409,15 @@ export function ArtistHubScreen({ route, navigation }: Props) {
         {/* ---------------------------------------------------------------- */}
         {/* Hero                                                             */}
         {/* ---------------------------------------------------------------- */}
-        <View style={{ height: hero }}>
+        <View
+          style={{
+            height: hero,
+            // The photo reaches both edges; the words on it do not.
+            marginLeft: -sides.left,
+            marginRight: -sides.right,
+            ...sides.pad(),
+          }}
+        >
           {artist?.artworkUrl ? (
             <Image
               source={{ uri: sharpArtworkUrl(artist.artworkUrl, Math.max(width, hero)) }}
@@ -439,7 +451,16 @@ export function ArtistHubScreen({ route, navigation }: Props) {
             pointerEvents="none"
           />
 
-          <View style={[styles.topBar, { top: insets.top + spacing.xs }]}>
+          <View
+            style={[
+              styles.topBar,
+              {
+                top: insets.top + spacing.xs,
+                left: sides.left + spacing.md,
+                right: sides.right + spacing.md,
+              },
+            ]}
+          >
             <IconButton
               icon="chevron-back"
               label="Back"

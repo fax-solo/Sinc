@@ -10,8 +10,21 @@ export function artworkUrl(url?: string | null): string | undefined {
   return url;
 }
 
+/** `best` asks for covers with hardly any compression, `saver` for small ones. */
+export type ArtworkQuality = 'saver' | 'standard' | 'best';
+
+let artworkQuality: ArtworkQuality = 'best';
+
+/** The display preferences own the choice; this module only applies it. */
+export function setArtworkQuality(quality: ArtworkQuality): void {
+  artworkQuality = quality;
+}
+
 /** Close steps: a phone halves a picture that is much larger than its place. */
-const WIDTHS = [250, 350, 500, 750, 1000];
+const WIDTHS = [250, 350, 500, 750, 1000, 1400];
+const LARGEST = 1400;
+/** Below this nobody sees the compression, and rows show many at once. */
+const CLEAN_FROM = 500;
 
 /**
  * The same picture, large enough for `pixels`. The picture servers name the
@@ -19,7 +32,7 @@ const WIDTHS = [250, 350, 500, 750, 1000];
  * width it was given, so that small covers keep sharing one cached file.
  */
 export function artworkOfWidth(url: string, pixels: number): string {
-  const width = WIDTHS.find((step) => step >= pixels) ?? 1000;
+  const width = WIDTHS.find((step) => step >= pixels) ?? LARGEST;
   const larger = (pattern: RegExp, name: (size: number) => string) =>
     url.replace(pattern, (whole, given: string) => (Number(given) >= width ? whole : name(width)));
 
@@ -41,8 +54,14 @@ export function artworkOfWidth(url: string, pixels: number): string {
 }
 
 /** For a place `size` wide on this screen. */
-export const sharpArtworkUrl = (url: string, size: number): string =>
-  artworkOfWidth(url, PixelRatio.getPixelSizeForLayoutSize(size));
+export function sharpArtworkUrl(url: string, size: number): string {
+  const pixels = PixelRatio.getPixelSizeForLayoutSize(size);
+  if (artworkQuality === 'saver') return artworkOfWidth(url, Math.min(pixels / 2, 350));
+  const sharp = artworkOfWidth(url, pixels);
+  if (artworkQuality !== 'best' || pixels < CLEAN_FROM) return sharp;
+  // Deezer names the JPEG quality as well, and has 80 and 100.
+  return sharp.replace(/(\.(?:dzcdn\.net|deezer\.com)\/images\/.*-\d{6})-80-/, '$1-100-');
+}
 
 /** For the notification, the lock screen and the file of a download. */
 export const coverForSystem = (url: string | null | undefined, pixels = 500): string | undefined =>

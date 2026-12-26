@@ -46,6 +46,10 @@ export function forgetCanvas(key: string): void {
   for (const listener of listeners) listener(key);
 }
 
+export function forgetAllCanvases(): void {
+  for (const key of [...found.keys()]) forgetCanvas(key);
+}
+
 export function markCanvasSeen(uri: string): void {
   seen.add(uri);
 }

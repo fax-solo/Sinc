@@ -1,6 +1,7 @@
-import { useWindowDimensions, View } from 'react-native';
+import { View } from 'react-native';
 import { selectCurrentTrack, usePlayerStore } from '../../services/player/playerStore';
 import { CoverLight } from './CoverLight';
+import { usePageSize } from '../../hooks/usePageSize';
 
 /** The same light Home has: it comes from a cover, or from what is playing. */
 export function RoomLight({
@@ -13,7 +14,7 @@ export function RoomLight({
   height?: number;
   strength?: number;
 }) {
-  const { width } = useWindowDimensions();
+  const { width } = usePageSize();
   const current = usePlayerStore((state) => selectCurrentTrack(state)?.artworkUrl);
   return (
     <View pointerEvents="none" style={{ position: 'absolute', top: 0, left: 0 }}>

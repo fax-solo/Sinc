@@ -1,6 +1,7 @@
 import { Modal, Pressable, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import { Text } from './Text';
+import { SheetWindow } from './SheetWindow';
 import { colors, radii, spacing } from '../theme';
 
 interface LogOutModalProps {
@@ -15,8 +16,10 @@ export function LogOutModal({ visible, onCancel, onConfirm }: LogOutModalProps) 
       visible={visible}
       transparent
       animationType="fade"
+      statusBarTranslucent
       onRequestClose={onCancel}
     >
+      <SheetWindow />
       <View
         style={{
           flex: 1,
@@ -55,7 +58,14 @@ export function LogOutModal({ visible, onCancel, onConfirm }: LogOutModalProps) 
             <Ionicons name="musical-notes" size={30} color={colors.accent} />
           </View>
 
-          <Text style={{ fontSize: 20, fontWeight: '800', color: colors.text, marginBottom: spacing.xs }}>
+          <Text
+            style={{
+              fontSize: 20,
+              fontWeight: '800',
+              color: colors.text,
+              marginBottom: spacing.xs,
+            }}
+          >
             Log Out
           </Text>
 

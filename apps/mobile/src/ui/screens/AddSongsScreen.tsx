@@ -27,6 +27,7 @@ import {
 import { TrackSelectionBar } from '../selection/TrackSelectionBar';
 import { useTrackSelection } from '../selection/useTrackSelection';
 import type { RootStackParamList } from '../../app/navigation/types';
+import { usePageSides } from '../../hooks/usePageSides';
 
 const MIN_QUERY = 2;
 const LARGE_BATCH = 25;
@@ -42,6 +43,7 @@ export function AddSongsScreen({
   navigation,
 }: NativeStackScreenProps<RootStackParamList, 'AddSongs'>) {
   const insets = useSafeAreaInsets();
+  const sides = usePageSides();
   const playlist = useLibraryStore((state) =>
     state.playlists.find((item) => item.id === route.params.playlistId)
   );
@@ -138,7 +140,7 @@ export function AddSongsScreen({
 
   if (!playlist) {
     return (
-      <View style={{ flex: 1, backgroundColor: colors.background, paddingHorizontal: spacing.lg }}>
+      <View style={{ flex: 1, backgroundColor: colors.background, ...sides.pad(spacing.lg) }}>
         <View style={{ flexDirection: 'row', paddingTop: spacing.xxl }}>
           <IconButton
             icon="chevron-back"
@@ -313,7 +315,7 @@ export function AddSongsScreen({
         ListHeaderComponent={header}
         contentContainerStyle={{
           paddingTop: insets.top + spacing.xs,
-          paddingHorizontal: pageGutter,
+          ...sides.pad(pageGutter),
           paddingBottom: spacing.xxl,
         }}
         showsVerticalScrollIndicator={false}

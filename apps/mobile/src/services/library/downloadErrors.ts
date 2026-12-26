@@ -28,6 +28,7 @@ export type DownloadFailureCategory =
   | 'AMBIGUOUS_VARIANT'
   | 'RECORDING_IDENTITY_UNVERIFIED'
   | 'SOURCE_UNAVAILABLE'
+  | 'SOURCE_REFUSED'
   | 'NETWORK_INTERRUPTED'
   | 'HTTP_RATE_LIMITED'
   | 'INVALID_AUDIO_CONTAINER'
@@ -54,6 +55,7 @@ export const DOWNLOAD_FAILURE_CATEGORIES: ReadonlySet<string> = new Set([
   'AMBIGUOUS_VARIANT',
   'RECORDING_IDENTITY_UNVERIFIED',
   'SOURCE_UNAVAILABLE',
+  'SOURCE_REFUSED',
   'NETWORK_INTERRUPTED',
   'HTTP_RATE_LIMITED',
   'INVALID_AUDIO_CONTAINER',
@@ -89,7 +91,7 @@ export function httpStatusFromError(err: unknown): number | null {
   for (const candidate of candidates) {
     const match = /^HTTP_(\d{3})$/i.exec(candidate);
     if (match) return Number(match[1]);
-    const embedded = /\bHTTP[_ ](\d{3})\b/i.exec(candidate);
+    const embedded = /\bHTTP(?:[_ ]| Error )(\d{3})\b/i.exec(candidate);
     if (embedded) return Number(embedded[1]);
   }
   return null;
@@ -150,7 +152,7 @@ export function isTransientDownloadError(err: unknown): boolean {
     'INVALID_AUDIO_CONTAINER',
   ]);
   if (permanentCodes.has(code)) return false;
-  if (code === 'PROVIDER_UNAVAILABLE') return true;
+  if (code === 'PROVIDER_UNAVAILABLE' || code === 'SOURCE_REFUSED') return true;
   const status = httpStatusFromError(err);
   if (status != null) return isTransientHttpStatus(status);
   const providerStatus = (err as { status?: unknown } | null)?.status;
@@ -277,6 +279,7 @@ export function classifyDownloadFailure(err: unknown): DownloadFailureCategory {
   if (code === 'DOWNLOAD_NOT_PERMITTED' || lower.includes('not permitted')) {
     return 'DOWNLOAD_NOT_PERMITTED';
   }
+  if (code === 'SOURCE_REFUSED') return 'SOURCE_REFUSED';
   if (code === 'SOURCE_REJECTED') return 'DURATION_MISMATCH';
   if (code === 'WRONG_ARTIST') return 'WRONG_ARTIST';
   if (
@@ -370,6 +373,7 @@ export function isRetryableFailureCategory(category: DownloadFailureCategory): b
     category === 'DOWNLOAD_FAILED' ||
     category === 'VERIFICATION_FAILED' ||
     category === 'NETWORK_INTERRUPTED' ||
+    category === 'SOURCE_REFUSED' ||
     category === 'HTTP_RATE_LIMITED'
   );
 }
@@ -458,6 +462,8 @@ export function downloadFailureMessage(err: unknown, category: DownloadFailureCa
       return 'The download finished, but its recording identity could not be verified.';
     case 'SOURCE_UNAVAILABLE':
       return 'The source is no longer available.';
+    case 'SOURCE_REFUSED':
+      return 'YouTube is not handing out this song right now. Try again in a few minutes.';
     case 'NETWORK_INTERRUPTED':
       return 'The connection kept failing. Check your internet and retry.';
     case 'HTTP_RATE_LIMITED':

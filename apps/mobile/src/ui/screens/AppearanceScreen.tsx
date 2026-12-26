@@ -14,12 +14,37 @@ import {
 } from '../../features/profile/profileStore';
 import { useDevicePerformance } from '../../services/display/devicePerformance';
 import { availableRefreshRates, type EffectsPreference } from '../../services/display/displayModes';
-import { useDisplayPreferences } from '../../features/display/displayPreferences';
+import {
+  canvasLines,
+  useDisplayPreferences,
+  type CanvasFrame,
+  type CanvasQuality,
+} from '../../features/display/displayPreferences';
+import type { ArtworkQuality } from '../../api/artwork';
+import { renewClips } from '../../services/canvas/musicVideoCanvas';
 
 const EFFECTS: Array<{ value: EffectsPreference; label: string }> = [
   { value: 'auto', label: 'Automatic' },
   { value: 'light', label: 'Light' },
   { value: 'full', label: 'Full' },
+];
+
+const ARTWORK_QUALITIES: Array<{ value: ArtworkQuality; label: string }> = [
+  { value: 'saver', label: 'Data saver' },
+  { value: 'standard', label: 'Standard' },
+  { value: 'best', label: 'Best' },
+];
+
+const CANVAS_QUALITIES: Array<{ value: CanvasQuality; label: string }> = [
+  { value: 'auto', label: 'Automatic' },
+  { value: 480, label: '480p' },
+  { value: 720, label: '720p' },
+  { value: 1080, label: '1080p' },
+];
+
+const CANVAS_FRAMES: Array<{ value: CanvasFrame; label: string }> = [
+  { value: 'wide', label: 'Wide picture' },
+  { value: 'full', label: 'Full screen' },
 ];
 
 export function AppearanceScreen() {
@@ -30,6 +55,17 @@ export function AppearanceScreen() {
   const setRefreshRate = useDisplayPreferences((state) => state.setRefreshRate);
   const effects = useDisplayPreferences((state) => state.effects);
   const setEffects = useDisplayPreferences((state) => state.setEffects);
+  const artworkQuality = useDisplayPreferences((state) => state.artworkQuality);
+  const setArtworkQuality = useDisplayPreferences((state) => state.setArtworkQuality);
+  const canvasQuality = useDisplayPreferences((state) => state.canvasQuality);
+  const canvasFrame = useDisplayPreferences((state) => state.canvasFrame);
+  const setCanvasFrame = useDisplayPreferences((state) => state.setCanvasFrame);
+  const chooseCanvasQuality = (value: CanvasQuality) => {
+    if (value === canvasQuality) return;
+    const before = canvasLines(canvasQuality, display);
+    useDisplayPreferences.getState().setCanvasQuality(value);
+    if (canvasLines(value, display) !== before) void renewClips();
+  };
   const currentMode = display.modes.find((mode) => mode.id === display.currentModeId) ?? null;
   // Only rates the panel reports at the current resolution can be requested;
   // a single-rate display has nothing to choose.
@@ -165,7 +201,64 @@ export function AppearanceScreen() {
         </View>
       </SettingsGroup>
 
-      <SettingsGroup title="Feel" order={4}>
+      <SettingsGroup
+        title="Artwork quality"
+        order={4}
+        plain
+        note="Best loads large covers with hardly any compression, up to about 0.5 MB each. Data saver keeps them small."
+      >
+        <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', gap: spacing.xs }}>
+          {ARTWORK_QUALITIES.map((option) => (
+            <FilterChip
+              key={option.value}
+              label={option.label}
+              active={artworkQuality === option.value}
+              onPress={() => setArtworkQuality(option.value)}
+            />
+          ))}
+        </View>
+      </SettingsGroup>
+
+      <SettingsGroup
+        title="Canvas quality"
+        order={4}
+        plain
+        note={`Automatic uses ${canvasLines('auto', display)}p on this phone. 1080p is the sharpest and uses about three times the data of 720p. Not every video has it. Downloaded songs keep the Canvas they were saved with.`}
+      >
+        <View
+          accessibilityRole="radiogroup"
+          style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}
+        >
+          {CANVAS_QUALITIES.map((option) => (
+            <FilterChip
+              key={option.value}
+              label={option.label}
+              active={canvasQuality === option.value}
+              onPress={() => chooseCanvasQuality(option.value)}
+            />
+          ))}
+        </View>
+      </SettingsGroup>
+
+      <SettingsGroup
+        title="Upright Canvas"
+        order={5}
+        plain
+        note="Wide picture shows more of the video, and sharper. Full screen fills the page but cuts off the sides. Turned sideways, the Canvas always fills the screen."
+      >
+        <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', gap: spacing.xs }}>
+          {CANVAS_FRAMES.map((option) => (
+            <FilterChip
+              key={option.value}
+              label={option.label}
+              active={canvasFrame === option.value}
+              onPress={() => setCanvasFrame(option.value)}
+            />
+          ))}
+        </View>
+      </SettingsGroup>
+
+      <SettingsGroup title="Feel" order={5}>
         <ToggleRow
           icon="color-wand-outline"
           title="Dynamic color"

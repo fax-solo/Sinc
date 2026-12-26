@@ -1,6 +1,7 @@
 package com.sinc.app.modules
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -37,6 +38,26 @@ class SincYtdlpErrorTest {
   @Test
   fun `keeps the exit code when stderr is empty`() {
     assertEquals("yt-dlp exit 3 (no error output)", SincYtdlpError.describe("\n \n", 3))
+  }
+
+  @Test
+  fun `keeps the reason when the audio address is very long`() {
+    val stderr = "ERROR: [generic] videoplayback?expire=1&sig=${"x".repeat(1100)}: " +
+      "Unable to download webpage: HTTP Error 403: Forbidden"
+    val message = SincYtdlpError.describe(stderr, 1)
+    assertEquals(
+      "yt-dlp exit 1: ERROR: [generic] videoplayback: " +
+        "Unable to download webpage: HTTP Error 403: Forbidden",
+      message
+    )
+    assertTrue(SincYtdlpError.isRefused(message))
+  }
+
+  @Test
+  fun `only a refusal counts as refused`() {
+    assertFalse(SincYtdlpError.isRefused(null))
+    assertFalse(SincYtdlpError.isRefused("yt-dlp exit 1: ERROR: HTTP Error 404: Not Found"))
+    assertFalse(SincYtdlpError.isRefused("yt-dlp timed out"))
   }
 
   @Test

@@ -7,6 +7,7 @@ import { Rise } from './Motion';
 import { RoomLight } from './RoomLight';
 import { PageHeader } from './Screen';
 import { Text } from './Text';
+import { usePageSides } from '../../hooks/usePageSides';
 
 type IconName = ComponentProps<typeof Ionicons>['name'];
 
@@ -25,6 +26,7 @@ export function SettingsPage({
   children: ReactNode;
 }) {
   const insets = useSafeAreaInsets();
+  const sides = usePageSides();
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <RoomLight strength={0.28} height={360} />
@@ -33,7 +35,7 @@ export function SettingsPage({
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{
           paddingTop: insets.top + spacing.xs,
-          paddingHorizontal: pageGutter,
+          ...sides.pad(pageGutter),
           paddingBottom: insets.bottom + spacing.xxxl,
         }}
       >

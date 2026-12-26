@@ -3,13 +3,22 @@ import type { CanonicalTrack } from '@sinc/shared';
 
 const { canvas, find, channel, picture, apple, NotReady } = vi.hoisted(() => ({
   NotReady: class extends Error {},
-  canvas: { available: vi.fn(), local: vi.fn(), clip: vi.fn(), keep: vi.fn() },
+  canvas: {
+    available: vi.fn(),
+    local: vi.fn(),
+    clip: vi.fn(),
+    keep: vi.fn(),
+    clearRecent: vi.fn(async () => undefined),
+  },
   find: vi.fn(),
   channel: vi.fn(),
   picture: vi.fn(),
   apple: vi.fn(),
 }));
 vi.mock('../native', () => ({ nativeBridge: { canvas } }));
+vi.mock('../display/devicePerformance', () => ({
+  getDevicePerformance: () => ({ modestDevice: true }),
+}));
 vi.mock('../providers/ytmusic', () => ({
   findOfficialVideos: find,
   findChannelVideos: channel,
@@ -23,13 +32,16 @@ vi.mock('./appleVideo', async (original) => ({
 }));
 
 import { storage, STORAGE_KEYS } from '../../utils/storage';
+import { useDisplayPreferences } from '../../features/display/displayPreferences';
 import { canvasStorageKey } from './canvasIdentity';
+import { foundCanvas, rememberCanvas } from './canvasMemory';
 import {
   forgetStreamedClip,
   keepMusicVideoClip,
   loopWindow,
   musicVideoClip,
   musicVideoUnderway,
+  renewClips,
 } from './musicVideoCanvas';
 
 const track = { id: 'deezer:1', title: 'Song', artists: [] } as unknown as CanonicalTrack;
@@ -65,6 +77,21 @@ describe('music video Canvas', () => {
     expect(a?.uri).toBe(file.localUri);
     expect(b).toBe(a);
     expect(canvas.clip.mock.calls).toEqual([['https://v.test/1', 'UA', key, 70_000, 12_000]]);
+  });
+
+  it('asks for the chosen lines, and starts over when they change', async () => {
+    const asked = () => picture.mock.calls.at(-1)?.[2]?.lines;
+    await musicVideoClip(track);
+    expect(asked()).toBe(720);
+    useDisplayPreferences.getState().setCanvasQuality(1080);
+    canvas.clearRecent.mockResolvedValue(undefined);
+    rememberCanvas(key, { uri: file.localUri });
+    await renewClips();
+    expect(canvas.clearRecent).toHaveBeenCalledTimes(1);
+    expect(foundCanvas(key, true)).toBeNull();
+    await musicVideoClip(track);
+    expect(asked()).toBe(1080);
+    useDisplayPreferences.getState().setCanvasQuality('auto');
   });
 
   it('needs no network for a clip that is on the phone', async () => {
@@ -115,7 +142,10 @@ describe('music video Canvas', () => {
     picture.mockRejectedValueOnce(new NotReady()).mockResolvedValueOnce(ready);
     await musicVideoClip(track);
     expect(apple).toHaveBeenCalledTimes(1);
-    expect(picture).toHaveBeenLastCalledWith('video', undefined, { patient: true });
+    expect(picture).toHaveBeenLastCalledWith('video', undefined, {
+      patient: true,
+      lines: 720,
+    });
     expect(canvas.clip.mock.calls[0]?.[0]).toBe(ready.url);
     expect(channel).not.toHaveBeenCalled();
   });

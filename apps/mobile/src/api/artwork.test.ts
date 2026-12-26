@@ -1,5 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { artworkOfWidth, artworkUrl, prefetchArtworks } from './artwork';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  artworkOfWidth,
+  artworkUrl,
+  prefetchArtworks,
+  setArtworkQuality,
+  sharpArtworkUrl,
+} from './artwork';
 
 const { mockPrefetch } = vi.hoisted(() => ({ mockPrefetch: vi.fn(async () => true) }));
 
@@ -52,13 +58,32 @@ describe('artworkOfWidth', () => {
   it('never shrinks a picture, nor asks for more than there is', () => {
     expect(artworkOfWidth(deezer(500), 90)).toBe(deezer(500));
     expect(artworkOfWidth(deezer(250), 90)).toBe(deezer(250));
-    expect(artworkOfWidth(deezer(250), 3000)).toBe(deezer(1000));
+    expect(artworkOfWidth(deezer(250), 3000)).toBe(deezer(1400));
   });
 
   it('leaves addresses it does not know alone', () => {
     for (const url of ['https://x.com/100x100bb.jpg', 'file:///a/250x250-1.jpg']) {
       expect(artworkOfWidth(url, 640)).toBe(url);
     }
+  });
+});
+
+describe('sharpArtworkUrl', () => {
+  const deezer = (size: number, quality = 80) =>
+    `https://cdn-images.dzcdn.net/images/cover/ab/${size}x${size}-000000-${quality}-0-0.jpg`;
+
+  afterEach(() => setArtworkQuality('best'));
+
+  it('takes the least compressed cover for large places only', () => {
+    expect(sharpArtworkUrl(deezer(250), 330)).toBe(deezer(750, 100));
+    expect(sharpArtworkUrl(deezer(250), 100)).toBe(deezer(250));
+  });
+
+  it('fits the screen, or stays small, when asked to', () => {
+    setArtworkQuality('standard');
+    expect(sharpArtworkUrl(deezer(250), 330)).toBe(deezer(750));
+    setArtworkQuality('saver');
+    expect(sharpArtworkUrl(deezer(250), 330)).toBe(deezer(350));
   });
 });
 

@@ -6,6 +6,7 @@ import { colors, spacing, tabBarHeight } from '../theme';
 import { Text } from './Text';
 import { MiniPlayer } from './Playback';
 import type { MainTabName } from '../../app/navigation/types';
+import { usePageSides } from '../../hooks/usePageSides';
 
 const TABS: Array<{
   key: MainTabName;
@@ -26,11 +27,13 @@ export function BottomDock({
   onTabPress: (tab: MainTabName) => void;
 }) {
   const insets = useSafeAreaInsets();
+  const sides = usePageSides();
 
   return (
     <View
       style={{
         backgroundColor: colors.background,
+        ...sides.pad(),
       }}
     >
       <MiniPlayer />

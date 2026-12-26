@@ -28,6 +28,7 @@ import { openSongMenu } from '../songMenu/songMenuStore';
 import { TrackSelectionFooter } from '../selection/TrackSelectionFooter';
 import { useTrackSelection } from '../selection/useTrackSelection';
 import type { RootStackParamList } from '../../app/navigation/types';
+import { usePageSides } from '../../hooks/usePageSides';
 
 type Status =
   | { kind: 'idle' }
@@ -40,6 +41,7 @@ export function SpotifyImportScreen({
   navigation,
 }: NativeStackScreenProps<RootStackParamList, 'SpotifyImport'>) {
   const insets = useSafeAreaInsets();
+  const sides = usePageSides();
   const [url, setUrl] = useState(route.params?.initialUrl ?? '');
   const [status, setStatus] = useState<Status>({ kind: 'idle' });
   const [savedId, setSavedId] = useState<string | null>(null);
@@ -383,7 +385,7 @@ export function SpotifyImportScreen({
         ListHeaderComponent={header}
         contentContainerStyle={{
           paddingTop: insets.top + spacing.xs,
-          paddingHorizontal: pageGutter,
+          ...sides.pad(pageGutter),
           paddingBottom: insets.bottom + spacing.xxl,
         }}
         keyboardShouldPersistTaps="handled"

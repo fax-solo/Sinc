@@ -287,6 +287,15 @@ class SincCanvasModule(private val reactContext: ReactApplicationContext) :
     }
   }
 
+  /** After another quality was chosen. Waits for a clip that is being cut. */
+  @ReactMethod
+  fun clearRecent(promise: Promise) {
+    clipExecutor.execute {
+      recentDirectory.listFiles()?.forEach { it.delete() }
+      promise.resolve(null)
+    }
+  }
+
   private fun trimRecent() {
     val clips = recentDirectory.listFiles()?.filter { it.isFile } ?: return
     clips.sortedByDescending { it.lastModified() }.drop(MAX_RECENT_CLIPS).forEach { it.delete() }

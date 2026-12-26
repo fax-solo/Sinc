@@ -7,6 +7,8 @@
  */
 import type { CanonicalTrack } from '@sinc/shared';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
+import { canvasLines, useDisplayPreferences } from '../../features/display/displayPreferences';
+import { getDevicePerformance } from '../display/devicePerformance';
 import { nativeBridge } from '../native';
 import {
   findChannelVideos,
@@ -16,7 +18,7 @@ import {
   type VideoPicture,
 } from '../providers/ytmusic';
 import { applePicture, findAppleVideo, isAppleVideo } from './appleVideo';
-import { forgetCanvas } from './canvasMemory';
+import { forgetAllCanvases, forgetCanvas } from './canvasMemory';
 import { canvasStorageKey } from './canvasIdentity';
 
 const LOOP_MS = 12_000;
@@ -53,6 +55,9 @@ function remember(trackId: string, videoId: string | null): void {
   );
 }
 
+const lines = () =>
+  canvasLines(useDisplayPreferences.getState().canvasQuality, getDevicePerformance());
+
 /** The first video of the song that shows something, remembered for next time. */
 async function pictureFor(track: CanonicalTrack): Promise<VideoPicture | null> {
   const known = remembered().find(([id]) => id === track.id);
@@ -60,7 +65,10 @@ async function pictureFor(track: CanonicalTrack): Promise<VideoPicture | null> {
     if (known[3] === SEARCH_RULES && Date.now() - known[2] < NONE_TTL_MS) return null;
   } else if (known?.[1]) {
     if (isAppleVideo(known[1])) return applePicture(known[1]);
-    const picture = await pictureOf(known[1], undefined, { patient: true }).catch(() => null);
+    const picture = await pictureOf(known[1], undefined, {
+      patient: true,
+      lines: lines(),
+    }).catch(() => null);
     if (picture) return picture;
   }
   const tried = new Set([known?.[1]]);
@@ -70,10 +78,12 @@ async function pictureFor(track: CanonicalTrack): Promise<VideoPicture | null> {
     for (const videoId of (await search(track)).slice(0, MAX_TRIED)) {
       if (tried.has(videoId)) continue;
       tried.add(videoId);
-      const picture = await pictureOf(videoId).catch((error: unknown) => {
-        if (error instanceof PictureNotReadyError) notReady ??= videoId;
-        throw error;
-      });
+      const picture = await pictureOf(videoId, undefined, { lines: lines() }).catch(
+        (error: unknown) => {
+          if (error instanceof PictureNotReadyError) notReady ??= videoId;
+          throw error;
+        }
+      );
       if (picture) return { video: videoId, picture };
     }
     return null;
@@ -84,7 +94,7 @@ async function pictureFor(track: CanonicalTrack): Promise<VideoPicture | null> {
   };
   const onceReady = async () => {
     if (!notReady) return null;
-    const picture = await pictureOf(notReady, undefined, { patient: true });
+    const picture = await pictureOf(notReady, undefined, { patient: true, lines: lines() });
     return picture ? { video: notReady, picture } : null;
   };
   let unanswered: unknown = null;
@@ -212,6 +222,16 @@ export async function keepMusicVideoClip(track: CanonicalTrack): Promise<MusicVi
   const file = await nativeBridge.canvas.keep(canvasStorageKey(track));
   if (!file) throw new Error('The clip could not be saved');
   return { uri: file.localUri, sizeBytes: file.sizeBytes };
+}
+
+/**
+ * After another quality was chosen: every page gets its Canvas anew. The ones
+ * saved with a download stay as they are, so that they keep working offline.
+ */
+export async function renewClips(): Promise<void> {
+  await nativeBridge.canvas?.clearRecent?.().catch(() => undefined);
+  for (const key of [...streamed.keys()]) release(key);
+  forgetAllCanvases();
 }
 
 /** An online address stops working after some hours: get a new one next time. */

@@ -1,5 +1,5 @@
 import { useMemo, type ComponentProps } from 'react';
-import { RefreshControl, View, useWindowDimensions } from 'react-native';
+import { RefreshControl, View } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useVisiblePlayer } from '../../hooks/useVisiblePlayer';
 import { PageHeader, Screen, SectionHeader } from '../components/Screen';
@@ -21,6 +21,8 @@ import { selectCurrentTrack } from '../../services/player/playerStore';
 import { playerService } from '../../services/player/PlayerService';
 import { openSongMenu } from '../songMenu/songMenuStore';
 import type { RootStackParamList } from '../../app/navigation/types';
+import { usePageSides } from '../../hooks/usePageSides';
+import { usePullToRefresh } from '../../hooks/usePullToRefresh';
 
 const GRID = {
   flexDirection: 'row',
@@ -55,13 +57,15 @@ export function BrowseCategoryScreen({
   navigation,
 }: NativeStackScreenProps<RootStackParamList, 'BrowseCategory'>) {
   const { kind, title } = route.params;
-  const { width } = useWindowDimensions();
+  const { width } = usePageSides();
   const { home, sections, personalized } = useHomeFeed();
   const playlists = useLibraryStore((state) => state.playlists);
   const downloads = useDownloadsStore((state) => state.downloads);
   const currentTrack = useVisiblePlayer(selectCurrentTrack);
   const playing = useVisiblePlayer((state) => state.status === 'playing');
   const cardSize = recordGridSize(width);
+  const reload = () => Promise.all([home.refetch(), personalized.refetch()]);
+  const pull = usePullToRefresh(reload);
 
   const tileWidth = Math.floor((width - pageGutter * 2 - spacing.sm) / 2);
 
@@ -127,10 +131,7 @@ export function BrowseCategoryScreen({
         <ErrorState
           title={`${title} could not load`}
           message={errorMessage}
-          onRetry={() => {
-            void home.refetch();
-            void personalized.refetch();
-          }}
+          onRetry={() => void reload()}
         />
       </Screen>
     );
@@ -143,11 +144,8 @@ export function BrowseCategoryScreen({
       scrollProps={{
         refreshControl: (
           <RefreshControl
-            refreshing={home.isRefetching || personalized.isRefetching}
-            onRefresh={() => {
-              void home.refetch();
-              void personalized.refetch();
-            }}
+            refreshing={pull.refreshing}
+            onRefresh={pull.onRefresh}
             tintColor={colors.accent}
           />
         ),

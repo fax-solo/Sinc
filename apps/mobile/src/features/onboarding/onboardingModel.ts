@@ -226,18 +226,6 @@ export interface InstallSnapshot {
   libraryItemCount: number;
   listeningEventCount: number;
   journalRecordCount: number;
-  /**
-   * Sinc storage keys written by earlier sessions. The telemetry install
-   * ledger is excluded by the caller because it is written on every launch,
-   * including a genuinely fresh one.
-   */
-  persistedKeys: readonly string[];
-  /**
-   * When the install ledger was first created. It is written on every launch,
-   * so its mere presence proves nothing - but an entry created well before
-   * this launch proves the app ran here before (an app update).
-   */
-  installLedgerCreatedAt?: number | null;
 }
 
 export type OnboardingEntryReason =
@@ -268,7 +256,7 @@ export interface OnboardingEntryDecision {
  * restored data). Deliberately excludes storage keys: caches and update
  * bookkeeping are written in the background and must not decide identity.
  */
-function establishedUserSignals(snapshot: InstallSnapshot): string[] {
+export function establishedUserSignals(snapshot: InstallSnapshot): string[] {
   const signals: string[] = [];
   if (snapshot.personalizationOnboarded) signals.push('personalization-onboarded');
   if (snapshot.profileUsername.trim()) signals.push('username');
@@ -280,43 +268,36 @@ function establishedUserSignals(snapshot: InstallSnapshot): string[] {
 }
 
 /**
- * Tolerance for "the ledger was created by this launch". Slow low-end devices
- * can take a while to boot, and a clock skew must not mark a fresh install as
- * legacy; an update is always much older than a minute.
- */
-const INSTALL_LEDGER_LAUNCH_TOLERANCE_MS = 60_000;
-
-/** All existing-install signals, including persisted storage keys. */
-export function collectLegacySignals(snapshot: InstallSnapshot, now = Date.now()): string[] {
-  const signals = establishedUserSignals(snapshot);
-  if (snapshot.persistedKeys.length > 0) signals.push('persisted-data');
-  if (
-    snapshot.installLedgerCreatedAt != null &&
-    snapshot.installLedgerCreatedAt < now - INSTALL_LEDGER_LAUNCH_TOLERANCE_MS
-  ) {
-    signals.push('previous-install');
-  }
-  return signals;
-}
-
-/**
  * Deterministic first-launch decision:
  *
- * 1. A stored record always wins: completed/skipped/legacy never re-open the
- *    flow, a pending one resumes exactly where it stopped.
+ * 1. A stored record wins: completed and skipped never re-open the flow, a
+ *    pending one resumes exactly where it stopped. Only a flow that the app
+ *    closed by itself, for data that is not there, opens after all.
  * 2. Without a record, ANY established user data means this is an existing
  *    installation (an app update, a reinstall with restored data, or a
  *    partially configured profile) and it is marked legacy instead of being
  *    forced through onboarding.
- * 3. Only a genuinely empty install starts the flow.
+ * 3. An install without any of that starts the flow, also after an update or
+ *    after restoring an empty backup.
  */
 export function decideOnboardingEntry(
   snapshot: InstallSnapshot,
   now = Date.now()
 ): OnboardingEntryDecision {
   const stored = isOnboardingRecord(snapshot.record) ? snapshot.record : null;
+  const userSignals = establishedUserSignals(snapshot);
 
   if (stored) {
+    const closedByApp = stored.status === 'legacy' || Boolean(stored.legacyReason);
+    if (closedByApp && stored.status !== 'pending' && userSignals.length === 0) {
+      return {
+        show: true,
+        reason: 'fresh-install',
+        record: createOnboardingRecord({ updatedAt: now }),
+        persist: true,
+        legacySignals: [],
+      };
+    }
     if (stored.status !== 'pending') {
       return {
         show: false,
@@ -329,20 +310,19 @@ export function decideOnboardingEntry(
     // An untouched pending record plus existing data means data was restored
     // (or the install was already established): let the person in. A pending
     // record WITH a draft is someone actively onboarding - resume it.
-    const restoredSignals = establishedUserSignals(snapshot);
-    if (isOnboardingDraftEmpty(stored.draft) && restoredSignals.length > 0) {
+    if (isOnboardingDraftEmpty(stored.draft) && userSignals.length > 0) {
       const record: OnboardingRecord = {
         ...stored,
         status: 'legacy',
         updatedAt: now,
-        legacyReason: restoredSignals.join(','),
+        legacyReason: userSignals.join(','),
       };
       return {
         show: false,
         reason: 'legacy-install',
         record,
         persist: true,
-        legacySignals: restoredSignals,
+        legacySignals: userSignals,
       };
     }
     return {
@@ -350,22 +330,21 @@ export function decideOnboardingEntry(
       reason: 'resume',
       record: stored,
       persist: false,
-      legacySignals: restoredSignals,
+      legacySignals: userSignals,
     };
   }
 
-  const legacySignals = collectLegacySignals(snapshot, now);
-  if (legacySignals.length > 0) {
+  if (userSignals.length > 0) {
     return {
       show: false,
       reason: 'legacy-install',
       record: createOnboardingRecord({
         status: 'legacy',
         updatedAt: now,
-        legacyReason: legacySignals.join(','),
+        legacyReason: userSignals.join(','),
       }),
       persist: true,
-      legacySignals,
+      legacySignals: userSignals,
     };
   }
 

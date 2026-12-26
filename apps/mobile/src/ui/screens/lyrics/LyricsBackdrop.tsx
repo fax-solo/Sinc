@@ -7,7 +7,7 @@
  * contrast regardless of the artwork.
  */
 import { memo, useEffect, useRef } from 'react';
-import { Animated, Image, StyleSheet, View, useWindowDimensions } from 'react-native';
+import { Animated, Image, StyleSheet, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { colors } from '../../theme';
 import type {
@@ -20,6 +20,7 @@ import {
 } from '../../../services/lyrics/lyricsPreferences';
 import { useLightEffects } from '../../../hooks/useLightEffects';
 import { CanvasLayer } from '../../canvas/CanvasLayer';
+import { usePageSize } from '../../../hooks/usePageSize';
 
 export interface LyricsBackdropProps {
   artworkUrl?: string;
@@ -61,7 +62,7 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
 }: LyricsBackdropProps) {
   const drift = useRef(new Animated.Value(0)).current;
   const artworkFade = useRef(new Animated.Value(1)).current;
-  const { width, height } = useWindowDimensions();
+  const { width, height } = usePageSize();
   // Battery saver / low-RAM: keep the identity but shed the expensive layers -
   // the animated blob loop degrades to the static gradient and the artwork blur
   // is capped at the soft radius.
@@ -247,6 +248,7 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
         playing={canvasPlaying}
         onError={onCanvasError}
         onShowing={onCanvasShowing}
+        ground={cinematic ? '#02050B' : '#040706'}
       >
         <LinearGradient
           colors={CANVAS_SHADE}

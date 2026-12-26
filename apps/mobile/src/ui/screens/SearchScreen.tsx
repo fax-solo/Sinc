@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Keyboard, Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
+import { Keyboard, Pressable, ScrollView, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
@@ -57,6 +57,7 @@ import {
   serializeSearchQuery,
 } from '../../features/search/searchQuery';
 import type { MainTabParamList, RootStackParamList } from '../../app/navigation/types';
+import { usePageSides } from '../../hooks/usePageSides';
 
 const FILTERS: Array<{ label: string; value: SearchType }> = [
   { label: 'All', value: 'all' },
@@ -101,7 +102,7 @@ function trackTypeLabel(track: CanonicalTrack): string {
 export function SearchScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const route = useRoute<RouteProp<MainTabParamList, 'Search'>>();
-  const { width } = useWindowDimensions();
+  const { width } = usePageSides();
   const storedQuery = useSearchStore((state) => state.query);
   // Field syntax: `artist:`, `album:`, `year:`, `isrc:` (quoted values allowed).
   const parsedQuery = useMemo(() => parseSearchQuery(storedQuery), [storedQuery]);

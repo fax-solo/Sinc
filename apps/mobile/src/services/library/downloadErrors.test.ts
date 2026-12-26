@@ -22,6 +22,7 @@ describe('transient failure classification', () => {
     expect(isTransientHttpStatus(503)).toBe(true);
     expect(isTransientHttpStatus(404)).toBe(false);
     expect(isTransientHttpStatus(403)).toBe(false);
+    expect(httpStatusFromError(new Error('yt-dlp exit 1: HTTP Error 503: Busy'))).toBe(503);
   });
 
   it('reads the status from the bridge code even with an empty message', () => {

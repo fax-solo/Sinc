@@ -27,6 +27,8 @@ import { IdentityStep } from './steps/IdentityStep';
 import { GenresStep } from './steps/GenresStep';
 import { ArtistsStep } from './steps/ArtistsStep';
 import { FinishStep } from './steps/FinishStep';
+import { usePageSides } from '../../hooks/usePageSides';
+import { usePageSize } from '../../hooks/usePageSize';
 
 const EMPTY_DRAFT = emptyOnboardingDraft();
 
@@ -41,7 +43,9 @@ const EMPTY_DRAFT = emptyOnboardingDraft();
  */
 export function OnboardingFlow() {
   const insets = useSafeAreaInsets();
-  const { width, height } = useWindowDimensions();
+  const sides = usePageSides();
+  const { height } = useWindowDimensions();
+  const { width } = usePageSize();
   const reduceMotion = useCalmMotion();
   const draft = useOnboardingStore((state) => state.record?.draft ?? EMPTY_DRAFT);
 
@@ -281,6 +285,7 @@ export function OnboardingFlow() {
             flex: 1,
             paddingTop: insets.top,
             paddingBottom: insets.bottom,
+            ...sides.pad(),
             opacity: contentLeave,
           }}
         >

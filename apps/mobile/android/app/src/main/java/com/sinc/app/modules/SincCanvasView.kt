@@ -1,6 +1,8 @@
 package com.sinc.app.modules
 
 import android.graphics.Matrix
+import android.os.Handler
+import android.os.Looper
 import android.view.TextureView
 import android.view.View
 import android.widget.FrameLayout
@@ -16,6 +18,8 @@ import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.ReactContext
 import com.facebook.react.uimanager.UIManagerHelper
 import com.facebook.react.uimanager.events.Event
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /**
  * One muted, looping Canvas video.
@@ -35,6 +39,10 @@ class SincCanvasView(private val reactContext: ReactContext) : FrameLayout(react
   private var released = false
   private var videoWidth = 0
   private var videoHeight = 0
+  /** The black bar above and below the picture, as a share of its height. */
+  private var bar = 0f
+  private var barKnown = true
+  private var firstFrame = false
 
   init {
     textureView.alpha = 0f
@@ -49,6 +57,7 @@ class SincCanvasView(private val reactContext: ReactContext) : FrameLayout(react
     if (trimmed == source) return
     val next = trimmed.ifEmpty { null }
     source = next
+    firstFrame = false
     textureView.animate().cancel()
     textureView.alpha = 0f
     if (next == null) {
@@ -56,6 +65,7 @@ class SincCanvasView(private val reactContext: ReactContext) : FrameLayout(react
       player?.clearMediaItems()
       return
     }
+    findBars(next)
     val current = ensurePlayer()
     // A loop reads its video again on every round. Through the stream cache an
     // online Canvas is downloaded once instead of every few seconds.
@@ -75,6 +85,32 @@ class SincCanvasView(private val reactContext: ReactContext) : FrameLayout(react
     if (active == value) return
     active = value
     updatePlayback()
+  }
+
+  /** Only a file can be looked into; an online Canvas is shown as it is. */
+  private fun findBars(uri: String) {
+    val known = if (uri.startsWith("file:")) SincCanvasBars.knownFor(uri) else 0f
+    bar = known ?: 0f
+    barKnown = known != null
+    if (known != null) return
+    barExecutor.execute {
+      val found = SincCanvasBars.measure(uri)
+      mainHandler.post {
+        if (released || source != uri) return@post
+        bar = found
+        barKnown = true
+        applyVideoTransform()
+        showWhenReady()
+      }
+    }
+  }
+
+  /** Waits for the bars too, or the picture would jump to another size. */
+  private fun showWhenReady() {
+    if (!firstFrame || !barKnown) return
+    textureView.animate().alpha(1f).setDuration(280).start()
+    // Only now is there a picture: the cover may step aside.
+    emitState("ready", width = videoWidth, height = videoHeight)
   }
 
   private fun ensurePlayer(): ExoPlayer {
@@ -100,9 +136,8 @@ class SincCanvasView(private val reactContext: ReactContext) : FrameLayout(react
       }
 
       override fun onRenderedFirstFrame() {
-        textureView.animate().alpha(1f).setDuration(280).start()
-        // Only now is there a picture: the cover may step aside.
-        emitState("ready", width = videoWidth, height = videoHeight)
+        firstFrame = true
+        showWhenReady()
       }
 
       override fun onPlaybackStateChanged(playbackState: Int) {
@@ -120,26 +155,22 @@ class SincCanvasView(private val reactContext: ReactContext) : FrameLayout(react
 
   /**
    * Center-crop the video into the view instead of stretching it: a portrait
-   * Canvas behind a landscape lyrics screen must not be distorted.
+   * Canvas behind a landscape lyrics screen must not be distorted. Black bars
+   * of the video itself end up outside the view.
    */
   private fun applyVideoTransform() {
     if (videoWidth <= 0 || videoHeight <= 0) return
     val viewWidth = width.toFloat()
     val viewHeight = height.toFloat()
     if (viewWidth <= 0f || viewHeight <= 0f) return
-    val viewAspect = viewWidth / viewHeight
-    val videoAspect = videoWidth.toFloat() / videoHeight.toFloat()
-    val scaleX: Float
-    val scaleY: Float
-    if (videoAspect > viewAspect) {
-      scaleY = 1f
-      scaleX = videoAspect / viewAspect
-    } else {
-      scaleX = 1f
-      scaleY = viewAspect / videoAspect
-    }
+    val cover = maxOf(viewWidth / videoWidth, viewHeight / (videoHeight * (1f - 2f * bar)))
     val matrix = Matrix()
-    matrix.setScale(scaleX, scaleY, viewWidth / 2f, viewHeight / 2f)
+    matrix.setScale(
+      cover * videoWidth / viewWidth,
+      cover * videoHeight / viewHeight,
+      viewWidth / 2f,
+      viewHeight / 2f,
+    )
     textureView.setTransform(matrix)
   }
 
@@ -184,6 +215,11 @@ class SincCanvasView(private val reactContext: ReactContext) : FrameLayout(react
     source = null
     player?.release()
     player = null
+  }
+
+  private companion object {
+    val mainHandler = Handler(Looper.getMainLooper())
+    val barExecutor: ExecutorService = Executors.newSingleThreadExecutor()
   }
 
   private fun emitState(

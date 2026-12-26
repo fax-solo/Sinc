@@ -115,6 +115,8 @@ export function downloadFailureLabel(category: DownloadFailureCategory): string 
       return 'Recording not verified';
     case 'SOURCE_UNAVAILABLE':
       return 'Source unavailable';
+    case 'SOURCE_REFUSED':
+      return 'Refused by YouTube';
     case 'NETWORK_INTERRUPTED':
       return 'Connection interrupted';
     case 'HTTP_RATE_LIMITED':

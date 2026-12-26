@@ -2,6 +2,7 @@
 import { useEffect, useRef } from 'react';
 import { View } from 'react-native';
 import type { CanvasVideoProps } from './CanvasVideo';
+import { barShare, zoomPastBars } from './canvasFrame';
 
 export function canvasViewAvailable(): boolean {
   return true;
@@ -27,6 +28,32 @@ function loadedThrough(video: HTMLVideoElement, end: number | null): boolean {
     if (from <= video.currentTime && video.buffered.end(index) >= until) return true;
   }
   return false;
+}
+
+const SAMPLE = { width: 32, height: 36 };
+
+/** The black bars of the picture that is on, or none when it cannot be read. */
+function barsOf(video: HTMLVideoElement): number {
+  try {
+    const canvas = Object.assign(document.createElement('canvas'), SAMPLE);
+    const context = canvas.getContext('2d');
+    if (!context) return 0;
+    context.drawImage(video, 0, 0, SAMPLE.width, SAMPLE.height);
+    const { data } = context.getImageData(0, 0, SAMPLE.width, SAMPLE.height);
+    const rowBytes = SAMPLE.width * 4;
+    return barShare(
+      Array.from({ length: SAMPLE.height }, (_, row) => {
+        let sum = 0;
+        for (let at = row * rowBytes; at < (row + 1) * rowBytes; at += 4) {
+          sum += ((data[at] ?? 0) + (data[at + 1] ?? 0) + (data[at + 2] ?? 0)) / 3;
+        }
+        return sum / SAMPLE.width;
+      })
+    );
+  } catch {
+    // Another site's video does not let us look.
+    return 0;
+  }
 }
 
 const LOADING_EVENTS = ['loadeddata', 'progress', 'canplaythrough'] as const;
@@ -89,10 +116,21 @@ export function CanvasVideo({ uri, active, style, onReady, onError }: CanvasVide
     const { end } = partOf(uri);
     let done = false;
     let late = false;
+    let resized: ResizeObserver | null = null;
     const show = () => {
       if (done || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
       done = true;
-      report.current.onReady?.();
+      const size = { width: video.videoWidth, height: video.videoHeight };
+      const bar = size.width && size.height ? barsOf(video) : 0;
+      const fit = () => {
+        const box = { width: parent.clientWidth, height: parent.clientHeight };
+        const zoom = bar && box.width && box.height ? zoomPastBars(box, size, bar) : 1;
+        video.style.transform = `scale(${zoom})`;
+      };
+      parent.style.overflow = 'hidden';
+      resized = new ResizeObserver(fit);
+      resized.observe(parent);
+      report.current.onReady?.(size.width && size.height ? size : null);
     };
     const check = () => {
       if (late || loadedThrough(video, end)) show();
@@ -123,6 +161,7 @@ export function CanvasVideo({ uri, active, style, onReady, onError }: CanvasVide
     return () => {
       clearTimeout(patience);
       clearTimeout(reloading);
+      resized?.disconnect();
       for (const event of LOADING_EVENTS) video.removeEventListener(event, check);
       video.removeEventListener('error', failed);
       shown.current = null;

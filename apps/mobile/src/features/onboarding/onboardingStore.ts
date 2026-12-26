@@ -11,6 +11,7 @@ import { create } from 'zustand';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
 import { useProfileStore } from '../profile/profileStore';
 import { useLibraryStore } from '../../services/library/libraryStore';
+import { useDownloadsStore } from '../../services/library/downloadsStore';
 import { usePersonalizationStore } from '../../services/local/personalizationStore';
 import { listeningJournal } from '../../services/history/listeningJournal';
 import {
@@ -18,6 +19,7 @@ import {
   MAX_ONBOARDING_GENRES,
   buildProfilePatchFromDraft,
   decideOnboardingEntry,
+  establishedUserSignals,
   isOnboardingRecord,
   isProfileConfigured,
   shouldShowOnboarding,
@@ -58,23 +60,6 @@ function writeRecord(record: OnboardingRecord | null): void {
   else storage.remove(STORAGE_KEYS.ONBOARDING);
 }
 
-/**
- * Keys that are written on every launch (telemetry ledger) or belong to this
- * feature itself must not count as evidence of a previous installation.
- */
-const NON_LEGACY_STORAGE_KEYS: ReadonlySet<string> = new Set([
-  STORAGE_KEYS.ONBOARDING,
-  STORAGE_KEYS.TELEMETRY,
-  STORAGE_KEYS.YT_MATCHES,
-  STORAGE_KEYS.YT_CLIPS,
-]);
-
-export function listPersistedSincKeys(): string[] {
-  return Object.values(STORAGE_KEYS).filter(
-    (key) => !NON_LEGACY_STORAGE_KEYS.has(key) && storage.getString(key) !== null
-  );
-}
-
 function countLibrarySignals(): number {
   const library = useLibraryStore.getState();
   return (
@@ -90,7 +75,8 @@ function countLibrarySignals(): number {
     Object.keys(library.thumbsUp).length +
     Object.keys(library.thumbsDown).length +
     library.hiddenTrackIds.length +
-    library.hiddenArtistNames.length
+    library.hiddenArtistNames.length +
+    useDownloadsStore.getState().downloads.length
   );
 }
 
@@ -98,30 +84,28 @@ function countLibrarySignals(): number {
 export function captureInstallSnapshot(): InstallSnapshot {
   const profile = useProfileStore.getState();
   const personalization = usePersonalizationStore.getState();
-  const ledger = storage.getObject<{ createdAt?: unknown }>(STORAGE_KEYS.TELEMETRY);
-  const ledgerCreatedAt = ledger?.createdAt;
   return {
     record: storage.getObject<unknown>(STORAGE_KEYS.ONBOARDING),
-    installLedgerCreatedAt: typeof ledgerCreatedAt === 'number' ? ledgerCreatedAt : null,
     personalizationOnboarded: personalization.onboardingCompleted,
     profileUsername: profile.username,
     profileConfigured: isProfileConfigured(profile),
     libraryItemCount: countLibrarySignals(),
     listeningEventCount: personalization.events.length,
     journalRecordCount: listeningJournal.getRecordCount(),
-    persistedKeys: listPersistedSincKeys(),
   };
 }
 
 /**
- * Runs the migration exactly once per install. Returns null when a record
- * already exists (nothing to decide) or the decision that was applied.
+ * Runs the migration. Returns null when the existing record stands (nothing to
+ * decide) or the decision that was applied.
  */
 export function ensureOnboardingDecision(): ReturnType<typeof decideOnboardingEntry> | null {
   const existing = useOnboardingStore.getState().record;
-  if (existing) return null;
+  // Only a flow the app closed by itself is worth another look.
+  if (existing && existing.status !== 'legacy' && !existing.legacyReason) return null;
 
   const decision = decideOnboardingEntry(captureInstallSnapshot());
+  if (existing && !decision.persist) return null;
   if (decision.persist) {
     try {
       writeRecord(decision.record);
@@ -133,6 +117,10 @@ export function ensureOnboardingDecision(): ReturnType<typeof decideOnboardingEn
   useOnboardingStore.setState({ record: decision.record });
   return decision;
 }
+
+/** Whether anything here comes from a person who already used Sinc. */
+export const hasEstablishedData = (): boolean =>
+  establishedUserSignals(captureInstallSnapshot()).length > 0;
 
 /** Combines the record with data-driven completion (e.g. a backup restore). */
 export function useOnboardingVisible(): boolean {

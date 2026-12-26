@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import { artworkUrl, sharpArtworkUrl } from '../../api/artwork';
+import { useDisplayPreferences } from '../../features/display/displayPreferences';
 import { colors } from '../theme';
 
 interface ArtworkProps {
@@ -33,6 +34,8 @@ export const Artwork = memo(function Artwork({
   accessibilityLabel,
 }: ArtworkProps) {
   const resolved = artworkUrl(uri);
+  // A cover that is on screen follows the setting at once.
+  useDisplayPreferences((state) => state.artworkQuality);
   const [failed, setFailed] = useState(false);
 
   const sharp = resolved ? sharpArtworkUrl(resolved, size) : undefined;

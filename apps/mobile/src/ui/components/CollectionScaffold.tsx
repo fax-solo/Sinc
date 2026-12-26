@@ -17,6 +17,7 @@ import { colors, pageGutter, radii, spacing } from '../theme';
 import { playerService } from '../../services/player/PlayerService';
 import { TrackSelectionFooter } from '../selection/TrackSelectionFooter';
 import { useTrackSelection } from '../selection/useTrackSelection';
+import { usePageSides } from '../../hooks/usePageSides';
 
 interface CollectionScaffoldProps {
   label: string;
@@ -95,6 +96,7 @@ export function CollectionScaffold({
   onSelectionActiveChange,
 }: CollectionScaffoldProps) {
   const insets = useSafeAreaInsets();
+  const sides = usePageSides();
   const { width } = useWindowDimensions();
   const focused = useIsFocused();
   const selection = useTrackSelection();
@@ -122,7 +124,7 @@ export function CollectionScaffold({
       style={{
         paddingTop: insets.top + spacing.xs,
         paddingBottom: spacing.xs,
-        paddingHorizontal: pageGutter,
+        ...sides.pad(pageGutter),
         flexDirection: 'row',
         alignItems: 'center',
         gap: spacing.sm,
@@ -155,7 +157,7 @@ export function CollectionScaffold({
       <View style={{ flex: 1, backgroundColor: colors.background }}>
         {light}
         {topBar}
-        <View style={{ paddingHorizontal: pageGutter, paddingTop: spacing.md, gap: spacing.md }}>
+        <View style={{ ...sides.pad(pageGutter), paddingTop: spacing.md, gap: spacing.md }}>
           <SkeletonBlock height={heroSize} width={heroSize} radius={10} />
           <SkeletonBlock height={34} width="72%" />
           <SkeletonBlock height={15} width="44%" />
@@ -304,7 +306,7 @@ export function CollectionScaffold({
         ListHeaderComponent={header}
         ListFooterComponent={afterTracks ? <>{afterTracks}</> : null}
         contentContainerStyle={{
-          paddingHorizontal: pageGutter,
+          ...sides.pad(pageGutter),
           paddingBottom: spacing.xxl + insets.bottom,
         }}
         showsVerticalScrollIndicator={false}

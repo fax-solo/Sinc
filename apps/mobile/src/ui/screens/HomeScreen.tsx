@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { RefreshControl, View, useWindowDimensions } from 'react-native';
+import { RefreshControl, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
@@ -29,10 +29,9 @@ import { openSongMenu } from '../songMenu/songMenuStore';
 import { playlistArtworkUrl } from '../../components/PlaylistCover';
 import { useProfileStore } from '../../features/profile/profileStore';
 import { ProfileAvatar } from '../components/ProfileAvatar';
-import { TastePickerModal } from '../components/TastePickerModal';
-import { usePersonalizationStore } from '../../services/local/personalizationStore';
-import { useOnboardingStore } from '../../features/onboarding/onboardingStore';
 import type { RootStackParamList } from '../../app/navigation/types';
+import { usePageSize } from '../../hooks/usePageSize';
+import { usePullToRefresh } from '../../hooks/usePullToRefresh';
 
 /** Reaches past the hero, then the page is back to plain dark. */
 const LIGHT_HEIGHT = 520;
@@ -108,7 +107,7 @@ function HomeSection({
 
 export function HomeScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const { width, height } = useWindowDimensions();
+  const { width, height } = usePageSize();
   const focused = useIsFocused();
   const username = useProfileStore((state) => state.username);
   const displayName = useProfileStore((state) => state.displayName);
@@ -124,27 +123,15 @@ export function HomeScreen() {
   const downloads = useDownloadsStore((state) => state.downloads);
   const currentTrack = useVisiblePlayer(selectCurrentTrack);
   const status = useVisiblePlayer((state) => state.status);
-  const onboardingCompleted = usePersonalizationStore((state) => state.onboardingCompleted);
-  // The full first-launch flow also lives above Home; never stack the old
-  // taste picker behind it.
-  const fullOnboardingVisible = useOnboardingStore((state) => state.record?.status === 'pending');
   // The page is built as far as it has been read, plus some way ahead.
   const [depth, setDepth] = useState(() => Math.ceil(height / 300) + 1);
   const readTo = useRef(height);
-  const [pickerDismissed, setPickerDismissed] = useState(false);
 
   const buildAhead = (contentHeight: number) => {
     if (depth < sections.length && contentHeight - readTo.current < READ_AHEAD) {
       setDepth(depth + 2);
     }
   };
-
-  const showTastePicker =
-    !onboardingCompleted &&
-    !fullOnboardingVisible &&
-    !pickerDismissed &&
-    recentlyPlayed.length === 0 &&
-    favoriteTracks.length === 0;
 
   const mixes = useMemo(
     () =>
@@ -243,10 +230,11 @@ export function HomeScreen() {
 
   const refetchHome = home.refetch;
   const refetchPersonalized = personalized.refetch;
-  const refresh = useCallback(() => {
-    void refetchHome();
-    void refetchPersonalized();
-  }, [refetchHome, refetchPersonalized]);
+  const reload = useCallback(
+    () => Promise.all([refetchHome(), refetchPersonalized()]),
+    [refetchHome, refetchPersonalized]
+  );
+  const pull = usePullToRefresh(reload);
 
   const playTracks = useCallback((tracks: CanonicalTrack[], index = 0) => {
     if (tracks.length === 0) return;
@@ -311,7 +299,7 @@ export function HomeScreen() {
               ? home.error.message
               : 'Check your connection and try again.'
           }
-          onRetry={refresh}
+          onRetry={() => void reload()}
         />
       </Screen>
     );
@@ -331,8 +319,8 @@ export function HomeScreen() {
         onContentSizeChange: (_, contentHeight) => buildAhead(contentHeight),
         refreshControl: (
           <RefreshControl
-            refreshing={home.isRefetching || personalized.isRefetching}
-            onRefresh={refresh}
+            refreshing={pull.refreshing}
+            onRefresh={pull.onRefresh}
             tintColor={colors.accent}
           />
         ),
@@ -672,7 +660,6 @@ export function HomeScreen() {
           <Text variant="caption">Made on your device by Sinc</Text>
         </View>
       </View>
-      <TastePickerModal visible={showTastePicker} onDismiss={() => setPickerDismissed(true)} />
     </Screen>
   );
 }

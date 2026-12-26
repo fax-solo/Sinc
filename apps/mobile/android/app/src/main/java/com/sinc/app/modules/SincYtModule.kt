@@ -39,6 +39,9 @@ private class FingerprintRejectedException(val code: String, message: String) :
 /** MediaStore accepted the insert but the public copy is not usable. */
 private class PublicationFailedException(message: String) : Exception(message)
 
+/** YouTube kept refusing the audio (HTTP 403); JS waits before trying again. */
+private class SourceRefusedException(message: String?) : Exception(message)
+
 /** The listener skipped the song while its stream was still being looked up. */
 private class LookupSupersededException : Exception("The song was skipped")
 
@@ -708,58 +711,69 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         // Tell the JS store the transfer began — the row flips from
         // "resolving" to a ticking bar NOW, not at the first stderr % line.
         SincDownloads.postTransferStarted(jobId)
-        var result = try {
-          downloadInternal(
-            target.uri,
-            File(outDir, destinationFileName),
-            jobId,
-            title,
-            artist,
-            album,
-            artworkUrl,
-            resumePart,
-            quality,
-          )
-        } catch (first: Exception) {
-          // A resolved-stream URL (googlevideo) lives only a few hours; a
-          // catalog entry can easily outlive it. Re-resolve by search once —
-          // the module already knows title/artist — instead of surfacing a
-          // dead-URL failure to the user.
-          val staleUrl = target.uri.contains("googlevideo.com") || isDirectAudioFile(target.uri)
-          // A query-resolved target (mediaUrl == null) is just as likely to
-          // expire mid-transfer as a catalog-provided URL; re-resolve by
-          // artist/title in both cases instead of failing the job.
-          val canRecover = !attemptStopped() &&
-            !artist.isNullOrBlank() && !title.isNullOrBlank() &&
-            (staleUrl || first.message?.contains("403") == true ||
-              first.message?.contains("404") == true)
-          val reResolved = if (!canRecover) null else try {
-            resolveForDownload(
-              "$artist - ${searchTitle(title.orEmpty())}",
-              expectedMs,
-              format = audioFormat,
-              excluded = rejectedSources(jobId),
+        var resume = resumePart
+        var recoveries = 0
+        val refusedSources = mutableSetOf<String>()
+        var downloaded: DownloadResult? = null
+        while (downloaded == null) {
+          try {
+            downloaded = downloadInternal(
+              target.uri,
+              File(outDir, destinationFileName),
+              jobId,
+              title,
+              artist,
+              album,
+              artworkUrl,
+              resume,
+              quality,
             )
-          } catch (_: Exception) {
-            null
+          } catch (failed: Exception) {
+            val fromYouTube = target.uri.contains("googlevideo.com") ||
+              target.uri.contains("youtube.com") || target.uri.contains("youtu.be")
+            val refused = fromYouTube && SincYtdlpError.isRefused(failed.message)
+            if (refused) {
+              // The caches still hold this address: without dropping it, the
+              // next lookup would hand back the one that was just refused.
+              resolvedJobTargets.remove(jobId)
+              streamCache.remove(target.uri)
+              forgetStrictResolution(query, expectedMs, audioFormat)
+              // A second refusal is about the upload: take the next match.
+              if (recoveries > 0 && target.source.isNotBlank()) refusedSources += target.source
+            }
+            // A resolved-stream URL (googlevideo) lives only a few hours; a
+            // catalog entry can easily outlive it. Look it up again instead of
+            // surfacing a dead address to the user, whether it came from the
+            // catalog or from a search.
+            val staleUrl = target.uri.contains("googlevideo.com") || isDirectAudioFile(target.uri)
+            val canRecover = !attemptStopped() &&
+              !artist.isNullOrBlank() && !title.isNullOrBlank() &&
+              recoveries < (if (refused) 2 else 1) &&
+              (staleUrl || failed.message?.contains("403") == true ||
+                failed.message?.contains("404") == true)
+            val next = if (!canRecover) null else try {
+              resolveForDownload(
+                "$artist - ${searchTitle(title.orEmpty())}",
+                expectedMs,
+                format = audioFormat,
+                excluded = rejectedSources(jobId) + refusedSources,
+              )
+            } catch (_: Exception) {
+              null
+            }
+            if (next == null || next.uri == target.uri) {
+              throw if (refused) SourceRefusedException(failed.message) else failed
+            }
+            Log.w(LOG_TAG, "download re-redirected after ($failed): ${next.source}")
+            recoveries += 1
+            // The rest of one upload must never be appended to another.
+            resume = resume && next.source.isNotBlank() && next.source == target.source
+            target = next
+            resolvedJobTargets[jobId] = next
+            SincDownloads.postTransferStarted(jobId)
           }
-          if (reResolved == null || reResolved.uri == target.uri) throw first
-          Log.w(LOG_TAG, "download re-redirected after stale target ($first): ${reResolved.uri}")
-          target = reResolved
-          resolvedJobTargets[jobId] = reResolved
-          SincDownloads.postTransferStarted(jobId)
-          downloadInternal(
-            target.uri,
-            File(outDir, destinationFileName),
-            jobId,
-            title,
-            artist,
-            album,
-            artworkUrl,
-            resumePart,
-            quality,
-          )
         }
+        var result: DownloadResult = downloaded
         // downloadInternal has finished tagging by the time it returns. The
         // user can still pause/cancel while the duration probe and content
         // verification run, so re-check ownership before doing any more work.
@@ -1028,7 +1042,10 @@ class SincYtModule(reactContext: ReactApplicationContext) :
               "exception=${e.javaClass.simpleName}: ${e.message}",
             e,
           )
-          promise.reject("YT_DOWNLOAD_ERROR", e.message)
+          promise.reject(
+            if (e is SourceRefusedException) "SOURCE_REFUSED" else "YT_DOWNLOAD_ERROR",
+            e.message,
+          )
         }
       } finally {
         SincDownloads.end(jobId, outcome, failure, generation)

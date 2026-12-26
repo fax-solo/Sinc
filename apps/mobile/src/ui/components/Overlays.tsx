@@ -7,7 +7,9 @@ import { colors, radii, spacing } from '../theme';
 import { Text } from './Text';
 import { GlassButton, PrimaryButton } from './Buttons';
 import { SlideUp, Springy } from './Motion';
+import { SheetWindow } from './SheetWindow';
 import { useLockStore } from '../../features/lock/lockStore';
+import { usePageSides } from '../../hooks/usePageSides';
 
 /** How far a sheet reaches below the screen. */
 const SHEET_TUCK = 48;
@@ -36,6 +38,7 @@ export function BottomSheet({
   maxHeightRatio?: number;
 }) {
   const insets = useSafeAreaInsets();
+  const sides = usePageSides();
   const { height } = useWindowDimensions();
   // Native modals sit above the RN lock overlay. Never let a sheet expose
   // library content while the app lock is armed.
@@ -49,6 +52,7 @@ export function BottomSheet({
       statusBarTranslucent
       onRequestClose={onClose}
     >
+      <SheetWindow />
       <View style={{ flex: 1, justifyContent: 'flex-end' }}>
         <Pressable
           onPress={onClose}
@@ -73,6 +77,7 @@ export function BottomSheet({
             backgroundColor: colors.backgroundRaised,
             borderTopLeftRadius: radii.xxl,
             borderTopRightRadius: radii.xxl,
+            ...sides.pad(),
             paddingTop: title ? spacing.lg : spacing.md,
             paddingBottom: insets.bottom + spacing.md + SHEET_TUCK,
           }}
@@ -209,6 +214,7 @@ export function ConfirmDialog({
       statusBarTranslucent
       onRequestClose={onCancel}
     >
+      <SheetWindow />
       <View
         style={{
           flex: 1,

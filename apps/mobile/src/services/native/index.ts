@@ -283,6 +283,9 @@ function createCanvas(): NativeCanvasModule {
     cache: (url, key) => module.cache(url, key),
     clip: (url, userAgent, key, startMs, durationMs) =>
       module.clip(url, userAgent, key, startMs, durationMs),
+    clearRecent: async () => {
+      await module.clearRecent?.();
+    },
     keep: async (key) => (await module.keep(key)) ?? null,
     remove: (key) => module.remove(key),
     local: async (key: string) => {

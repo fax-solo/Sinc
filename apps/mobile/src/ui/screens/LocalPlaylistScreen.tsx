@@ -25,11 +25,13 @@ import { playlistArtworkUrl } from '../../components/PlaylistCover';
 import { shuffled } from '../../services/local/affinity';
 import type { RootStackParamList } from '../../app/navigation/types';
 import { useDownloadedIds } from './collectionShared';
+import { usePageSides } from '../../hooks/usePageSides';
 
 export function LocalPlaylistScreen({
   route,
   navigation,
 }: NativeStackScreenProps<RootStackParamList, 'LocalPlaylist'>) {
+  const sides = usePageSides();
   const playlist = useLibraryStore((state) =>
     state.playlists.find((item) => item.id === route.params.id)
   );
@@ -74,7 +76,7 @@ export function LocalPlaylistScreen({
 
   if (!playlist) {
     return (
-      <View style={{ flex: 1, backgroundColor: colors.background, paddingHorizontal: spacing.lg }}>
+      <View style={{ flex: 1, backgroundColor: colors.background, ...sides.pad(spacing.lg) }}>
         <View style={{ flexDirection: 'row', paddingTop: spacing.xxl }}>
           <GlassButton icon="chevron-back" label="Back" onPress={() => navigation.goBack()} />
         </View>

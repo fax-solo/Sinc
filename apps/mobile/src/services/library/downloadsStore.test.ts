@@ -1442,6 +1442,40 @@ describe('downloadsStore (local)', () => {
     expect(record?.phase).toBe('completed');
   });
 
+  it('waits longer and looks the song up again when YouTube refuses it', async () => {
+    vi.useFakeTimers();
+    try {
+      findArchive.mockResolvedValue(null);
+      ytMock.download
+        .mockRejectedValueOnce(
+          Object.assign(new Error('yt-dlp exit 1: HTTP Error 403: Forbidden'), {
+            code: 'SOURCE_REFUSED',
+          })
+        )
+        .mockResolvedValueOnce({
+          localUri: 'file:///sdcard/Sinc/dl.mp3',
+          durationMs: 180_000,
+          mimeType: 'audio/mpeg',
+        });
+
+      const pending = useDownloadsStore.getState().downloadTrack(track('itunes:refused'));
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(ytMock.download).toHaveBeenCalledTimes(1);
+      expect(useDownloadsStore.getState().getDownload('itunes:refused')?.error).toMatch(
+        /YouTube is busy/
+      );
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      await pending;
+      expect(ytMock.download).toHaveBeenCalledTimes(2);
+      // Never continues from the refused address.
+      expect((ytMock.download.mock.calls as unknown[][])[1]?.[6]).toBe(false);
+      expect(useDownloadsStore.getState().getDownload('itunes:refused')?.phase).toBe('completed');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('auto-retries a transient transfer error and resumes from the part', async () => {
     vi.useFakeTimers();
     try {

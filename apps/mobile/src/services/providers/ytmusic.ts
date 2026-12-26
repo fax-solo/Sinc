@@ -44,8 +44,15 @@ const PLAYER_CLIENT = {
   hl: 'en',
 };
 /** Audio formats by preference: AAC plays everywhere, then Opus. */
-/** Silent H.264 pictures, which every phone decodes; sharp enough when cropped. */
-const PICTURE_FORMATS = [136, 135, 134];
+/**
+ * Silent H.264 pictures, which every phone decodes, by the lines asked for. Some
+ * videos have their 720 lines only with 60 pictures a second (298).
+ */
+const PICTURE_FORMATS: Record<number, number[]> = {
+  1080: [137, 136, 298, 135, 134],
+  720: [136, 298, 135, 134],
+  480: [135, 134, 136, 298],
+};
 /**
  * Below this nothing moves, bits per second. Covers measured up to 137, 76 and
  * 43 thousand; the plainest real video had 90 and 62 in the last two.
@@ -613,9 +620,9 @@ export interface VideoPicture {
 export async function pictureOf(
   videoId: string,
   signal?: AbortSignal,
-  options?: { patient?: boolean }
+  options?: { patient?: boolean; lines?: 480 | 720 | 1080 }
 ): Promise<VideoPicture | null> {
-  const found = await addressOf(videoId, signal);
+  const found = await addressOf(videoId, options?.lines ?? 720, signal);
   if (!found) return null;
   const checks = options?.patient ? PATIENT_CHECKS_MS : QUICK_CHECKS_MS;
   if (await becomesReady(found.picture.url, found.middle, checks, signal)) return found.picture;
@@ -677,6 +684,7 @@ const LAST_TRY_MS = 2_500;
 
 async function addressOf(
   videoId: string,
+  lines: 480 | 720 | 1080,
   signal?: AbortSignal
 ): Promise<{ picture: VideoPicture; middle: number } | null> {
   if (Date.now() < refusedUntil) throw new DirectRefusedError();
@@ -687,11 +695,15 @@ async function addressOf(
   const durationSeconds = Number(response?.videoDetails?.lengthSeconds ?? 0);
   if (durationSeconds < MIN_FULL_LENGTH_SECONDS) return null;
   const formats = response?.streamingData?.adaptiveFormats ?? [];
-  for (const itag of PICTURE_FORMATS) {
-    const { url, averageBitrate, contentLength } =
-      formats.find((format) => format.itag === itag) ?? {};
-    // Songs without a video are uploaded with their cover as the picture.
-    if (url && averageBitrate !== undefined && averageBitrate < STILL_BITRATE[itag]) return null;
+  // Songs without a video are uploaded with their cover as the picture.
+  const measured = [136, 135, 134]
+    .map((itag) => formats.find((format) => format.itag === itag && format.url))
+    .find((format) => format !== undefined);
+  if (measured?.averageBitrate && measured.averageBitrate < STILL_BITRATE[measured.itag ?? 0]) {
+    return null;
+  }
+  for (const itag of PICTURE_FORMATS[lines]) {
+    const { url, contentLength } = formats.find((format) => format.itag === itag) ?? {};
     if (!url) continue;
     return {
       picture: { url, userAgent: PLAYER_USER_AGENT, durationSeconds },
