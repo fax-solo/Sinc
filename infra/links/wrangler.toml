@@ -5,6 +5,10 @@ name = "sinc"
 main = "src/index.ts"
 compatibility_date = "2026-01-01"
 
+# The dashboard (infra/telemetry), opened from the app of an admin.
+[vars]
+ADMIN_URL = "https://sinc-telemetry.faxsolo2214.workers.dev/admin"
+
 # Accounts and shared playlists. Separate from the install data on purpose.
 # Create with: npx wrangler d1 create sinc-online
 [[d1_databases]]

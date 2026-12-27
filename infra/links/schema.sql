@@ -69,3 +69,16 @@ CREATE TABLE IF NOT EXISTS limits (
   count INTEGER NOT NULL,
   since INTEGER NOT NULL
 );
+
+-- Who may open the dashboard from the app. Only changed by hand, see README.md.
+CREATE TABLE IF NOT EXISTS admins (
+  account_id TEXT PRIMARY KEY,
+  since      INTEGER NOT NULL
+);
+
+-- One-time passes from the app into the dashboard.
+CREATE TABLE IF NOT EXISTS admin_tickets (
+  ticket_hash TEXT PRIMARY KEY,
+  account_id  TEXT NOT NULL,
+  expires     INTEGER NOT NULL
+);

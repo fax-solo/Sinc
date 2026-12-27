@@ -25,6 +25,13 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS idx_events_install ON events (install_id);
 CREATE INDEX IF NOT EXISTS idx_events_at ON events (at DESC);
 
+-- What kind of phone an install runs on.
+CREATE TABLE IF NOT EXISTS devices (
+  install_id TEXT PRIMARY KEY,
+  model      TEXT,
+  os_version TEXT
+);
+
 -- Wrong admin sign-ins, to slow down guessing.
 CREATE TABLE IF NOT EXISTS admin_attempts (
   address  TEXT PRIMARY KEY,

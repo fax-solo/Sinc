@@ -5,6 +5,8 @@ export interface Env {
   /** A Gmail address and its app password. Without them, email features are off. */
   MAIL_USER?: string;
   MAIL_PASSWORD?: string;
+  /** Where the dashboard lives; without it admins cannot open it from the app. */
+  ADMIN_URL?: string;
 }
 
 const encoder = new TextEncoder();

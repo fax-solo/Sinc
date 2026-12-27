@@ -128,6 +128,31 @@ describe.skipIf(!openSqlite())('online api', () => {
     }
   });
 
+  it('opens the dashboard for admins, and tells nobody else that it exists', async () => {
+    env.ADMIN_URL = 'https://dash.test/admin';
+    const { id, token } = (await register()).data;
+    const ask = () => call('POST', 'dashboard', { token });
+    expect((await call('GET', 'me', { token })).data).toEqual({ username: 'Tester', email: null });
+    const refused = await ask();
+    expect(refused).toMatchObject({ status: 404, data: { code: 'not_found' } });
+    expect(refused.data).toEqual((await call('POST', 'nothing', { token })).data);
+    expect((await call('POST', 'dashboard')).status).toBe(401);
+
+    sqlite.exec(`INSERT INTO admins VALUES ('${id}', 1)`);
+    expect((await call('GET', 'me', { token })).data.admin).toBe(true);
+    const ticket = /^https:\/\/dash\.test\/admin#([0-9a-f]{64})$/.exec((await ask()).data.url)?.[1];
+    expect(ticket).toBeTruthy();
+    await ask();
+    const tickets = sqlite.prepare('SELECT * FROM admin_tickets').all();
+    expect(tickets).toHaveLength(1);
+    expect(JSON.stringify(tickets)).not.toContain(ticket);
+
+    await call('POST', 'delete', { token, body: { key: KEY } });
+    for (const table of ['admins', 'admin_tickets']) {
+      expect(sqlite.prepare(`SELECT * FROM ${table}`).all(), table).toEqual([]);
+    }
+  });
+
   it('stops guessing from one address without locking the owner out elsewhere', async () => {
     await register();
     for (let index = 0; index < 10; index += 1) {

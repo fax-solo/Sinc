@@ -8,9 +8,10 @@
  * sent, and Settings > Security repeats it.
  *
  * Never collected: listening history, search text, file names, location,
- * contacts or playback content. Only the install id, app version, the
- * self-declared profile name and the event timestamps are sent.
+ * contacts or playback content. Only the install id, app version, phone model,
+ * Android version, the self-declared profile name and the event timestamps are sent.
  */
+import { Platform } from 'react-native';
 import { create } from 'zustand';
 import { config } from '../../app/config';
 import { APP_VERSION } from '../updates/appUpdates';
@@ -142,6 +143,15 @@ function record(state: PersistedTelemetry, kind: TelemetryEventKind): void {
   state.queue.push({ id: eventId(), kind, appVersion: APP_VERSION, at: Date.now() });
 }
 
+/** "samsung SM-A055F" and "14"; helps to see which phones a problem is about. */
+function deviceInfo(): { model?: string; os?: string } {
+  if (Platform.OS !== 'android') return {};
+  const { Manufacturer, Model, Release } = Platform.constants;
+  const maker = Manufacturer ?? '';
+  const named = Model?.toLowerCase().startsWith(maker.toLowerCase());
+  return { model: (named ? Model : `${maker} ${Model ?? ''}`).trim(), os: Release };
+}
+
 async function fetchWithTimeout(url: string, init: RequestInit = {}): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -202,6 +212,7 @@ export async function flushTelemetry(): Promise<boolean> {
         installId: state.installId,
         username: useProfileStore.getState().username,
         appVersion: APP_VERSION,
+        device: deviceInfo(),
         events: batch,
       }),
     });

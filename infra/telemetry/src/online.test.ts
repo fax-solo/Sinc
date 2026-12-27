@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
@@ -56,6 +57,8 @@ function d1(sqlite: Sqlite): D1Database {
 const installs = open('../schema.sql');
 const online = open('../../links/schema.sql');
 
+const hashOf = (value: string) => createHash('sha256').update(value).digest('hex');
+
 it.skipIf(!installs || !online)('manages accounts and shared playlists', async () => {
   if (!installs || !online) return;
   const env = { DB: d1(installs), ONLINE: d1(online), ADMIN_TOKEN: TOKEN };
@@ -109,4 +112,121 @@ it.skipIf(!installs || !online)('manages accounts and shared playlists', async (
   for (const table of ['accounts', 'sessions', 'docs', 'links']) {
     expect(online.prepare(`SELECT * FROM ${table}`).all(), table).toEqual([]);
   }
+});
+
+it.skipIf(!installs || !online)('lets an admin in with a ticket, once', async () => {
+  if (!installs || !online) return;
+  const env = { DB: d1(installs), ONLINE: d1(online), ADMIN_TOKEN: TOKEN };
+  const id = 'c'.repeat(32);
+  const other = 'd'.repeat(32);
+  const account = (key: string, name: string) =>
+    online.exec(`INSERT INTO accounts (id, username, username_key, salt, verifier, recovery_hash, created_at, last_seen)
+      VALUES ('${key}', '${name}', '${name}', 's', 'v', 'r', 1, 1)`);
+  account(id, 'boss');
+  account(other, 'guest');
+  online.exec(`INSERT INTO admins VALUES ('${id}', 1)`);
+  const ticket = (value: string, owner: string, expires = Date.now() + 60_000) => {
+    online.exec(
+      `INSERT INTO admin_tickets VALUES ('${hashOf(value.repeat(64))}', '${owner}', ${expires})`
+    );
+    return value.repeat(64);
+  };
+  const call = (method: string, path: string, cookie = '', body?: unknown, origin = HOST) =>
+    worker.fetch(
+      new Request(HOST + path, {
+        method,
+        headers: { origin, cookie },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      }),
+      env
+    );
+  const redeem = (value: string, origin?: string) =>
+    call('POST', '/admin/ticket', '', { ticket: value }, origin);
+
+  expect((await redeem('f'.repeat(64))).status).toBe(401);
+  expect((await redeem(ticket('1', id, Date.now() - 1))).status).toBe(401);
+  expect((await redeem(ticket('2', other))).status).toBe(401);
+  const good = ticket('3', id);
+  expect((await redeem(good, 'https://evil.test')).status).toBe(403);
+  const entered = await redeem(good);
+  expect(entered.status).toBe(200);
+  expect((await redeem(good)).status).toBe(401);
+
+  const cookie = (entered.headers.get('set-cookie') ?? '').split(';')[0];
+  const list = (await (await call('GET', '/admin/online', cookie)).json()) as {
+    accounts: Array<{ username: string; admin: number }>;
+  };
+  expect(list.accounts.find((item) => item.username === 'boss')?.admin).toBe(1);
+  expect(list.accounts.find((item) => item.username === 'guest')?.admin).toBe(0);
+  // The signature covers whose session it is.
+  expect((await call('GET', '/admin/online', cookie.replace(id, other))).status).toBe(401);
+  // Nobody locks an admin out by accident.
+  for (const action of ['block', 'delete']) {
+    const response = await call('POST', `/admin/account/${action}`, cookie, { id, blocked: true });
+    expect(response.status).toBe(409);
+  }
+  online.exec('DELETE FROM admins');
+  expect((await call('GET', '/admin/online', cookie)).status).toBe(401);
+});
+
+it('shows phones, days and songs to an admin only', async () => {
+  const installDb = open('../schema.sql');
+  const onlineDb = open('../../links/schema.sql');
+  if (!installDb || !onlineDb) return;
+  const env = { DB: d1(installDb), ONLINE: d1(onlineDb), ADMIN_TOKEN: TOKEN };
+  const call = (method: string, path: string, cookie = '', body?: unknown) =>
+    worker.fetch(
+      new Request(HOST + path, {
+        method,
+        headers: { origin: HOST, cookie },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      }),
+      env
+    );
+  const id = `sinc-${'a'.repeat(32)}`;
+  const now = Date.now();
+  const report = (device: unknown, kind: string) =>
+    call('POST', '/events', '', {
+      installId: id,
+      username: 'Nora',
+      appVersion: '0.5.8',
+      device,
+      events: [{ id: `event-${kind}`, kind, appVersion: '0.5.8', at: now }],
+    });
+  expect((await report({ model: 'samsung SM-A055F', os: '14' }, 'install')).status).toBe(200);
+  // Older apps send no phone; what is known stays.
+  expect((await report(undefined, 'open')).status).toBe(200);
+  onlineDb.exec(`
+    INSERT INTO accounts (id, username, username_key, salt, verifier, recovery_hash, created_at, last_seen)
+    VALUES ('a1', 'Nora', 'nora', 's', 'v', 'r', ${now}, ${now});
+    INSERT INTO sessions VALUES ('t', 'a1', '${id}', 1, 1);
+    INSERT INTO links VALUES ('L1', 'k', 'a1', '${id}', 'Mix', 1,
+      '{"name":"Mix","tracks":[{"id":"1","title":"One","artists":["A","B"]}]}', 1, 1);
+  `);
+
+  for (const path of ['/admin/stats', `/admin/install?id=${id}`, '/admin/link?id=L1']) {
+    expect((await call('GET', path)).status, path).toBe(401);
+  }
+  const signedIn = await call('POST', '/admin/login', '', { token: TOKEN });
+  const cookie = (signedIn.headers.get('set-cookie') ?? '').split(';')[0];
+  const read = async (path: string) => (await call('GET', path, cookie)).json();
+
+  const local = new Date(now + 180 * 60_000).toISOString().slice(0, 10);
+  expect(await read('/admin/stats?tz=180')).toMatchObject({
+    totals: { installs: 1, activeDay: 1, newWeek: 1, older: 0 },
+    installsByDay: [{ day: local, count: 1 }],
+    activeByDay: [{ day: local, count: 1 }],
+    models: [{ label: 'samsung SM-A055F', count: 1 }],
+    systems: [{ label: '14', count: 1 }],
+  });
+  expect(await read(`/admin/install?id=${id}`)).toMatchObject({ opens: 1, accounts: ['Nora'] });
+  expect(await read('/admin/online?tz=180')).toMatchObject({
+    totals: { accounts: 1, links: 1 },
+    accountsByDay: [{ day: local, count: 1 }],
+  });
+  expect(await read('/admin/link?id=L1')).toEqual({
+    description: '',
+    songs: [{ title: 'One', artist: 'A, B' }],
+  });
+  expect((await call('GET', '/admin/link?id=nope', cookie)).status).toBe(404);
 });

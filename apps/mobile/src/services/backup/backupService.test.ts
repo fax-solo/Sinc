@@ -432,8 +432,8 @@ describe('buildBackupPayload', () => {
     expect(payload.hiddenTrackIds).toEqual(['hidden-track']);
     expect(payload.hiddenArtistNames).toEqual(['Hidden Artist']);
     expect(payload.discoveryPreference).toBe(0.8);
-    // Only completed downloads with a playable file are backed up.
-    expect(payload.downloads).toEqual([completedDownload]);
+    // Songs without a file too: they must not disappear with the next backup.
+    expect(payload.downloads.map((record) => record.jobId)).toEqual(['job-1', 'job-failed']);
     expect(payload.lyrics).toEqual({
       cache: { [mockTrack.id]: mockLyrics },
       offsets: { [mockTrack.id]: 250 },
@@ -578,7 +578,7 @@ describe('save and read backups', () => {
     expect(parsed.version).toBe(2);
     expect(parsed.customAvatar?.base64).toBe('QUJD');
     expect(parsed.favoriteTracks).toEqual([mockTrack]);
-    expect(parsed.downloads).toEqual([completedDownload]);
+    expect(parsed.downloads[0]).toEqual(completedDownload);
     expect(savedJson).not.toContain('salt-secret');
     expect(savedJson).not.toContain('pin-hash-secret');
   });
@@ -782,7 +782,8 @@ describe('restoreFromBackup', () => {
 
     // Downloads reconnect to the scanned public file, never the stale private URI.
     const downloads = useDownloadsStore.getState();
-    expect(downloads.downloads).toHaveLength(1);
+    expect(downloads.downloads).toHaveLength(2);
+    expect(downloads.downloads[1]).toMatchObject({ jobId: 'job-failed', phase: 'failed' });
     expect(downloads.downloads[0]).toMatchObject({
       jobId: 'job-1',
       phase: 'completed',
@@ -882,6 +883,7 @@ describe('restoreFromBackup', () => {
       favoriteTracks: 1,
       playlists: 1,
       downloads: 1,
+      downloadsPending: 0,
       journalEvents: 1,
       lyrics: 1,
     });
@@ -890,7 +892,7 @@ describe('restoreFromBackup', () => {
     expect(useBackupStore.getState().restoreNotice?.message).toContain('1 liked songs');
   });
 
-  it('marks downloads failed when the backed-up file is absent and discards stale private URIs', async () => {
+  it('downloads a song again when the backed-up file is absent and discards stale private URIs', async () => {
     mockAvailable();
     vi.spyOn(nativeBridge.backup, 'scanDownloadedFiles').mockResolvedValue([]);
     vi.spyOn(nativeBridge.backup, 'restoreCustomAvatar').mockResolvedValue(null);
@@ -917,14 +919,15 @@ describe('restoreFromBackup', () => {
     expect(success).toBe(true);
     const downloads = useDownloadsStore.getState();
     const restored = downloads.downloads[0];
-    expect(restored?.phase).toBe('failed');
+    expect(restored?.phase).toBe('queued');
     expect(restored?.progress).toBe(0);
     expect(restored?.localUri).toBeUndefined();
     expect(restored?.publishedName).toBeUndefined();
     expect(restored?.publishedUri).toBeUndefined();
     expect(restored?.verificationStatus).toBeUndefined();
     expect(restored?.verificationReason).toBeUndefined();
-    expect(restored?.error).toMatch(/not found on this device/i);
+    expect(restored?.error).toBeUndefined();
+    expect(useBackupStore.getState().restoreNotice?.message).toContain('downloading again');
     expect(downloads.isDownloaded(mockTrack.id)).toBe(false);
     expect(downloads.downloadedIds.size).toBe(0);
   });

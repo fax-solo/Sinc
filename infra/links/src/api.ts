@@ -12,6 +12,7 @@ import {
   startEmail,
   startReset,
 } from './accounts';
+import { isAdmin, openDashboard } from './admin';
 import { handleDoc, listDocs } from './docs';
 import { mailReady } from './mail';
 import { createLink, handleLink } from './playlists';
@@ -44,8 +45,13 @@ async function route(request: Request, env: Env, path: string, later: Later): Pr
     if (path === 'email/confirm') return confirmEmail(request, env, account);
     if (path === 'recovery') return renewRecoveryCode(request, env, account);
     if (path === 'delete') return deleteAccount(request, env, account);
+    if (path === 'dashboard') return openDashboard(env, account);
   }
-  if (path === 'me') return json({ username: account.username, email: account.email });
+  if (path === 'me') {
+    const admin = await isAdmin(env, account.id);
+    // Nobody else hears that there is such a thing.
+    return json({ username: account.username, email: account.email, ...(admin && { admin }) });
+  }
   if (path === 'docs' && request.method === 'GET') return listDocs(env, account);
   if (path.startsWith('docs/')) {
     return handleDoc(request, env, account, decodeURIComponent(path.slice(5)));

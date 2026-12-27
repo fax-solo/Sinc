@@ -14,6 +14,11 @@ interface SignedIn {
   recoveryCode?: string;
 }
 
+interface Me {
+  email: string | null;
+  admin?: boolean;
+}
+
 const installId = () => useTelemetryStore.getState().installId;
 
 async function enter(path: string, username: string, password: string, extra: object = {}) {
@@ -23,14 +28,13 @@ async function enter(path: string, username: string, password: string, extra: ob
     method: 'POST',
     body: { username: name, key, installId: installId(), ...extra },
   });
-  const me = await onlineJson<{ email: string | null }>('me', { token: result.token }).catch(
-    () => null
-  );
+  const me = await onlineJson<Me>('me', { token: result.token }).catch(() => null);
   setSession({
     id: result.id,
     username: result.username,
     token: result.token,
     email: me?.email ?? null,
+    admin: me?.admin === true,
   });
   setSyncedAt(null);
   useProfileStore.getState().updateProfile({ username: result.username });
@@ -79,18 +83,21 @@ export async function resetWithEmailCode(
 }
 
 function session() {
-  const { id, username, token, email } = useAccountStore.getState();
+  const { id, username, token, email, admin } = useAccountStore.getState();
   if (!id || !username || !token) throw new OnlineError('signed_out', 'Sign in again.');
-  return { id, username, token, email };
+  return { id, username, token, email, admin };
 }
 
-/** Another phone may have confirmed or changed the email. */
+/** Another phone may have changed the email, and the server may have changed the role. */
 export async function refreshAccount(): Promise<void> {
   const { id, username, token } = useAccountStore.getState();
   if (!id || !username || !token) return;
-  const me = await onlineJson<{ email: string | null }>('me', { token }).catch(() => null);
+  const me = await onlineJson<Me>('me', { token }).catch(() => null);
   if (me && useAccountStore.getState().token === token) {
-    setSession({ id, username, token, email: me.email }, useAccountStore.getState().notice);
+    setSession(
+      { id, username, token, email: me.email, admin: me.admin === true },
+      useAccountStore.getState().notice
+    );
   }
 }
 
@@ -125,6 +132,12 @@ export async function changePassword(current: string, next: string): Promise<voi
     body: { key, newKey, installId: installId() },
   });
   setSession({ ...active, token });
+}
+
+/** For an admin: a link into the dashboard that works once, for a minute. */
+export async function dashboardLink(): Promise<string> {
+  const { token } = session();
+  return (await onlineJson<{ url: string }>('dashboard', { method: 'POST', token })).url;
 }
 
 /** Saves the last changes first. The library stays on this phone. */

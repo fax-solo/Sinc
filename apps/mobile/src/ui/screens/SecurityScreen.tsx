@@ -330,7 +330,7 @@ export function SecurityScreen() {
           <SettingsRow
             icon="shield-half-outline"
             title="Install information"
-            detail="Always on. The developer gets a random install id, your app version, when you open Sinc and your profile username, and can block an install that is misused. Never your listening, searches or files."
+            detail="Always on. The developer gets a random install id, your app version, phone model and Android version, when you open Sinc and your profile username, and can block an install that is misused. Never your listening, searches or files."
           />
         </SettingsGroup>
       </SettingsPage>

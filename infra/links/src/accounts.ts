@@ -372,7 +372,7 @@ export async function deleteAccount(
   const body = await readJson(request, SMALL_BODY);
   await confirmPassword(request, env, account, readKey(body.key));
   await env.DB.batch(
-    ['docs', 'links', 'sessions', 'email_codes']
+    ['docs', 'links', 'sessions', 'email_codes', 'admins', 'admin_tickets']
       .map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE account_id = ?`).bind(account.id))
       .concat(env.DB.prepare('DELETE FROM accounts WHERE id = ?').bind(account.id))
   );

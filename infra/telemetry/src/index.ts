@@ -9,35 +9,35 @@
  *   GET  /status            blocklist verdict for one install id
  *   GET  /admin             dashboard page (its data needs a signed-in session)
  *   POST /admin/login       exchange ADMIN_TOKEN for a session cookie
+ *   POST /admin/ticket      exchange a one-time ticket from an admin's app
  *   POST /admin/logout
  *   GET  /admin/installs    list installs (session)
+ *   GET  /admin/install     one install with its last events (session)
  *   GET  /admin/stats       totals and charts (session)
  *   POST /admin/block       block/unblock one install (session)
  *   GET  /admin/online      accounts and shared playlists (session)
+ *   GET  /admin/link        songs of one shared playlist (session)
  *   POST /admin/account/block, /admin/account/delete, /admin/link/delete (session)
  *   GET  /health
  */
-import { hasSession, signedOutCookie, signIn } from './adminSession';
+import { hasSession, redeemTicket, signedOutCookie, signIn } from './adminSession';
 import type { D1Database, D1PreparedStatement } from './d1';
 import { DASHBOARD_HTML } from './dashboard';
-import { blockAccount, deleteAccount, deleteLink, listOnline } from './online';
+import {
+  blockAccount,
+  deleteAccount,
+  deleteLink,
+  isAdminAccount,
+  listOnline,
+  readLink,
+} from './online';
+import { listInstalls, readInstall, readStats, timeZoneOf } from './stats';
 
 export interface Env {
   DB: D1Database;
   /** Accounts and shared playlists; without it the dashboard only shows installs. */
   ONLINE?: D1Database;
   ADMIN_TOKEN?: string;
-}
-
-interface InstallRow {
-  install_id: string;
-  username: string | null;
-  app_version: string | null;
-  first_seen: number;
-  last_seen: number;
-  blocked: number;
-  block_reason: string | null;
-  event_count: number;
 }
 
 const MAX_EVENTS = 50;
@@ -80,6 +80,16 @@ async function handleLogin(request: Request, env: Env): Promise<Response> {
   return response;
 }
 
+async function handleTicket(request: Request, env: Env): Promise<Response> {
+  const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+  const ticket = text(body?.ticket, 64) ?? '';
+  const cookie = env.ONLINE && (await redeemTicket(env.ONLINE, env.ADMIN_TOKEN, ticket));
+  if (!cookie) return json({ error: 'That link has expired. Open it from Sinc again.' }, 401);
+  const response = json({ ok: true });
+  response.headers.set('set-cookie', cookie);
+  return response;
+}
+
 function handleLogout(): Response {
   const response = json({ ok: true });
   response.headers.set('set-cookie', signedOutCookie);
@@ -110,26 +120,46 @@ async function handleAdmin(request: Request, url: URL, env: Env): Promise<Respon
     return json({ error: 'Forbidden' }, 403);
   }
   if (route === 'POST /admin/login') return handleLogin(request, env);
+  if (route === 'POST /admin/ticket') return handleTicket(request, env);
   if (route === 'POST /admin/logout') return handleLogout();
-  if (!(await hasSession(request, env.ADMIN_TOKEN))) return json({ error: 'Unauthorized' }, 401);
-  if (route === 'GET /admin/installs') return handleInstalls(env);
-  if (route === 'GET /admin/stats') return handleStats(env);
+  if (!(await hasSession(request, env.ADMIN_TOKEN, env.ONLINE)))
+    return json({ error: 'Unauthorized' }, 401);
+  if (route === 'GET /admin/installs') return json({ installs: await listInstalls(env.DB) });
+  if (route === 'GET /admin/install') {
+    const id = text(url.searchParams.get('id'), 128);
+    return id
+      ? json(await readInstall(env.DB, env.ONLINE, id))
+      : json({ error: 'invalid id' }, 400);
+  }
+  if (route === 'GET /admin/stats') {
+    return json(await readStats(env.DB, timeZoneOf(url.searchParams.get('tz'))));
+  }
   if (route === 'POST /admin/block') return handleBlock(request, env);
-  if (env.ONLINE) return handleOnline(request, route, env.ONLINE, env.DB);
+  if (env.ONLINE) return handleOnline(request, url, route, env.ONLINE, env.DB);
   return json({ error: 'Not found' }, 404);
 }
 
 async function handleOnline(
   request: Request,
+  url: URL,
   route: string,
   online: D1Database,
   installs: D1Database
 ): Promise<Response> {
-  if (route === 'GET /admin/online') return json(await listOnline(online));
+  if (route === 'GET /admin/online') {
+    return json(await listOnline(online, timeZoneOf(url.searchParams.get('tz'))));
+  }
+  if (route === 'GET /admin/link') {
+    const link = await readLink(online, text(url.searchParams.get('id'), 64) ?? '');
+    return link ? json(link) : json({ error: 'This link is gone.' }, 404);
+  }
   if (request.method !== 'POST') return json({ error: 'Not found' }, 404);
   const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   const id = text(body?.id, 64);
   if (!id) return json({ error: 'invalid id' }, 400);
+  if (route.startsWith('POST /admin/account/') && (await isAdminAccount(online, id))) {
+    return json({ error: 'An admin account cannot be blocked or deleted here.' }, 409);
+  }
   if (route === 'POST /admin/account/block') {
     const blocked = body?.blocked === true;
     await blockAccount(online, installs, id, blocked, blocked ? text(body?.reason, 200) : null);
@@ -161,6 +191,20 @@ async function handleEvents(request: Request, env: Env): Promise<Response> {
     ).bind(installId, username, appVersion, now, now),
   ];
 
+  // Sent since 0.5.8. A separate table, so older databases only gain something.
+  const device = (body.device ?? {}) as Record<string, unknown>;
+  const model = text(device.model, 64);
+  const system = text(device.os, 16);
+  if (model || system) {
+    statements.push(
+      env.DB.prepare(
+        `INSERT INTO devices (install_id, model, os_version) VALUES (?, ?, ?)
+         ON CONFLICT(install_id) DO UPDATE SET
+           model = excluded.model, os_version = excluded.os_version`
+      ).bind(installId, model, system)
+    );
+  }
+
   for (const raw of rawEvents) {
     const event = (raw ?? {}) as Record<string, unknown>;
     const id = text(event.id, 64);
@@ -191,83 +235,6 @@ async function handleStatus(url: URL, env: Env): Promise<Response> {
   return json({
     blocked: row?.blocked === 1,
     ...(row?.block_reason ? { reason: row.block_reason } : {}),
-  });
-}
-
-async function handleInstalls(env: Env): Promise<Response> {
-  const rows = await env.DB.prepare(
-    `SELECT i.install_id, i.username, i.app_version, i.first_seen, i.last_seen,
-            i.blocked, i.block_reason,
-            (SELECT COUNT(*) FROM events e WHERE e.install_id = i.install_id) AS event_count
-     FROM installs i
-     ORDER BY i.last_seen DESC
-     LIMIT 500`
-  ).all<InstallRow>();
-  return json({ installs: rows.results ?? [] });
-}
-
-interface DayCountRow {
-  day: string;
-  count: number;
-}
-
-interface DayKindRow {
-  day: string;
-  kind: string;
-  count: number;
-}
-
-interface VersionRow {
-  version: string;
-  count: number;
-}
-
-async function handleStats(env: Env): Promise<Response> {
-  const now = Date.now();
-  const since = now - 30 * 24 * 60 * 60 * 1000;
-  const activeSince = now - 7 * 24 * 60 * 60 * 1000;
-
-  const [totals, installsByDay, eventsByDay, versions, kinds] = await Promise.all([
-    env.DB.prepare(
-      `SELECT COUNT(*) AS installs,
-              COALESCE(SUM(CASE WHEN blocked = 1 THEN 1 ELSE 0 END), 0) AS blocked,
-              COALESCE(SUM(CASE WHEN last_seen >= ? THEN 1 ELSE 0 END), 0) AS active
-       FROM installs`
-    )
-      .bind(activeSince)
-      .first<{ installs: number; blocked: number; active: number }>(),
-    env.DB.prepare(
-      `SELECT date(first_seen / 1000, 'unixepoch') AS day, COUNT(*) AS count
-       FROM installs WHERE first_seen >= ? GROUP BY day ORDER BY day`
-    )
-      .bind(since)
-      .all<DayCountRow>(),
-    env.DB.prepare(
-      `SELECT date(at / 1000, 'unixepoch') AS day, kind, COUNT(*) AS count
-       FROM events WHERE at >= ? GROUP BY day, kind ORDER BY day`
-    )
-      .bind(since)
-      .all<DayKindRow>(),
-    env.DB.prepare(
-      `SELECT COALESCE(app_version, 'unknown') AS version, COUNT(*) AS count
-       FROM installs GROUP BY version ORDER BY count DESC LIMIT 8`
-    ).all<VersionRow>(),
-    env.DB.prepare(`SELECT kind, COUNT(*) AS count FROM events GROUP BY kind`).all<{
-      kind: string;
-      count: number;
-    }>(),
-  ]);
-
-  return json({
-    totals: {
-      installs: totals?.installs ?? 0,
-      blocked: totals?.blocked ?? 0,
-      active: totals?.active ?? 0,
-    },
-    installsByDay: installsByDay.results ?? [],
-    eventsByDay: eventsByDay.results ?? [],
-    versions: versions.results ?? [],
-    kinds: kinds.results ?? [],
   });
 }
 

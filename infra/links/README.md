@@ -47,6 +47,7 @@ All under `/api/`, JSON in and out. Errors are `{ code, message }`.
 | PUT DELETE     | `links/:id`                            | `x-link-key`      |
 | GET            | `me` `docs`                            | session           |
 | POST           | `logout` `email/confirm`               | session           |
+| POST           | `dashboard`                            | session, admin    |
 | POST           | `email` `password` `recovery` `delete` | session, password |
 | GET PUT DELETE | `docs/:key` (`x-base-rev` for changes) | session           |
 
@@ -62,6 +63,23 @@ npx wrangler login
 npx wrangler d1 create sinc-online   # put the id into both wrangler.toml files
 npx wrangler d1 execute sinc-online --file=schema.sql --remote
 npx wrangler deploy
+```
+
+### Admins
+
+An admin sees **Settings → Admin → Dashboard** in the app, which opens the dashboard
+(`ADMIN_URL` in `wrangler.toml`) with a ticket that works once, for a minute. To
+everyone else the route answers `404`. No request can make an admin; do it by hand,
+with the username in small letters:
+
+```bash
+npx wrangler d1 execute sinc-online --remote --command "INSERT OR IGNORE INTO admins SELECT id, unixepoch() * 1000 FROM accounts WHERE username_key = 'name'"
+```
+
+To take it back, which also ends that admin's dashboard sessions:
+
+```bash
+npx wrangler d1 execute sinc-online --remote --command "DELETE FROM admins WHERE account_id = (SELECT id FROM accounts WHERE username_key = 'name')"
 ```
 
 ### Password emails (optional)

@@ -74,10 +74,10 @@ it('ends sessions after a week or when the token changes', async () => {
   const headers = { cookie: result.ok ? result.cookie.split(';')[0] : '' };
   const request = new Request(HOST, { headers });
   const week = 7 * 24 * 60 * 60 * 1000;
-  expect(await hasSession(request, TOKEN, 1_800_000_000_000 + week - 1)).toBe(true);
-  expect(await hasSession(request, TOKEN, 1_800_000_000_000 + week)).toBe(false);
-  expect(await hasSession(request, 'new-token', 1_800_000_000_000)).toBe(false);
-  expect(await hasSession(request, undefined, 1_800_000_000_000)).toBe(false);
+  expect(await hasSession(request, TOKEN, undefined, 1_800_000_000_000 + week - 1)).toBe(true);
+  expect(await hasSession(request, TOKEN, undefined, 1_800_000_000_000 + week)).toBe(false);
+  expect(await hasSession(request, 'new-token', undefined, 1_800_000_000_000)).toBe(false);
+  expect(await hasSession(request, undefined, undefined, 1_800_000_000_000)).toBe(false);
 });
 
 it('locks out an address that keeps guessing, even with the right token', async () => {

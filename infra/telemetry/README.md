@@ -12,6 +12,7 @@ in a one-time notice and in Settings > Security.
 
 - a random installation id generated on device
 - app version and event timestamps (`install`, `open`, `update`)
+- phone model and Android version (from 0.5.8)
 - the self-declared profile username (unverifiable, editable, optional)
 
 Never collected: listening history, search text, downloaded file names, lyrics,
@@ -58,12 +59,17 @@ every device, change the token with `wrangler secret put ADMIN_TOKEN`.
 
 You get:
 
-- one row per install id: username, app version, last seen, blocked state
-- **Block / Unblock** per install (the app re-checks at launch and on foreground)
-- event counts per install
-- accounts and shared playlists (from `infra/links`), with **Block**, **Delete** and
-  **Remove**. Blocking an account also blocks the phones signed in to it. What an
+- **Overview**: phones active today and this week, new installs, how many came back,
+  a chart of up to 90 days, app versions, phone models, Android versions and the
+  latest events. Days start at midnight where you are
+- **Phones**: name, version, model, last seen and history, with **Block / Unblock**
+  (the app re-checks at launch and on foreground)
+- **Accounts** and **Shared** playlists with their songs (from `infra/links`), with
+  **Block**, **Delete** and **Remove**. Blocking an account also blocks the phones signed in to it. What an
   account saved is never shown.
+
+An admin account (see `infra/links/README.md`) opens this page from the app without
+the token, and cannot be blocked or deleted here.
 
 ## API
 
@@ -73,9 +79,12 @@ You get:
 | GET    | `/status?installId=` | none              | Blocklist verdict                |
 | GET    | `/admin`             | none              | Dashboard page                   |
 | POST   | `/admin/login`       | admin token       | Start a session                  |
+| POST   | `/admin/ticket`      | one-time ticket   | Start a session from the app     |
 | POST   | `/admin/logout`      | none              | End it                           |
 | GET    | `/admin/installs`    | session           | List installs                    |
 | GET    | `/admin/stats`       | session           | Totals and charts                |
+| GET    | `/admin/install?id=` | session           | History of one install           |
+| GET    | `/admin/link?id=`    | session           | Songs of one shared playlist     |
 | POST   | `/admin/block`       | session           | `{ installId, blocked, reason }` |
 | GET    | `/admin/online`      | session           | Accounts and shared playlists    |
 | POST   | `/admin/account/*`   | session           | `block` or `delete`, `{ id }`    |

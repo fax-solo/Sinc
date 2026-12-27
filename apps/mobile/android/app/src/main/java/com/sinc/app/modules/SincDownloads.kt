@@ -980,7 +980,10 @@ object SincDownloads {
           // row, this just guarantees the scan notification as well.
           MediaScannerConnection.scanFile(context, arrayOf(storedPath), arrayOf(mime), null)
         }
-        val publication = PublishResult(true, uri, uniqueName)
+        // Android may add a number when the name is taken. A backup finds the
+        // song by its name later, so remember the one the file really has.
+        val storedName = storedPath?.let { File(it).name }?.takeIf { it.isNotBlank() } ?: uniqueName
+        val publication = PublishResult(true, uri, storedName)
         writeJournal(context, jobId, generation, source, publication, mime, folder)
         Log.d(LOG_TAG, "published '$uniqueName' ($mime, ${source.length()}B) -> $storedPath")
         return publication

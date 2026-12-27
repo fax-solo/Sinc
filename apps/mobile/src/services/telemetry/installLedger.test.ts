@@ -69,10 +69,12 @@ describe('install ledger', () => {
       installId: string;
       username: string;
       appVersion: string;
+      device: Record<string, unknown>;
       events: Array<Record<string, unknown>>;
     };
     expect(body.installId).toBe(useTelemetryStore.getState().installId);
     expect(body.username).toBe(useProfileStore.getState().username);
+    expect(body.device).toEqual({ model: 'samsung SM-A055F', os: '14' });
     expect(body.events.map((event) => event.kind)).toEqual(['install', 'open']);
     for (const event of body.events) {
       expect(Object.keys(event).sort()).toEqual(['appVersion', 'at', 'id', 'kind']);

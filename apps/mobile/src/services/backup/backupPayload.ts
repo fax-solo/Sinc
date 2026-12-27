@@ -28,6 +28,7 @@ import type {
 } from '../../features/notifications/notificationStore';
 import type { JournalRecord } from '../history/listeningJournal';
 import { STORAGE_KEYS } from '../../utils/storage';
+import { normalizeBackupSettings, type BackupSettings } from './backupSettings';
 
 export const BACKUP_VERSION = 2;
 
@@ -104,6 +105,7 @@ export interface SincBackupPayload {
   downloads: DownloadRecord[];
   lyrics: BackupLyrics;
   preferences: BackupPreferences;
+  settings: BackupSettings;
   personalization: BackupPersonalization;
   journal: JournalRecord[];
   recentSearches: string[];
@@ -115,6 +117,8 @@ export interface RestoreSummary {
   favoriteTracks: number;
   playlists: number;
   downloads: number;
+  /** Songs whose file is gone; they are being downloaded again. */
+  downloadsPending: number;
   journalEvents: number;
   lyrics: number;
 }
@@ -498,6 +502,7 @@ export function normalizeBackupPayload(raw: unknown): SincBackupPayload | null {
     downloads: normalizePersistedDownloads(raw.downloads),
     lyrics: normalizeLyrics(raw.lyrics),
     preferences: normalizePreferences(raw.preferences),
+    settings: normalizeBackupSettings(raw.settings),
     personalization: normalizePersonalization(raw.personalization),
     journal: normalizeJournal(raw.journal),
     recentSearches: pickStringArray(raw.recentSearches),

@@ -1,13 +1,16 @@
 import { create } from 'zustand';
 import { AppState, type AppStateStatus } from 'react-native';
 import { nativeBridge } from '../native';
-import type { BackupStoragePermissionStatus, ScannedAudioFile } from '../native/types';
+import type { BackupStoragePermissionStatus } from '../native/types';
 import { useLibraryStore } from '../library/libraryStore';
 import {
+  deriveDownloadedIds,
   normalizePersistedDownloads,
   useDownloadsStore,
-  type DownloadRecord,
 } from '../library/downloadsStore';
+import { useDownloadPreferences } from '../library/downloadPreferences';
+import { useLyricsPreferences } from '../lyrics/lyricsPreferences';
+import { useDisplayPreferences } from '../../features/display/displayPreferences';
 import { useAuthStore } from '../../features/auth/authStore';
 import {
   DEFAULT_PROFILE,
@@ -35,6 +38,15 @@ import {
   type RestoreSummary,
   type SincBackupPayload,
 } from './backupPayload';
+import { currentBackupSettings, restoreBackupSettings } from './backupSettings';
+import {
+  continueRestoreRepair,
+  pendingRestoredDownloads,
+  protectRestoredLyrics,
+  restoreDownloadRecords,
+  scanRestoreFiles,
+  startRestoreRepair,
+} from './restoredDownloads';
 import { useAccountStore } from '../online/accountStore';
 export * from './backupPayload';
 
@@ -143,12 +155,6 @@ export function buildBackupPayload(
     ...pickProfileFields(profileState),
   };
 
-  // Only back up completed downloads that still have a playable file. A
-  // completed row without a localUri is a repair case, not a library item.
-  const completedDownloads = (downloadsState.downloads ?? []).filter(
-    (d) => d.phase === 'completed' && Boolean(d.localUri)
-  );
-
   return {
     version: BACKUP_VERSION,
     createdAt: Date.now(),
@@ -168,7 +174,9 @@ export function buildBackupPayload(
     hiddenTrackIds: library.hiddenTrackIds ?? [],
     hiddenArtistNames: library.hiddenArtistNames ?? [],
     discoveryPreference: library.discoveryPreference ?? 0.5,
-    downloads: completedDownloads,
+    // Every row, also one whose file is missing or still on its way: leaving it
+    // out would lose the song for good with the next automatic save.
+    downloads: downloadsState.downloads ?? [],
     lyrics: {
       cache: lyricsState.cache ?? {},
       offsets: lyricsState.offsets ?? {},
@@ -181,6 +189,7 @@ export function buildBackupPayload(
         imports: preferencesState.notifications?.imports ?? true,
       },
     },
+    settings: currentBackupSettings(),
     personalization: {
       enabled: personalizationState.enabled,
       discoveryMode: personalizationState.discoveryMode,
@@ -224,7 +233,9 @@ export async function saveBackupToDevice(): Promise<BackupSaveOutcome> {
   useBackupStore.setState({ isSaving: true });
   try {
     const payload = buildBackupPayload(await readAvatarForBackup());
-    const jsonString = JSON.stringify(payload, null, 2);
+    // No indentation: with word-timed lyrics it can triple the file, and a
+    // backup above the size limit cannot be read again.
+    const jsonString = JSON.stringify(payload);
     const result = await nativeBridge.backup.saveBackup(jsonString);
 
     if (result.success) {
@@ -262,7 +273,9 @@ export async function saveBackupWithPicker(): Promise<BackupSaveOutcome> {
   useBackupStore.setState({ isSaving: true });
   try {
     const payload = buildBackupPayload(await readAvatarForBackup());
-    const jsonString = JSON.stringify(payload, null, 2);
+    // No indentation: with word-timed lyrics it can triple the file, and a
+    // backup above the size limit cannot be read again.
+    const jsonString = JSON.stringify(payload);
     const result = await nativeBridge.backup.saveBackupWithPicker(jsonString);
     if (result.success) {
       useBackupStore.getState().setLastBackupInfo({
@@ -386,8 +399,13 @@ export function formatRestoreSummary(summary: RestoreSummary): string {
   if (summary.favoriteTracks > 0) parts.push(`${summary.favoriteTracks} liked songs`);
   if (summary.playlists > 0) parts.push(`${summary.playlists} playlists`);
   if (summary.downloads > 0) parts.push(`${summary.downloads} downloads`);
-  if (parts.length === 0) return 'Your Sinc profile and settings were restored';
-  return `Restored ${parts.join(', ')} and your settings`;
+  const restored =
+    parts.length === 0
+      ? 'Your Sinc profile and settings were restored'
+      : `Restored ${parts.join(', ')} and your settings`;
+  const pending = summary.downloadsPending;
+  if (pending === 0) return restored;
+  return `${restored}. ${pending} missing ${pending === 1 ? 'song is' : 'songs are'} downloading again.`;
 }
 
 async function restoreCustomAvatarFromBackup(
@@ -430,95 +448,23 @@ export async function restoreFromBackup(
 
   useBackupStore.setState({ isRestoring: true });
   try {
-    // 1. Scan physical files in Music/Sinc
-    let scannedFiles: Pick<ScannedAudioFile, 'fileName' | 'uri'>[] = [];
-    let scanCompleted = false;
-    if (nativeBridge.backup.available()) {
-      try {
-        const scanned = await nativeBridge.backup.scanDownloadedFiles();
-        scannedFiles = scanned.filter(
-          (f): f is ScannedAudioFile =>
-            typeof f?.fileName === 'string' && typeof f?.uri === 'string'
-        );
-        scanCompleted = true;
-      } catch (e) {
-        console.warn('Could not scan downloaded files during restore:', e);
-      }
-    }
-    const fileMap = new Map<string, { uri: string; fileName: string }>();
-    for (const f of scannedFiles) {
-      fileMap.set(f.fileName.toLowerCase(), { uri: f.uri, fileName: f.fileName });
-    }
-
-    // 2. Reconnect downloads. A backup row is only completed if its audio can
-    // actually be found on this device. The old app-private localUri (under
-    // files/sinc_downloads) is wiped on uninstall, so it must never be trusted
-    // as proof that the file still exists. Downloaded songs survive reinstall
-    // through their published copy in Music/Sinc, located by name below.
-    const byTrackId = new Map<string, DownloadRecord>();
-    const missingFileError = scanCompleted
-      ? 'The backed-up audio file was not found on this device. Download it again.'
-      : 'Could not verify the backed-up audio file on this device. Allow storage access and download it again.';
-
-    for (const rec of payload.downloads) {
-      const pubName = (rec.publishedName ?? '').toLowerCase();
-      const located = pubName ? fileMap.get(pubName) : undefined;
-      const usable = located !== undefined;
-
-      const restoredRecord: DownloadRecord = located
-        ? {
-            ...rec,
-            phase: 'completed',
-            progress: 100,
-            localUri: located.uri,
-            // Adopt the name that actually exists on this device and drop the
-            // old URI: after a reinstall it points at a dead MediaStore row,
-            // and removePublished prefers a URI over the name fallback.
-            publishedName: located.fileName,
-            publishedUri: undefined,
-            // The file was located by name, not re-verified. Never carry a
-            // previous "verified" claim into a restored library.
-            verificationStatus: 'unverified',
-            verificationReason: 'restored from backup; not re-verified',
-            retryAt: undefined,
-          }
-        : {
-            ...rec,
-            phase: 'failed',
-            progress: 0,
-            localUri: undefined,
-            // The public row was not found; keeping its name/URI could delete a
-            // different song with the same title later.
-            publishedName: undefined,
-            publishedUri: undefined,
-            verificationStatus: undefined,
-            verificationReason: undefined,
-            attempts: 0,
-            retryAt: undefined,
-            error: missingFileError,
-          };
-
-      // One row per track: prefer a usable row over a failed duplicate.
-      const existing = byTrackId.get(rec.track.id);
-      if (!existing || (existing.phase !== 'completed' && usable)) {
-        byTrackId.set(rec.track.id, restoredRecord);
-      }
-    }
-    const reconnectedDownloads = normalizePersistedDownloads([...byTrackId.values()]);
-    const restoredDownloadIds = new Set(
-      reconnectedDownloads
-        .filter((d) => d.phase === 'completed' && Boolean(d.localUri))
-        .map((d) => d.track.id)
+    // 1. Reconnect downloads. App storage is wiped on uninstall, so an old
+    // private path never proves that a file still exists. Songs survive through
+    // their published copy; the ones that are gone are downloaded again.
+    const files = await scanRestoreFiles();
+    const restoredDownloads = normalizePersistedDownloads(
+      restoreDownloadRecords(payload.downloads, useDownloadsStore.getState().downloads, files)
     );
+    const restoredDownloadIds = deriveDownloadedIds(restoredDownloads);
 
     // Update downloads store without triggering resumeInFlight side effects.
     useDownloadsStore.setState({
-      downloads: reconnectedDownloads,
+      downloads: restoredDownloads,
       downloadedIds: restoredDownloadIds,
       pausedIds: new Set<string>(),
     });
 
-    // 3. Restore library data, rebuilding lookup sets and suppressing the
+    // 2. Restore library data, rebuilding lookup sets and suppressing the
     // personalization listener so restore does not synthesize new events.
     withPersonalizationSyncSuppressed(() => {
       useLibraryStore.setState({
@@ -542,7 +488,7 @@ export async function restoreFromBackup(
       });
     });
 
-    // 4. Restore profile + custom avatar file.
+    // 3. Restore profile + custom avatar file.
     const restoredAvatarUri = await restoreCustomAvatarFromBackup(payload);
     const legacyAvatarUri = payload.profile.customAvatarUri;
     const customAvatarUri =
@@ -566,7 +512,7 @@ export async function restoreFromBackup(
       }));
     }
 
-    // 5. Restore lyrics cache, sync offsets, and negative-cache misses.
+    // 4. Restore lyrics cache, sync offsets, and negative-cache misses.
     useLyricsStore.setState({
       cache: payload.lyrics.cache,
       offsets: payload.lyrics.offsets,
@@ -574,13 +520,15 @@ export async function restoreFromBackup(
     storage.setObject(STORAGE_KEYS.LYRICS, payload.lyrics.cache);
     storage.setObject(STORAGE_KEYS.LYRICS_OFFSETS, payload.lyrics.offsets);
     storage.setObject(STORAGE_KEYS.LYRICS_MISSES, payload.lyrics.misses);
+    protectRestoredLyrics();
 
-    // 6. Restore notification preferences.
+    // 5. Restore notification, lyrics, Canvas and download preferences.
     usePreferencesStore.setState({
       notifications: payload.preferences.notifications,
     });
+    restoreBackupSettings(payload.settings);
 
-    // 7. Restore personalization (onboarding state + discovery settings).
+    // 6. Restore personalization (onboarding state + discovery settings).
     usePersonalizationStore.setState({
       enabled: payload.personalization.enabled,
       discoveryMode: payload.personalization.discoveryMode,
@@ -591,10 +539,10 @@ export async function restoreFromBackup(
       onboardingCompleted: payload.personalization.onboardingCompleted,
     });
 
-    // 8. Restore listening journal (also rebuilds its in-memory caches).
+    // 7. Restore listening journal (also rebuilds its in-memory caches).
     listeningJournal.replaceAll(payload.journal);
 
-    // 9. Restore recent searches, in-app notifications and analytics opt-in.
+    // 8. Restore recent searches, in-app notifications and analytics opt-in.
     useSearchStore.setState({ recentSearches: payload.recentSearches });
     useNotificationStore.setState({ notifications: payload.notifications });
     storage.setObject(STORAGE_KEYS.ANALYTICS, payload.analytics);
@@ -603,6 +551,7 @@ export async function restoreFromBackup(
       favoriteTracks: payload.favoriteTracks.length,
       playlists: payload.playlists.length,
       downloads: restoredDownloadIds.size,
+      downloadsPending: pendingRestoredDownloads(restoredDownloads),
       journalEvents: payload.journal.length,
       lyrics: Object.keys(payload.lyrics.cache).length,
     };
@@ -617,6 +566,7 @@ export async function restoreFromBackup(
           }
         : null),
     });
+    startRestoreRepair();
 
     return true;
   } catch (error) {
@@ -951,6 +901,9 @@ export function initAutoBackup(): void {
   useDownloadsStore.subscribe(onStoreChange);
   useProfileStore.subscribe(onStoreChange);
   usePreferencesStore.subscribe(onStoreChange);
+  useLyricsPreferences.subscribe(onStoreChange);
+  useDownloadPreferences.subscribe(onStoreChange);
+  useDisplayPreferences.subscribe(onStoreChange);
   usePersonalizationStore.subscribe(onStoreChange);
   useLyricsStore.subscribe(onStoreChange);
   useSearchStore.subscribe(onStoreChange);
@@ -965,6 +918,8 @@ export function initAutoBackup(): void {
       }
     }
   });
+
+  continueRestoreRepair();
 
   // Attempt auto-restore on boot if fresh
   void autoRestoreIfFresh();

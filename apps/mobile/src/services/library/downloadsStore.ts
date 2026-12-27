@@ -1034,7 +1034,8 @@ function connectionParkReason(): string | null {
   return null;
 }
 
-async function refreshConnection(): Promise<string | null> {
+/** Null when a transfer may start now, otherwise why it has to wait. */
+export async function refreshConnection(): Promise<string | null> {
   const netInfo = loadNetInfo();
   if (netInfo) {
     try {

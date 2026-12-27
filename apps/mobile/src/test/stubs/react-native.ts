@@ -11,6 +11,7 @@ export const NativeModules = {};
 export const Platform = {
   OS: 'android',
   Version: 0,
+  constants: { Manufacturer: 'samsung', Model: 'SM-A055F', Release: '14' },
   select: (specs: Record<string, unknown>) => specs,
 };
 

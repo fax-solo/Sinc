@@ -4,6 +4,9 @@
  * The admin token is typed once and exchanged for a signed cookie that page
  * scripts cannot read. Repeated wrong tokens lock that address out for a while.
  * Changing ADMIN_TOKEN signs everyone out.
+ *
+ * An admin's app can also bring a one-time ticket (infra/links). That session
+ * names its account, and ends as soon as the account is no longer an admin.
  */
 import type { D1Database } from './d1';
 
@@ -50,28 +53,60 @@ function cookie(value: string, maxAgeSeconds: number): string {
 
 export const signedOutCookie = cookie('', 0);
 
-async function createSession(token: string, now: number): Promise<string> {
-  const expires = String(now + SESSION_MS);
-  const signature = await crypto.subtle.sign('HMAC', await hmacKey(token), encoder.encode(expires));
-  return cookie(`${expires}.${toHex(signature)}`, SESSION_MS / 1000);
+async function createSession(token: string, now: number, accountId = ''): Promise<string> {
+  const content = `${now + SESSION_MS}${accountId && `-${accountId}`}`;
+  const signature = await crypto.subtle.sign('HMAC', await hmacKey(token), encoder.encode(content));
+  return cookie(`${content}.${toHex(signature)}`, SESSION_MS / 1000);
+}
+
+async function isAdmin(online: D1Database, accountId: string): Promise<boolean> {
+  const row = await online
+    .prepare(
+      `SELECT 1 AS yes FROM admins d JOIN accounts a ON a.id = d.account_id
+       WHERE d.account_id = ? AND a.blocked = 0`
+    )
+    .bind(accountId)
+    .first();
+  return row !== null;
+}
+
+/** Takes the ticket, so it works once. Returns the session cookie. */
+export async function redeemTicket(
+  online: D1Database,
+  token: string | undefined,
+  ticket: string,
+  now = Date.now()
+): Promise<string | null> {
+  if (!token || !/^[0-9a-f]{64}$/.test(ticket)) return null;
+  const hash = toHex(await crypto.subtle.digest('SHA-256', encoder.encode(ticket)));
+  const row = await online
+    .prepare('DELETE FROM admin_tickets WHERE ticket_hash = ? RETURNING account_id, expires')
+    .bind(hash)
+    .first<{ account_id: string; expires: number }>();
+  if (!row || row.expires <= now || !(await isAdmin(online, row.account_id))) return null;
+  return createSession(token, now, row.account_id);
 }
 
 export async function hasSession(
   request: Request,
   token: string | undefined,
+  online?: D1Database,
   now = Date.now()
 ): Promise<boolean> {
   if (!token) return false;
-  const match = /(?:^|;\s*)sinc_admin=(\d{13})\.([0-9a-f]{64})(?:;|$)/.exec(
+  const match = /(?:^|;\s*)sinc_admin=((\d{13})(?:-([0-9a-f]{32}))?)\.([0-9a-f]{64})(?:;|$)/.exec(
     request.headers.get('cookie') ?? ''
   );
-  if (!match || Number(match[1]) <= now) return false;
-  return crypto.subtle.verify(
+  if (!match || Number(match[2]) <= now) return false;
+  const [, content, , accountId, signature] = match;
+  const genuine = await crypto.subtle.verify(
     'HMAC',
     await hmacKey(token),
-    fromHex(match[2]),
-    encoder.encode(match[1])
+    fromHex(signature),
+    encoder.encode(content)
   );
+  if (!genuine || !accountId) return genuine;
+  return online ? isAdmin(online, accountId) : false;
 }
 
 /** One home connection owns a whole IPv6 /64, so those count as one address. */

@@ -113,7 +113,10 @@ export const STORAGE_KEYS = {
   ACCOUNT_SYNC: 'sinc.account.sync',
   ACCOUNT_SYNCED_AT: 'sinc.account.syncedAt',
   ACCOUNT_DELETED: 'sinc.account.deleted',
-  INSTALL_NOTICE: 'sinc.telemetry.noticeRead',
+  /** v2: the phone model was added, so everyone is told again. */
+  INSTALL_NOTICE: 'sinc.telemetry.noticeRead.v2',
+  /** Set once songs, lyrics and Canvas of a restored library are complete. */
+  RESTORE_REPAIRED: 'sinc.restoreRepaired',
   RESTORE_PROMPT_DISMISSED: 'sinc.restorePromptDismissed',
   DISPLAY_PREFS: 'sinc.displayPrefs',
 } as const;

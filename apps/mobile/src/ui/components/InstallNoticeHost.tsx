@@ -24,7 +24,7 @@ export function InstallNoticeHost() {
       title="What Sinc shares"
       message={
         'When you are online, Sinc tells its developer:\n\n' +
-        '• your profile username\n• a random id for this install\n• your app version and when you open Sinc\n\n' +
+        '• your profile username\n• a random id for this install\n• your app version and when you open Sinc\n• your phone model and Android version\n\n' +
         'This keeps updates working well, and an install that is misused can be blocked. ' +
         'Your listening, searches and files are never sent.'
       }
