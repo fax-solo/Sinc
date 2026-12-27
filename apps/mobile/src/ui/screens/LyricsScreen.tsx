@@ -23,7 +23,7 @@ import { Springy } from '../components/Motion';
 import { EmptyState, ErrorState, SkeletonBlock } from '../components/State';
 import { SeekBar } from '../components/Playback';
 import { colors, spacing } from '../theme';
-import { selectCurrentTrack } from '../../services/player/playerStore';
+import { selectCurrentTrack, selectIsPreview } from '../../services/player/playerStore';
 import { usePlayerProgressStore } from '../../services/player/playerProgressStore';
 import { playerService } from '../../services/player/PlayerService';
 import { useLibraryStore } from '../../services/library/libraryStore';
@@ -48,6 +48,7 @@ import type { RootStackParamList } from '../../app/navigation/types';
 import { KaraokeLine } from './lyrics/KaraokeLine';
 import { LyricRow } from './lyrics/LyricRow';
 import { LyricsBackdrop } from './lyrics/LyricsBackdrop';
+import { SyncTap } from './lyrics/SyncTap';
 import { LyricsSettingsSheet } from './lyrics/LyricsSettingsSheet';
 import { useSongCanvas } from '../canvas/useSongCanvas';
 import {
@@ -69,6 +70,7 @@ const MANUAL_SCROLL_TIMEOUT = 4500;
 
 const PROVIDER_LABELS: Record<string, string> = {
   lrclib: 'LRCLIB',
+  lrcmux: 'lrcmux',
   netease: 'NetEase Cloud Music',
   'lyrics.ovh': 'lyrics.ovh',
   'amll-ttml-db': 'AMLL TTML DB',
@@ -303,6 +305,15 @@ export function LyricsScreen() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [track?.id, sourcesRevision, loadLyrics]);
+
+  // The audio may be another edit than the catalog's: its real length picks
+  // the lyrics that belong to it.
+  const audioLengthMs = usePlayerProgressStore((state) => state.durationMs);
+  const isPreview = useVisiblePlayer(selectIsPreview);
+  useEffect(() => {
+    if (track && audioLengthMs > 0 && !isPreview) void loadLyrics(track, audioLengthMs);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [track?.id, audioLengthMs, isPreview, loadLyrics]);
 
   useEffect(
     () => () => {
@@ -567,18 +578,29 @@ export function LyricsScreen() {
       {synced ? (
         <View style={{ marginTop: spacing.xs }}>
           <OffsetSlider value={offset} onChange={(next) => setSyncOffset(track.id, next)} />
-          {offset !== 0 ? (
-            <Pressable
-              onPress={() => resetSync(track.id)}
-              accessibilityRole="button"
-              accessibilityLabel="Reset lyric timing"
-              style={{ alignSelf: 'center', paddingVertical: 2 }}
-            >
-              <Text variant="small" style={{ color: colors.text, fontWeight: '700' }}>
-                Reset timing
-              </Text>
-            </Pressable>
-          ) : null}
+          <View style={{ flexDirection: 'row', justifyContent: 'center', gap: spacing.lg }}>
+            <View style={{ flexShrink: 1 }}>
+              <SyncTap
+                key={track.id}
+                trackId={track.id}
+                lines={lyrics?.lines ?? []}
+                offset={offset}
+                playing={status === 'playing'}
+              />
+            </View>
+            {offset !== 0 ? (
+              <Pressable
+                onPress={() => resetSync(track.id)}
+                accessibilityRole="button"
+                accessibilityLabel="Reset lyric timing"
+                style={{ paddingVertical: 6 }}
+              >
+                <Text variant="small" style={{ color: colors.text, fontWeight: '700' }}>
+                  Reset timing
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
         </View>
       ) : null}
       {synced && Math.abs(offset) >= SYNC_MAX_MS ? (
@@ -821,6 +843,8 @@ export function LyricsScreen() {
         active={focused && appActive}
         canvasUri={canvas.uri}
         canvasPlaying={canvas.playing}
+        canvasFraming={canvas.framing}
+        movingCover={canvas.missing}
         cinematic={cinematic}
         onCanvasError={canvas.handleError}
         onCanvasShowing={setCanvasShowing}
@@ -947,7 +971,18 @@ export function LyricsScreen() {
               </View>
 
               {!prefs.focusMode && synced && height >= 380 ? (
-                <OffsetSlider value={offset} onChange={(next) => setSyncOffset(track.id, next)} />
+                <View>
+                  <OffsetSlider value={offset} onChange={(next) => setSyncOffset(track.id, next)} />
+                  {height >= 440 ? (
+                    <SyncTap
+                      key={track.id}
+                      trackId={track.id}
+                      lines={lyrics?.lines ?? []}
+                      offset={offset}
+                      playing={status === 'playing'}
+                    />
+                  ) : null}
+                </View>
               ) : null}
 
               <View style={{ flexDirection: 'row', gap: spacing.lg }}>
@@ -1052,7 +1087,18 @@ export function LyricsScreen() {
         </>
       )}
 
-      <LyricsSettingsSheet visible={settingsVisible} onClose={() => setSettingsVisible(false)} />
+      <LyricsSettingsSheet
+        visible={settingsVisible}
+        onClose={() => setSettingsVisible(false)}
+        onChooseCanvas={
+          track
+            ? () => {
+                setSettingsVisible(false);
+                navigation.navigate('CanvasChooser', { track });
+              }
+            : undefined
+        }
+      />
     </View>
   );
 }

@@ -1,6 +1,6 @@
 /**
- * On-device lyrics via LRCLIB. Mirrors the server's `LrclibProvider`
- * (get → get-without-duration → search + best-match) and its LRC parsing.
+ * On-device lyrics via LRCLIB. A search returns every version people uploaded
+ * for a song; the one whose length fits and whose timing most others share wins.
  * No API key, LibreCopyright.
  *
  * Failure semantics of the ladder matter downstream: the lyrics store
@@ -11,12 +11,27 @@
  * open/download rather than silencing the track for 7 days.
  */
 import type { CanonicalTrack, LyricLine, TrackLyrics } from '@sinc/shared';
-import { ProviderError, providerFetchJson } from './http';
-import { pickBestLyricsCandidate, splitArtistCredit } from '../lyrics/matchLyricsCandidate';
+import { ProviderError } from './http';
+import { askPatiently, LYRICS_USER_AGENT } from './lyricsRequest';
+import { createRateLimiter } from './rateLimit';
+import {
+  pickBestLyricsCandidate,
+  scoreLyricsCandidate,
+  splitArtistCredit,
+  type LyricsCandidate,
+} from '../lyrics/matchLyricsCandidate';
+import { mostAgreed } from '../lyrics/lyricsTiming';
 import { hasWordStamps, parseEnhancedLrc, parsePlainLrc } from '../lyrics/importLyrics';
 
 const BASE_URL = 'https://lrclib.net';
-const UA = 'Sinc/1.0 (music player)';
+/** Several songs looked up at once are otherwise refused. */
+const limiter = createRateLimiter({ minIntervalMs: 250 });
+/** Versions this close to the song's length are of the same recording. */
+const SAME_LENGTH_MS = 2_500;
+/** Versions further below the best match are of another recording. */
+const SCORE_MARGIN = 15;
+const MIN_SCORE = 40;
+const MAX_COMPARED = 8;
 const DEDUP_WINDOW_MS = 6000;
 /**
  * Per-request cap. Phone-only deployments ride weak Wi-Fi; the default 10 s
@@ -81,23 +96,42 @@ function stripQualifiers(title: string): string {
   return out.replace(/\s+/g, ' ').trim();
 }
 
-function pickBestHit(track: CanonicalTrack, items: LrclibItem[]): LrclibItem | null {
-  return pickBestLyricsCandidate(track, items, (item) => ({
+function candidateOf(item: LrclibItem): LyricsCandidate {
+  return {
     title: item.trackName ?? '',
     artists: splitArtistCredit(item.artistName ?? ''),
     durationMs: item.duration ? item.duration * 1000 : undefined,
     albumTitle: item.albumName,
-  }));
+  };
 }
 
-function fromLrclib(hit: {
-  syncedLyrics?: string | null;
-  plainLyrics?: string | null;
-  language?: string | null;
-}): { synced: string | null; plain: string | null; language: string | null } {
-  const synced = hit.syncedLyrics ?? null;
-  const plain = hit.plainLyrics ?? null;
-  return { synced, plain, language: hit.language ?? null };
+/** The best timed version, or null when none fits this recording. */
+function pickSynced(trackId: string, track: CanonicalTrack, items: LrclibItem[]) {
+  const matching = items
+    .filter((item) => item.syncedLyrics)
+    .map((item) => ({ item, score: scoreLyricsCandidate(track, candidateOf(item)) }))
+    .filter(({ score }) => score >= MIN_SCORE)
+    .sort((a, b) => b.score - a.score);
+  const alike = matching.filter(({ score }) => score >= (matching[0]?.score ?? 0) - SCORE_MARGIN);
+  const sameLength = alike.filter(
+    ({ item }) =>
+      track.durationMs > 0 &&
+      Math.abs((item.duration ?? 0) * 1000 - track.durationMs) <= SAME_LENGTH_MS
+  );
+  const versions = (sameLength.length > 0 ? sameLength : alike.slice(0, 1))
+    .slice(0, MAX_COMPARED)
+    .map(({ item }) => buildLyrics(trackId, item))
+    .filter((lyrics) => lyrics.synced);
+  return versions[mostAgreed(versions.map((version) => version.lines))] ?? null;
+}
+
+function pickPlain(trackId: string, track: CanonicalTrack, items: LrclibItem[]) {
+  const best = pickBestLyricsCandidate(
+    track,
+    items.filter((item) => item.plainLyrics),
+    candidateOf
+  );
+  return best ? buildLyrics(trackId, { plainLyrics: best.plainLyrics }) : null;
 }
 
 /**
@@ -121,10 +155,6 @@ export function parseLrc(lrc: string): LyricLine[] {
   return deduped;
 }
 
-function headers(): Record<string, string> {
-  return { Accept: 'application/json', 'User-Agent': UA };
-}
-
 /** One ladder probe with outcome semantics. */
 interface ProbeResult {
   /** Item payload for `get` endpoints (null when absent). */
@@ -139,10 +169,12 @@ interface ProbeResult {
 
 async function probe(url: string): Promise<ProbeResult> {
   try {
-    const body = await providerFetchJson<LrclibItem | LrclibItem[]>(
-      url,
-      headers(),
-      LRCLIB_STEP_TIMEOUT_MS
+    const body = await limiter.schedule(() =>
+      askPatiently<LrclibItem | LrclibItem[]>(
+        url,
+        { headers: { Accept: 'application/json', 'User-Agent': LYRICS_USER_AGENT } },
+        LRCLIB_STEP_TIMEOUT_MS
+      )
     );
     if (Array.isArray(body)) {
       return { list: body, absent: body.length === 0, failed: false };
@@ -157,9 +189,45 @@ async function probe(url: string): Promise<ProbeResult> {
 
 export const lrclib = {
   async getLyrics(trackId: string, track: CanonicalTrack): Promise<TrackLyrics> {
-    let sawAbsence = false;
-    let sawFailure = false;
-    const miss: TrackLyrics = {
+    const artist = track.artists[0]?.name ?? '';
+    const byArtist = artist ? `&artist_name=${encodeURIComponent(artist)}` : '';
+    const stripped = stripQualifiers(track.title);
+    const searchFor = (title: string) =>
+      `${BASE_URL}/api/search?track_name=${encodeURIComponent(title)}${byArtist}`;
+    const durationSec = Math.round(track.durationMs / 1000);
+    const steps = [
+      searchFor(track.title),
+      // "(feat. X)" and "(remix)" are the most common reasons for a miss.
+      ...(stripped && normalize(stripped) !== normalize(track.title) ? [searchFor(stripped)] : []),
+      `${BASE_URL}/api/get?` +
+        `track_name=${encodeURIComponent(track.title)}` +
+        `&artist_name=${encodeURIComponent(track.artists.map((a) => a.name).join(', '))}` +
+        (track.album?.title ? `&album_name=${encodeURIComponent(track.album.title)}` : '') +
+        (durationSec > 0 ? `&duration=${durationSec}` : ''),
+      // The full-text index finds other spellings the fields refuse.
+      `${BASE_URL}/api/search?q=` +
+        encodeURIComponent([stripped || track.title, artist].filter(Boolean).join(' ')),
+    ];
+
+    let plain: TrackLyrics | null = null;
+    let answered = false;
+    for (const url of steps) {
+      const found = await probe(url);
+      // One dead request means the next ones would only cost time as well.
+      if (found.failed) {
+        if (answered) continue;
+        break;
+      }
+      answered = true;
+      const items = found.list ?? (found.item ? [found.item] : []);
+      const synced = pickSynced(trackId, track, items);
+      if (synced) return synced;
+      plain ??= pickPlain(trackId, track, items);
+    }
+    if (plain) return plain;
+    // A miss is only trustworthy when LRCLIB actually answered.
+    if (!answered) throw new LyricsUnreachableError();
+    return {
       trackId,
       provider: 'none',
       synced: false,
@@ -167,123 +235,12 @@ export const lrclib = {
       plain: undefined,
       language: null,
     };
-
-    // 1) exact get with duration
-    const durationSec = Math.round(track.durationMs / 1000);
-    const exactUrl =
-      `${BASE_URL}/api/get?` +
-      `track_name=${encodeURIComponent(track.title)}` +
-      `&artist_name=${encodeURIComponent(track.artists.map((a) => a.name).join(', '))}` +
-      (track.album?.title ? `&album_name=${encodeURIComponent(track.album.title)}` : '') +
-      (durationSec > 0 ? `&duration=${durationSec}` : '');
-    const exact = await probe(exactUrl);
-    if (exact.absent) sawAbsence = true;
-    if (exact.failed) sawFailure = true;
-    if (exact.item) {
-      const hit = fromLrclib(exact.item);
-      if (hit.synced || hit.plain) return buildLyrics(trackId, hit);
-    }
-
-    // 2) exact get without duration (renames/differing masters)
-    const retryUrl =
-      `${BASE_URL}/api/get?` +
-      `track_name=${encodeURIComponent(track.title)}` +
-      `&artist_name=${encodeURIComponent(track.artists.map((a) => a.name).join(', '))}` +
-      (track.album?.title ? `&album_name=${encodeURIComponent(track.album.title)}` : '');
-    const retry = await probe(retryUrl);
-    if (retry.absent) sawAbsence = true;
-    if (retry.failed) sawFailure = true;
-    if (retry.item) {
-      const hit = fromLrclib(retry.item);
-      if (hit.synced || hit.plain) return buildLyrics(trackId, hit);
-    }
-
-    // 3) search + best match
-    const searchUrl =
-      `${BASE_URL}/api/search?` +
-      `track_name=${encodeURIComponent(track.title)}` +
-      `&artist_name=${encodeURIComponent(track.artists.map((a) => a.name).join(', '))}`;
-    const search = await probe(searchUrl);
-    if (search.list) {
-      sawAbsence = true; // an answering search is authoritative evidence
-      const best = pickBestHit(track, search.list);
-      if (best) {
-        const hit = fromLrclib(best);
-        if (hit.synced || hit.plain) return buildLyrics(trackId, hit);
-      }
-    }
-    if (search.absent) sawAbsence = true;
-    if (search.failed) sawFailure = true;
-
-    // Steps 4-5 only run when LRCLIB actually answered (an authoritative
-    // absence). If every probe so far failed at transport level, the links
-    // are down — throwing beats stacking ~12 s of doomed requests on top.
-    if (sawAbsence) {
-      const primaryArtist = track.artists[0]?.name ?? '';
-      // 4) qualifier-stripped title against the PRIMARY artist only:
-      //    featured-artist strings and "(live/remix)" tails are the two most
-      //    common reasons the exact ladder misses a track LRCLIB actually has.
-      const stripped = stripQualifiers(track.title);
-      if (stripped && normalize(stripped) !== normalize(track.title)) {
-        const strippedUrl =
-          `${BASE_URL}/api/search?` +
-          `track_name=${encodeURIComponent(stripped)}` +
-          (primaryArtist ? `&artist_name=${encodeURIComponent(primaryArtist)}` : '');
-        const probed = await probe(strippedUrl);
-        if (probed.list) {
-          sawAbsence = true;
-          const best = pickBestHit(track, probed.list);
-          if (best) {
-            const hit = fromLrclib(best);
-            if (hit.synced || hit.plain) return buildLyrics(trackId, hit);
-          }
-        }
-        if (probed.absent) sawAbsence = true;
-        if (probed.failed) sawFailure = true;
-      }
-
-      // 5) full-text query (title + primary artist) — LRCLIB's fuzzy index is
-      //    the catch-all for transliteration/renaming variants the fielded
-      //    search refuses.
-      const fullText =
-        `${BASE_URL}/api/search?q=` +
-        encodeURIComponent([stripped || track.title, primaryArtist].filter(Boolean).join(' '));
-      const wide = await probe(fullText);
-      if (wide.list) {
-        sawAbsence = true;
-        const best = pickBestHit(track, wide.list);
-        if (best) {
-          const hit = fromLrclib(best);
-          if (hit.synced || hit.plain) return buildLyrics(trackId, hit);
-        }
-      }
-      if (wide.absent) sawAbsence = true;
-      if (wide.failed) sawFailure = true;
-    }
-
-    // A miss is only trustworthy when LRCLIB actually answered at least once.
-    if (!sawAbsence && sawFailure) throw new LyricsUnreachableError();
-    return miss;
   },
 };
 
-function buildLyrics(
-  trackId: string,
-  hit: { synced: string | null; plain: string | null; language: string | null }
-): TrackLyrics {
-  if (hit.synced) {
-    const lines = parseLrc(hit.synced);
-    if (lines.length > 0) {
-      return { trackId, provider: 'lrclib', synced: true, language: hit.language, lines };
-    }
-  }
-  const plain = hit.plain ?? '';
-  return {
-    trackId,
-    provider: 'lrclib',
-    synced: false,
-    language: hit.language,
-    lines: [],
-    plain: plain || undefined,
-  };
+function buildLyrics(trackId: string, hit: LrclibItem): TrackLyrics {
+  const base = { trackId, provider: 'lrclib', language: hit.language ?? null };
+  const lines = hit.syncedLyrics ? parseLrc(hit.syncedLyrics) : [];
+  if (lines.length > 0) return { ...base, synced: true, lines };
+  return { ...base, synced: false, lines: [], plain: hit.plainLyrics || undefined };
 }

@@ -463,7 +463,12 @@ describe('musicApi (local)', () => {
     stubFetch((url) => {
       if (url.startsWith('https://lrclib.net/api/get'))
         return {
-          payload: { syncedLyrics: '[00:00.00]First\n[00:01.00]Second', language: 'en' },
+          payload: {
+            trackName: 'Blade',
+            artistName: 'Vangelis',
+            syncedLyrics: '[00:00.00]First\n[00:01.00]Second',
+            language: 'en',
+          },
         };
       return undefined;
     });

@@ -34,6 +34,8 @@ export interface CanvasPlayback {
   uri: string | null;
   status: CanvasPlaybackStatus;
   provider?: string;
+  /** The search is over; without a uri there is no Canvas. */
+  settled: boolean;
   /** Native reported a decode/format error; artwork takes over. */
   handleError: (message?: string) => void;
 }
@@ -131,8 +133,10 @@ export function useCanvasPlayback(
       () => {
         musicVideoClip(current).then(
           (clip) => {
-            if (!clip) markCanvasFailed(key);
-            else rememberCanvas(key, { uri: clip.uri, provider: 'music video' });
+            if (!clip) {
+              markCanvasFailed(key);
+              if (!cancelled) setResolved({ key, status: 'failed' });
+            } else rememberCanvas(key, { uri: clip.uri, provider: 'music video' });
             if (cancelled || !clip) return;
             saveForDownload(current);
           },
@@ -168,7 +172,13 @@ export function useCanvasPlayback(
   );
 
   if (known && enabled) {
-    return { uri: known.uri, status: 'ready', provider: known.provider, handleError };
+    return {
+      uri: known.uri,
+      status: 'ready',
+      provider: known.provider,
+      settled: true,
+      handleError,
+    };
   }
 
   // A result from another recording is never shown, even for one frame.
@@ -183,12 +193,14 @@ export function useCanvasPlayback(
           : active
             ? 'resolving'
             : 'idle',
+      settled: canvasRecentlyFailed(key),
       handleError,
     };
   }
   return {
     uri: null,
     status: resolved.status,
+    settled: resolved.status === 'failed' || canvasRecentlyFailed(key),
     handleError,
   };
 }

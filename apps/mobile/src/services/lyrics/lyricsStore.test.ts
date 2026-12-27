@@ -70,6 +70,40 @@ describe('lyricsStore', () => {
     expect(useLyricsStore.getState().getCached('itunes:1')?.lines).toHaveLength(2);
   });
 
+  describe('better lyrics for a song that has some', () => {
+    const lines = (from: number) =>
+      ['one', 'two', 'three', 'four'].map((text, index) => ({
+        text,
+        timeMs: from + index * 5_000,
+      }));
+
+    it('looks again when the audio has another length', async () => {
+      const song = { ...track('itunes:1'), durationMs: 200_000 };
+      getLyrics.mockResolvedValueOnce({ ...synced, lines: lines(10_000) });
+      await useLyricsStore.getState().loadLyrics(song);
+      getLyrics.mockResolvedValue({ ...synced, lines: lines(13_000) });
+
+      await useLyricsStore.getState().loadLyrics(song, song.durationMs + 1_000);
+      expect(getLyrics).toHaveBeenCalledTimes(1);
+      const real = song.durationMs + 6_000;
+      await useLyricsStore.getState().loadLyrics(song, real);
+      expect(getLyrics).toHaveBeenLastCalledWith({ ...song, durationMs: real });
+      expect(useLyricsStore.getState().getCached(song.id)?.lines[0]?.timeMs).toBe(13_000);
+      // Only once: the length is remembered with the lyrics.
+      await useLyricsStore.getState().loadLyrics(song, real);
+      expect(getLyrics).toHaveBeenCalledTimes(2);
+    });
+
+    it('moves the correction of the user along with new timing', async () => {
+      const song = track('itunes:1');
+      useLyricsStore.setState({ cache: { [song.id]: { ...synced, lines: lines(13_000) } } });
+      useLyricsStore.getState().setSyncOffset(song.id, 3_000);
+      getLyrics.mockResolvedValue({ ...synced, lines: lines(10_100) });
+      await useLyricsStore.getState().loadLyrics(song);
+      expect(useLyricsStore.getState().getOffset(song.id)).toBe(0);
+    });
+  });
+
   it('serves cached lyrics without hitting the network again', async () => {
     getLyrics.mockResolvedValue(synced);
     await useLyricsStore.getState().loadLyrics(track('itunes:1'));

@@ -9,6 +9,7 @@
  */
 import type { CanonicalTrack } from '@sinc/shared';
 import { variantIdentityKey } from '../library/trackVariant';
+import { canvasChoiceOf } from './canvasChoices';
 
 /** Stable, human-readable fingerprint of the exact recording. */
 export function canvasTrackFingerprint(track: Pick<CanonicalTrack, 'id' | 'title'>): string {
@@ -25,7 +26,9 @@ function shortHash(input: string): string {
 
 /**
  * Filename-safe storage key. The readable prefix is only for debugging; the
- * hash of the full fingerprint is what makes it collision-resistant.
+ * hash of the full fingerprint is what makes it collision-resistant. A video the
+ * user picked gets a key of its own, so that pages notice the change and the old
+ * clip stays until the new one is ready.
  */
 export function canvasStorageKey(track: Pick<CanonicalTrack, 'id' | 'title'>): string {
   const fingerprint = canvasTrackFingerprint(track);
@@ -33,7 +36,9 @@ export function canvasStorageKey(track: Pick<CanonicalTrack, 'id' | 'title'>): s
     .replace(/[^a-zA-Z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 32);
-  return `${prefix || 'track'}-${shortHash(fingerprint)}`;
+  const { video, start } = canvasChoiceOf(track.id) ?? {};
+  const chosen = video ? `-${shortHash(`${video}@${start ?? ''}`)}` : '';
+  return `${prefix || 'track'}-${shortHash(fingerprint)}${chosen}`;
 }
 
 /** True when two tracks describe the same recording (and may share a Canvas). */

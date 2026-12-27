@@ -1,4 +1,5 @@
 import type { NavigatorScreenParams } from '@react-navigation/native';
+import type { CanonicalTrack } from '@sinc/shared';
 import type { DailyMix } from '../../api/music';
 
 export type LibraryCategory = 'Playlists' | 'Albums' | 'Artists' | 'Downloads' | 'Liked';
@@ -17,6 +18,7 @@ export type RootStackParamList = {
   Main: NavigatorScreenParams<MainTabParamList> | undefined;
   Player: { trackId?: string } | undefined;
   Lyrics: undefined;
+  CanvasChooser: { track: CanonicalTrack };
   Queue: undefined;
   Album: { id: string; title?: string };
   Artist: { id: string; name?: string };

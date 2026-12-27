@@ -7,6 +7,7 @@ import { Animated, Easing, StyleSheet, View, type StyleProp, type ViewStyle } fr
 import LinearGradient from 'react-native-linear-gradient';
 import { useDisplayPreferences } from '../../features/display/displayPreferences';
 import { usePageSize } from '../../hooks/usePageSize';
+import type { Framing } from '../../services/canvas/canvasChoices';
 import { canvasSeen, markCanvasSeen } from '../../services/canvas/canvasMemory';
 import { CanvasVideo } from './CanvasVideo';
 import { uprightHeight } from './canvasFrame';
@@ -15,6 +16,8 @@ interface CanvasLayerProps {
   uri: string | null;
   /** False holds the picture still and stops decoding. */
   playing: boolean;
+  /** The part of the picture that shows. */
+  framing?: Framing;
   onError: (message?: string) => void;
   /** True from the first frame on, false once the Canvas is gone. */
   onShowing?: (showing: boolean) => void;
@@ -33,6 +36,7 @@ export const CanvasLayer = memo(function CanvasLayer({ uri, ...rest }: CanvasLay
 function Layer({
   uri,
   playing,
+  framing,
   onError,
   onShowing,
   style,
@@ -81,6 +85,7 @@ function Layer({
       <CanvasVideo
         uri={uri}
         active={playing}
+        framing={framing}
         style={[StyleSheet.absoluteFill, upright ? { bottom: undefined, height: upright } : null]}
         onReady={(size) => {
           setVideo(size);

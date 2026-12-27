@@ -15,6 +15,7 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.facebook.react.bridge.ReadableMap
+import java.io.File
 
 /**
  * Single place that decides how a track becomes a Media3 source.
@@ -120,6 +121,9 @@ object SincPlaybackEngine {
     val currentIndex = exo.currentMediaItemIndex
     val currentId = exo.currentMediaItem?.mediaId
     if (currentIndex < 0 || currentId == null) return false
+    // A deleted file would fail while the current song is still playing.
+    val next = Uri.parse(uri)
+    if (next.scheme == "file" && next.path?.let { File(it).exists() } != true) return false
 
     val item = buildItem(trackId, uri, metadata)
     val nextIndex = currentIndex + 1

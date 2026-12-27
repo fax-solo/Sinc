@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CanonicalTrack } from '@sinc/shared';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
-import { selectCurrentTrack, usePlayerStore } from './playerStore';
+import { peekShuffled, savePlayerNow, selectCurrentTrack, usePlayerStore } from './playerStore';
 import { usePlayerProgressStore } from './playerProgressStore';
 
 function track(id: string, title = `Track ${id}`): CanonicalTrack {
@@ -42,12 +42,17 @@ beforeEach(() => {
 describe('playerStore', () => {
   it('writes the queue when it changes, not whenever the status does', () => {
     usePlayerStore.getState().playQueue([t1, t2, t3], 0);
+    savePlayerNow();
     const write = vi.spyOn(storage, 'setString');
     usePlayerStore.getState().setStatus('playing');
     usePlayerStore.getState().setError('x');
     usePlayerStore.getState().setStatus('paused');
+    savePlayerNow();
     expect(write).not.toHaveBeenCalled();
     usePlayerStore.getState().next();
+    // The song starts first.
+    expect(write).not.toHaveBeenCalled();
+    savePlayerNow();
     expect(write).toHaveBeenCalledTimes(1);
     write.mockRestore();
     const kept = JSON.parse(storage.getString(STORAGE_KEYS.PLAYER) ?? '{}');
@@ -132,6 +137,34 @@ describe('playerStore', () => {
     usePlayerStore.getState().next();
     expect(usePlayerStore.getState().status).toBe('ended');
     expect(new Set(visited).size).toBe(4);
+  });
+
+  it('plays the shuffle song that was chosen in advance', () => {
+    usePlayerStore.getState().playQueue([t1, t2, t3, t4], 0);
+    usePlayerStore.getState().setShuffle('on');
+    for (let played = 1; played < 4; played += 1) {
+      const chosen = peekShuffled(usePlayerStore.getState());
+      expect(peekShuffled(usePlayerStore.getState())).toBe(chosen);
+      usePlayerStore.getState().next();
+      expect(selectCurrentTrack(usePlayerStore.getState())).toBe(chosen);
+    }
+    expect(peekShuffled(usePlayerStore.getState())).toBeNull();
+    usePlayerStore.getState().setRepeat('all');
+    expect(peekShuffled(usePlayerStore.getState())).not.toBeNull();
+    // Without repeat the queue is over, whatever was chosen before.
+    usePlayerStore.getState().setRepeat('off');
+    usePlayerStore.getState().next();
+    expect(usePlayerStore.getState().status).toBe('ended');
+  });
+
+  it('chooses another shuffle song when the chosen one leaves the queue', () => {
+    usePlayerStore.getState().playQueue([t1, t2, t3], 0);
+    usePlayerStore.getState().setShuffle('on');
+    const chosen = peekShuffled(usePlayerStore.getState());
+    const { queue } = usePlayerStore.getState();
+    usePlayerStore.getState().removeFromQueue(queue.findIndex((song) => song === chosen));
+    const other = chosen === t2 ? t3 : t2;
+    expect(peekShuffled(usePlayerStore.getState())).toBe(other);
   });
 
   it('shuffle with a single track respects repeat off', () => {

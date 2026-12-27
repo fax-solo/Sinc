@@ -12,6 +12,7 @@
 import type { CanonicalTrack } from '@sinc/shared';
 import { nativeBridge } from '../native';
 import type { NativeCanvasAsset } from '../native/types';
+import { canvasChoiceOf } from './canvasChoices';
 import { canvasStorageKey, canvasTrackFingerprint } from './canvasIdentity';
 import {
   canvasSourceIsValid,
@@ -127,6 +128,11 @@ export async function resolveCanvas(
       ...(local.sizeBytes !== undefined ? { sizeBytes: local.sizeBytes } : {}),
       provider: 'local',
     };
+  }
+
+  // The user's own pick goes before any other source.
+  if (canvasChoiceOf(track.id)?.video) {
+    return { status: 'unavailable', reason: 'Another video was chosen' };
   }
 
   // 2. Cached authorized source, still valid.

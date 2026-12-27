@@ -8,9 +8,9 @@
 /** Post-transfer length guards shared by both transfer paths. */
 export const MIN_FULL_TRACK_MS = 45_000;
 export const MAX_UNKNOWN_TRACK_MS = 20 * 60 * 1000;
-export const MIN_DURATION_TOLERANCE_MS = 8_000;
-export const MAX_DURATION_TOLERANCE_MS = 15_000;
-export const DURATION_TOLERANCE_RATIO = 0.04;
+export const MIN_DURATION_TOLERANCE_MS = 5_000;
+export const MAX_DURATION_TOLERANCE_MS = 7_000;
+export const DURATION_TOLERANCE_RATIO = 0.03;
 export const TRUNCATED_DURATION_RATIO = 0.5;
 
 export interface ValidationDiagnostic {

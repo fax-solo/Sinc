@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { persist, type PersistStorage } from 'zustand/middleware';
+import { persist, type PersistStorage, type StorageValue } from 'zustand/middleware';
 import type { CanonicalTrack } from '@sinc/shared';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
 import { usePlayerProgressStore } from './playerProgressStore';
@@ -80,17 +80,68 @@ function emptyState(): Pick<
  */
 let shuffleHistory: number[] = [];
 
+/** The shuffle song chosen in advance, so that it can be prepared. */
+let shufflePick: { index: number; id: string } | null = null;
+
 function resetShuffleHistory(currentIndex: number): void {
   shuffleHistory = currentIndex >= 0 ? [currentIndex] : [];
+  shufflePick = null;
+}
+
+/** Songs shuffle may play next. A new cycle starts once every song has played. */
+function shuffleCandidates({
+  queue,
+  currentIndex,
+  repeat,
+}: Pick<PlayerState, 'queue' | 'currentIndex' | 'repeat'>): {
+  candidates: number[];
+  newCycle: boolean;
+} {
+  const others = queue.map((_, index) => index).filter((index) => index !== currentIndex);
+  const candidates = others.filter((index) => !shuffleHistory.includes(index));
+  if (candidates.length > 0 || repeat === 'off') return { candidates, newCycle: false };
+  return { candidates: others, newCycle: true };
+}
+
+function pickShuffled(queue: CanonicalTrack[], candidates: number[]): number | null {
+  const chosen = shufflePick;
+  // The queue may have changed since the song was chosen.
+  if (chosen && candidates.includes(chosen.index) && queue[chosen.index]?.id === chosen.id) {
+    return chosen.index;
+  }
+  const index = candidates[Math.floor(Math.random() * candidates.length)];
+  const song = index === undefined ? undefined : queue[index];
+  shufflePick = index !== undefined && song ? { index, id: song.id } : null;
+  return shufflePick?.index ?? null;
+}
+
+/** Chooses the song that next() will play while shuffle is on, without moving to it. */
+export function peekShuffled(
+  state: Pick<PlayerState, 'queue' | 'currentIndex' | 'repeat'>
+): CanonicalTrack | null {
+  const index = pickShuffled(state.queue, shuffleCandidates(state).candidates);
+  return index === null ? null : (state.queue[index] ?? null);
 }
 
 type SavedPlayer = Pick<PlayerState, 'queue' | 'currentIndex' | 'shuffle' | 'repeat'>;
 
 let saved: SavedPlayer | null = null;
+let unsaved: { key: string; value: StorageValue<SavedPlayer> } | null = null;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+const SAVE_DELAY_MS = 300;
+
+/** Writes the queue now instead of shortly after the last change. */
+export function savePlayerNow(): void {
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = null;
+  if (unsaved) storage.setString(unsaved.key, JSON.stringify(unsaved.value));
+  unsaved = null;
+}
 
 /**
  * Writes only when something that is kept has changed. Starting one song sets
  * the status several times, and each time the whole queue was written again.
+ * A long queue takes a while to write, so the song starts first.
  */
 const playerStorage: PersistStorage<SavedPlayer> = {
   getItem: (key) => {
@@ -108,11 +159,14 @@ const playerStorage: PersistStorage<SavedPlayer> = {
     ) {
       return;
     }
-    storage.setString(key, JSON.stringify(value));
+    unsaved = { key, value };
     saved = next;
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(savePlayerNow, SAVE_DELAY_MS);
   },
   removeItem: (key) => {
     saved = null;
+    unsaved = null;
     storage.remove(key);
   },
 };
@@ -282,19 +336,17 @@ export const usePlayerStore = create<PlayerState>()(
             if (shuffleHistory[shuffleHistory.length - 1] !== currentIndex) {
               shuffleHistory.push(currentIndex);
             }
-            const all = queue.map((_, index) => index);
-            let candidates = all.filter((index) => !shuffleHistory.includes(index));
-            if (candidates.length === 0) {
-              if (repeat === 'off') {
-                set({ status: 'ended' });
-                return;
-              }
-              // Repeat all (or a manual next under repeat one) begins a new
-              // shuffle cycle, excluding the current track.
-              shuffleHistory = [currentIndex];
-              candidates = all.filter((index) => index !== currentIndex);
+            const { candidates, newCycle } = shuffleCandidates(get());
+            const picked = pickShuffled(queue, candidates);
+            shufflePick = null;
+            if (picked === null) {
+              set({ status: 'ended' });
+              return;
             }
-            nextIndex = candidates[Math.floor(Math.random() * candidates.length)] ?? currentIndex;
+            // Repeat all (or a manual next under repeat one) begins a new
+            // shuffle cycle, excluding the current track.
+            if (newCycle) shuffleHistory = [currentIndex];
+            nextIndex = picked;
             shuffleHistory.push(nextIndex);
           }
         } else {

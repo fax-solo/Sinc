@@ -16,13 +16,16 @@ export type CanvasQuality = 'auto' | 480 | 720 | 1080;
 /** An upright page shows more of a wide video, or lets it fill the screen. */
 export type CanvasFrame = 'wide' | 'full';
 
-/** An entry-level phone decodes 1080p, but not beside everything else. */
+/** Seconds before the clip starts over. */
+export type CanvasLength = 12 | 20 | 30;
+
+/** An entry-level phone has a small screen, and little room for longer clips. */
 export function canvasLines(
   quality: CanvasQuality,
   device: { modestDevice: boolean }
 ): 480 | 720 | 1080 {
   if (quality !== 'auto') return quality;
-  return device.modestDevice ? 720 : 1080;
+  return device.modestDevice ? 480 : 1080;
 }
 
 interface DisplayPreferencesState {
@@ -36,6 +39,8 @@ interface DisplayPreferencesState {
   setCanvasQuality: (value: CanvasQuality) => void;
   canvasFrame: CanvasFrame;
   setCanvasFrame: (value: CanvasFrame) => void;
+  canvasLength: CanvasLength;
+  setCanvasLength: (value: CanvasLength) => void;
 }
 
 export const useDisplayPreferences = create<DisplayPreferencesState>()(
@@ -54,6 +59,8 @@ export const useDisplayPreferences = create<DisplayPreferencesState>()(
       setCanvasQuality: (canvasQuality) => set({ canvasQuality }),
       canvasFrame: 'wide',
       setCanvasFrame: (canvasFrame) => set({ canvasFrame }),
+      canvasLength: 20,
+      setCanvasLength: (canvasLength) => set({ canvasLength }),
     }),
     {
       name: STORAGE_KEYS.DISPLAY_PREFS,
@@ -68,6 +75,7 @@ export const useDisplayPreferences = create<DisplayPreferencesState>()(
         artworkQuality: state.artworkQuality,
         canvasQuality: state.canvasQuality,
         canvasFrame: state.canvasFrame,
+        canvasLength: state.canvasLength,
       }),
       onRehydrateStorage: () => (state) => {
         if (state) setArtworkQuality(state.artworkQuality);

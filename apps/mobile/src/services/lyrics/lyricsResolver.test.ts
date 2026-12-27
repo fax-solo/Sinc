@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CanonicalTrack, TrackLyrics } from '@sinc/shared';
 import type * as LrclibModule from '../providers/lrclib';
 import { useLyricsSources } from './lyricsSources';
-import { LYRICS_PROVIDER_ORDER, resolveLyrics } from './lyricsResolver';
+import { chooseLyrics, LYRICS_PROVIDER_ORDER, resolveLyrics } from './lyricsResolver';
 
 const { lrclibGetLyrics } = vi.hoisted(() => ({ lrclibGetLyrics: vi.fn() }));
 
@@ -252,16 +252,61 @@ describe('resolveLyrics', () => {
     );
   });
 
-  it('keeps LRCLIB word timing and stops before AMLL', async () => {
-    lrclibGetLyrics.mockResolvedValue(wordSynced);
-    const fetchMock = stubFetch(() => json({}));
-
+  it('corrects less trusted word timing with the lines of another source', async () => {
+    const texts = ['one', 'two', 'three', 'four'];
+    lrclibGetLyrics.mockResolvedValue({
+      ...synced,
+      lines: texts.map((text, index) => ({ text, timeMs: 10_000 + index * 5_000 })),
+    });
+    stubFetch((url) =>
+      url.includes('lrcmux')
+        ? json({
+            track: { title: 'Yellow', artist: 'Coldplay', duration: 266 },
+            meta: { level: 'word', source: { id: 'kugou', name: 'KuGou' } },
+            lines: texts.map((text, index) => ({
+              text,
+              start: 12_000 + index * 5_000,
+              words: [{ text, start: 12_000 + index * 5_000, end: 12_500 + index * 5_000 }],
+            })),
+          })
+        : json({}, 404)
+    );
     const result = await resolveLyrics(track);
+    expect(result?.provider).toBe('lrcmux');
+    expect(result?.lines[0]?.words?.[0]?.timeMs).toBe(10_000);
+    expect(result?.attribution?.sourceVia).toBe('KuGou');
+  });
 
-    expect(result?.provider).toBe('lrclib');
-    expect(
-      fetchMock.mock.calls.some(([url]) => String(url).includes('raw.githubusercontent.com'))
-    ).toBe(false);
+  it('leaves out the one source whose timing the others contradict', () => {
+    const lines = (from: number) =>
+      ['one', 'two', 'three', 'four'].map((text, index) => ({
+        text,
+        timeMs: from + index * 5_000,
+      }));
+    const word = (from: number, provider: string) => ({
+      ...wordSynced,
+      provider,
+      lines: lines(from).map((line) => ({ ...line, words: [{ ...line }] })),
+    });
+    const chosen = chooseLyrics([
+      word(14_000, 'odd'),
+      word(10_100, 'right'),
+      { ...synced, lines: lines(10_000) },
+    ]);
+    expect(chosen?.provider).toBe('right');
+  });
+
+  it('does not wait long for a slow source once it has timing', async () => {
+    vi.useFakeTimers();
+    try {
+      lrclibGetLyrics.mockResolvedValue(synced);
+      stubFetch(() => new Promise(() => undefined));
+      const pending = resolveLyrics(track);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect((await pending)?.provider).toBe('lrclib');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('skips the AMLL lookup when the user disabled it', async () => {
@@ -276,10 +321,11 @@ describe('resolveLyrics', () => {
     ).toBe(false);
   });
 
-  it('documents an explicit source priority with word-capable sources first after LRCLIB', () => {
+  it('documents the order of the sources, those with word timing first', () => {
     expect([...LYRICS_PROVIDER_ORDER]).toEqual([
-      'lrclib',
       'amll-ttml-db',
+      'lrcmux',
+      'lrclib',
       'spicy-lyrics',
       'netease',
       'lyrics.ovh',

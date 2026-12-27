@@ -8,6 +8,7 @@ const { canvas, find, channel, picture, apple, NotReady } = vi.hoisted(() => ({
     local: vi.fn(),
     clip: vi.fn(),
     keep: vi.fn(),
+    remove: vi.fn(async () => undefined),
     clearRecent: vi.fn(async () => undefined),
   },
   find: vi.fn(),
@@ -34,8 +35,10 @@ vi.mock('./appleVideo', async (original) => ({
 import { storage, STORAGE_KEYS } from '../../utils/storage';
 import { useDisplayPreferences } from '../../features/display/displayPreferences';
 import { canvasStorageKey } from './canvasIdentity';
+import { canvasChoiceOf, useCanvasChoices } from './canvasChoices';
 import { foundCanvas, rememberCanvas } from './canvasMemory';
 import {
+  chooseCanvas,
   forgetStreamedClip,
   keepMusicVideoClip,
   loopWindow,
@@ -51,6 +54,8 @@ const file = { key, localUri: 'file:///recent/song.mp4', sizeBytes: 9 };
 beforeEach(() => {
   vi.resetAllMocks();
   storage.remove(STORAGE_KEYS.YT_CLIPS);
+  canvas.remove.mockResolvedValue(undefined);
+  useCanvasChoices.setState({ choices: {} });
   forgetStreamedClip(key);
   canvas.available.mockReturnValue(true);
   canvas.local.mockResolvedValue(null);
@@ -63,10 +68,11 @@ beforeEach(() => {
 });
 
 describe('music video Canvas', () => {
-  it('repeats twelve seconds from the middle, and never runs past the end', () => {
-    expect(loopWindow(200)).toEqual({ startMs: 70_000, endMs: 82_000 });
-    expect(loopWindow(14)).toEqual({ startMs: 2_000, endMs: 14_000 });
-    expect(loopWindow(8)).toEqual({ startMs: 0, endMs: 8_000 });
+  it('repeats a part from the middle or the chosen start, never past the end', () => {
+    expect(loopWindow(200, 12)).toEqual({ startMs: 70_000, endMs: 82_000 });
+    expect(loopWindow(200, 20, 30)).toEqual({ startMs: 30_000, endMs: 50_000 });
+    expect(loopWindow(200, 20, 195)).toEqual({ startMs: 180_000, endMs: 200_000 });
+    expect(loopWindow(8, 12)).toEqual({ startMs: 0, endMs: 8_000 });
   });
 
   it('cuts the clip once for pages that ask together', async () => {
@@ -76,13 +82,13 @@ describe('music video Canvas', () => {
     const [a, b] = await both;
     expect(a?.uri).toBe(file.localUri);
     expect(b).toBe(a);
-    expect(canvas.clip.mock.calls).toEqual([['https://v.test/1', 'UA', key, 70_000, 12_000]]);
+    expect(canvas.clip.mock.calls).toEqual([['https://v.test/1', 'UA', key, 70_000, 20_000]]);
   });
 
   it('asks for the chosen lines, and starts over when they change', async () => {
     const asked = () => picture.mock.calls.at(-1)?.[2]?.lines;
     await musicVideoClip(track);
-    expect(asked()).toBe(720);
+    expect(asked()).toBe(480);
     useDisplayPreferences.getState().setCanvasQuality(1080);
     canvas.clearRecent.mockResolvedValue(undefined);
     rememberCanvas(key, { uri: file.localUri });
@@ -126,7 +132,7 @@ describe('music video Canvas', () => {
     find.mockRejectedValue(new Error('refused'));
     apple.mockResolvedValue(url);
     await musicVideoClip(track);
-    expect(canvas.clip.mock.calls[0]).toEqual([url, 'Mozilla/5.0', key, 10_500, 8_000]);
+    expect(canvas.clip.mock.calls[0]).toEqual([url, 'Mozilla/5.0', key, 10_000, 20_000]);
     expect(channel).not.toHaveBeenCalled();
     await musicVideoClip(track);
     expect(apple).toHaveBeenCalledTimes(1);
@@ -144,7 +150,7 @@ describe('music video Canvas', () => {
     expect(apple).toHaveBeenCalledTimes(1);
     expect(picture).toHaveBeenLastCalledWith('video', undefined, {
       patient: true,
-      lines: 720,
+      lines: 480,
     });
     expect(canvas.clip.mock.calls[0]?.[0]).toBe(ready.url);
     expect(channel).not.toHaveBeenCalled();
@@ -169,7 +175,7 @@ describe('music video Canvas', () => {
 
   it('repeats a part of the online video in the browser', async () => {
     canvas.available.mockReturnValue(false);
-    expect((await musicVideoClip(track))?.uri).toBe('https://v.test/1#t=70,82');
+    expect((await musicVideoClip(track))?.uri).toBe('https://v.test/1#t=70,90');
     await musicVideoClip(track);
     expect(picture).toHaveBeenCalledTimes(1);
     expect(await keepMusicVideoClip(track)).toBeNull();
@@ -180,10 +186,50 @@ describe('music video Canvas', () => {
     canvas.available.mockReturnValue(false);
     Object.assign(canvas, { piece });
     expect((await musicVideoClip(track))?.uri).toBe('blob:x#t=0,14.7');
-    expect(piece).toHaveBeenCalledWith('https://v.test/1', 'UA', 70, 12);
+    expect(piece).toHaveBeenCalledWith('https://v.test/1', 'UA', 70, 20);
     forgetStreamedClip(key);
     piece.mockRejectedValue(new Error('403'));
-    expect((await musicVideoClip(track))?.uri).toBe('https://v.test/1#t=70,82');
+    expect((await musicVideoClip(track))?.uri).toBe('https://v.test/1#t=70,90');
     Object.assign(canvas, { piece: undefined });
+  });
+
+  describe('chosen by the user', () => {
+    const pick = { video: 'abcdefghijk', title: 'Live', start: 30, seconds: 200 };
+
+    it('shows that video from there, and drops the old clip', async () => {
+      await chooseCanvas(track, pick);
+      const chosen = canvasStorageKey(track);
+      expect(chosen).not.toBe(key);
+      expect(picture.mock.calls[0]?.[0]).toBe(pick.video);
+      expect(canvas.clip.mock.calls[0]?.slice(2)).toEqual([chosen, 30_000, 20_000]);
+      expect(foundCanvas(chosen, true)?.uri).toBe(file.localUri);
+      expect(canvas.remove).toHaveBeenCalledWith(key);
+      expect(find).not.toHaveBeenCalled();
+    });
+
+    it('asks again for a video that was not ready', async () => {
+      picture.mockRejectedValueOnce(new NotReady());
+      await chooseCanvas(track, pick);
+      expect(picture).toHaveBeenCalledTimes(2);
+      expect(canvas.clip).toHaveBeenCalledTimes(1);
+    });
+
+    it('stays as it was when the video cannot be used', async () => {
+      useCanvasChoices.getState().merge(track.id, { mini: { x: 0, y: 0, zoom: 2 } });
+      const before = canvasChoiceOf(track.id);
+      picture.mockResolvedValue(null);
+      await expect(chooseCanvas(track, pick)).rejects.toThrow();
+      expect(canvasChoiceOf(track.id)).toEqual(before);
+      expect(canvas.remove).not.toHaveBeenCalled();
+    });
+
+    it('shows none when it is turned off, and finds one again afterwards', async () => {
+      await chooseCanvas(track, { video: null });
+      expect(await musicVideoClip(track)).toBeNull();
+      expect(picture).not.toHaveBeenCalled();
+      await chooseCanvas(track, null);
+      expect(canvasChoiceOf(track.id)).toBeUndefined();
+      expect(await musicVideoClip(track)).not.toBeNull();
+    });
   });
 });

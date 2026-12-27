@@ -52,6 +52,31 @@ export function activeLineIndexAt(
   return activeLineIndex(lines, positionMs + offsetMs);
 }
 
+/** Enough time to read a line before it is sung. */
+const READING_MS = 1_500;
+/** People tap a little after they hear something. */
+const REACTION_MS = 150;
+
+/** The first line with words from `from` on that starts late enough to be read. */
+export function lineToListenFor(
+  lines: ReadonlyArray<{ timeMs: number; text: string }>,
+  positionMs: number,
+  from = 0,
+  step = 1
+): number | null {
+  for (let index = from; index >= 0 && index < lines.length; index += step) {
+    const line = lines[index];
+    const late = step < 0 || from > 0 || (line?.timeMs ?? 0) >= positionMs + READING_MS;
+    if (line?.text.trim() && late) return index;
+  }
+  return null;
+}
+
+/** The offset that makes a line active at the moment the user heard it. */
+export function tappedOffset(lineMs: number, tappedAtMs: number): number {
+  return lineMs - (tappedAtMs - REACTION_MS);
+}
+
 function finiteTime(value: number | undefined): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }

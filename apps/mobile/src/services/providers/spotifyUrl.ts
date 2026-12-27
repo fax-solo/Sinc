@@ -58,7 +58,10 @@ export function isSpotifyPlaylistUrl(input: string): boolean {
   return parsed?.type === 'playlist';
 }
 
-export async function fetchSpotifyOembed(url: string, timeoutMs = 5000): Promise<SpotifyOembedResult | null> {
+export async function fetchSpotifyOembed(
+  url: string,
+  timeoutMs = 5000
+): Promise<SpotifyOembedResult | null> {
   const parsed = parseSpotifyUrl(url);
   if (!parsed) return null;
 

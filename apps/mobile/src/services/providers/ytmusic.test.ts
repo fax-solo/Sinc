@@ -14,6 +14,7 @@ import { ProviderError } from './http';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
 import {
   DirectRefusedError,
+  findVideoChoices,
   forgetMatch,
   forgetVisitorInMemory,
   isSameRecording,
@@ -559,6 +560,47 @@ describe('channelVideosAmong', () => {
   it('reads a channel named in two alphabets', () => {
     const wanted = track('Wegz', 'ElBakht', 207);
     expect(channelVideosAmong(wanted, [upload('Wegz - ElBakht', 'Wegz - ويجز')])).toHaveLength(1);
+  });
+});
+
+describe('findVideoChoices', () => {
+  const upload = (videoId: string, title: string, length: string, official = false) => ({
+    videoRenderer: {
+      videoId,
+      title: { runs: [{ text: title }] },
+      ownerText: { runs: [{ text: official ? 'Kendrick Lamar' : 'Fan' }] },
+      ownerBadges: official
+        ? [{ metadataBadgeRenderer: { style: 'BADGE_STYLE_TYPE_VERIFIED_ARTIST' } }]
+        : [],
+      lengthText: { simpleText: length },
+    },
+  });
+  const wanted = track('Kendrick Lamar', 'luther', 178);
+
+  it('offers the official one first, live ones too, and no talk or text', async () => {
+    resetRefusals();
+    const uploads = [
+      upload('fan', 'Kendrick Lamar - luther', '3:00'),
+      upload('talk', 'luther REACTION', '3:00'),
+      upload('text', 'Kendrick Lamar - luther (Lyrics)', '3:00'),
+      upload('film', 'The making of luther', '50:00'),
+      upload('else', 'Kendrick Lamar - Not Like Us', '4:00'),
+      upload('live', 'Kendrick Lamar - luther (Live)', '3:10', true),
+      upload('mv', 'Kendrick Lamar - luther (Official Video)', '3:10', true),
+    ];
+    fetchJson.mockResolvedValue({ contents: uploads });
+    const found = await findVideoChoices(wanted);
+    expect(found?.map(({ video, kind }) => [video, kind])).toEqual([
+      ['mv', 'official'],
+      ['live', 'live'],
+      ['fan', 'other'],
+    ]);
+  });
+
+  it('says so when nobody answers', async () => {
+    resetRefusals();
+    fetchJson.mockRejectedValue(new Error('offline'));
+    expect(await findVideoChoices(wanted)).toBeNull();
   });
 });
 

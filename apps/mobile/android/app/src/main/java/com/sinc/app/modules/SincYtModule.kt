@@ -83,6 +83,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
 
   private companion object {
     const val LOG_TAG = "SincYt"
+    private const val QUICK_SOURCE_MARK = "#source="
     /**
      * Bump to force existing installs to rebuild their extracted engine tree
      * on next use (e.g. after the bundled lib set shrinks, so stale files
@@ -704,7 +705,14 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           resolvedJobTargets[jobId] = resolved
           resolved
         } else {
-          StreamInfo(rawTarget, "", 0L)
+          // The quick lookup names the upload behind its address after a "#".
+          val video = rawTarget.substringAfter(QUICK_SOURCE_MARK, "")
+          StreamInfo(
+            rawTarget.substringBefore(QUICK_SOURCE_MARK),
+            "",
+            0L,
+            if (video.isBlank()) "" else SincDownloadRules.sourceKey("https://youtu.be/$video"),
+          )
         }
         if (attemptStopped()) throw DownloadCancelledException("Download cancelled")
         Log.d(LOG_TAG, "download start jobId=$jobId resumePart=$resumePart target=${target.uri}")
@@ -2870,53 +2878,28 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     if (isDirectAudioFile(urlOrQuery)) {
       return downloadDirectResult(urlOrQuery, template, jobId, title, artist, album, artworkUrl)
     }
-    val base = listOf(
-      "--no-warnings",
-      "--no-playlist",
-    ) + youtubeClientArgs(urlOrQuery, "") + listOf(
-      // Prefer the m4a/aac stream: it retags losslessly (no transcode → the
-      // download finishes right after the transfer) and every music player
-      // reads mp4 metadata. The quality preference narrows that choice when
-      // the user asked for compatibility or the best available master.
-      "-f",
-      SincDownloadRules.audioFormatFor(quality),
-      "--concurrent-fragments",
-      "4",
-      "--http-chunk-size",
-      "2M",
-      "--retries",
-      "5",
-      "--fragment-retries",
-      "5",
-      "--socket-timeout",
-      "30",
-      "--newline",
-      // Structured progress is emitted on stdout. The old code only parsed
-      // human `[download] %` lines from stderr, where yt-dlp does not write
-      // them, so the UI bar stayed at 0% for the whole transfer.
-      "--progress-template",
-      "SINC_PROGRESS %(progress)j",
-      "--progress-delta",
-      "0.5",
-      "-o",
-      "${template.parentFile?.absolutePath.orEmpty()}/${template.name}.%(ext)s",
-      urlOrQuery,
-    )
-    val completed = run(
-        base,
-        // Mobile networks are slow (observed ~235KiB/s on-device); a 3-10MB
-        // track legitimately needs >2min, so the old 90s cap failed downloads.
-        // 15min instead of 10: a slow connection + Range-resume recovery
-        // (transient failures retry rather than kill the job).
-        downloadTimeoutMs,
-        downloadGate,
-        jobId,
-        onStdoutLine = { line -> onDownloadProgress(jobId, line) },
-        onStderrLine = { line -> onDownloadProgress(jobId, line) },
-      )
-      if (completed.code != 0) {
-        throw IllegalStateException(SincYtdlpError.describe(completed.stderr, completed.code))
+    val pieces = SincPieceDownload.sourceOf(urlOrQuery)
+    if (pieces != null) {
+      var lastBytes = 0L
+      var lastTime = System.currentTimeMillis()
+      SincPieceDownload.download(
+        pieces,
+        template,
+        stopped = { jobId != null && isStopped(jobId) },
+      ) { written ->
+        val now = System.currentTimeMillis()
+        if (jobId != null && now > lastTime) {
+          val speed = (written - lastBytes).coerceAtLeast(0) * 1000.0 / (now - lastTime)
+          lastBytes = written
+          lastTime = now
+          val percent = (written * 100 / pieces.length).toInt().coerceIn(0, 99)
+          SincDownloads.updateBytes(jobId, percent, written, pieces.length)
+          SincDownloads.emitYtProgress(jobId, percent, formatSpeedText(speed))
+        }
       }
+    } else {
+      downloadWithTool(urlOrQuery, template, jobId, quality)
+    }
       val raw = producedFile(template)
       if (raw == null || raw.length() == 0L) {
         throw IllegalStateException("Download failed: output file not found")
@@ -2999,6 +2982,56 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         SincAudioContainer.detectFormat(final).mimeType,
         duration,
       )
+  }
+
+  private fun downloadWithTool(urlOrQuery: String, template: File, jobId: String?, quality: String?) {
+    val base = listOf(
+      "--no-warnings",
+      "--no-playlist",
+    ) + youtubeClientArgs(urlOrQuery, "") + listOf(
+      // Prefer the m4a/aac stream: it retags losslessly (no transcode → the
+      // download finishes right after the transfer) and every music player
+      // reads mp4 metadata. The quality preference narrows that choice when
+      // the user asked for compatibility or the best available master.
+      "-f",
+      SincDownloadRules.audioFormatFor(quality),
+      "--concurrent-fragments",
+      "4",
+      "--http-chunk-size",
+      "2M",
+      "--retries",
+      "5",
+      "--fragment-retries",
+      "5",
+      "--socket-timeout",
+      "30",
+      "--newline",
+      // Structured progress is emitted on stdout. The old code only parsed
+      // human `[download] %` lines from stderr, where yt-dlp does not write
+      // them, so the UI bar stayed at 0% for the whole transfer.
+      "--progress-template",
+      "SINC_PROGRESS %(progress)j",
+      "--progress-delta",
+      "0.5",
+      "-o",
+      "${template.parentFile?.absolutePath.orEmpty()}/${template.name}.%(ext)s",
+      urlOrQuery,
+    )
+    val completed = run(
+        base,
+        // Mobile networks are slow (observed ~235KiB/s on-device); a 3-10MB
+        // track legitimately needs >2min, so the old 90s cap failed downloads.
+        // 15min instead of 10: a slow connection + Range-resume recovery
+        // (transient failures retry rather than kill the job).
+        downloadTimeoutMs,
+        downloadGate,
+        jobId,
+        onStdoutLine = { line -> onDownloadProgress(jobId, line) },
+        onStderrLine = { line -> onDownloadProgress(jobId, line) },
+      )
+      if (completed.code != 0) {
+        throw IllegalStateException(SincYtdlpError.describe(completed.stderr, completed.code))
+      }
   }
 
   /** The file yt-dlp actually wrote for `template`, ignoring partial fragments. */

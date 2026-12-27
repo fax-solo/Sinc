@@ -4,6 +4,7 @@
  * takes the upper part of the page instead: more of the picture, and sharper.
  */
 import type { CanvasFrame } from '../../features/display/displayPreferences';
+import type { Framing } from '../../services/canvas/canvasChoices';
 
 interface Size {
   width: number;
@@ -38,8 +39,39 @@ export function barShare(rows: number[]): number {
   return Math.min(top, bottom) / rows.length > MAX_BAR ? 0 : Math.min(top, bottom) / rows.length;
 }
 
-/** How much a covering video must grow until its bars lie outside the box. */
-export function zoomPastBars(box: Size, video: Size, bar: number): number {
-  const cover = (height: number) => Math.max(box.width / video.width, box.height / height);
-  return cover(video.height * (1 - 2 * bar)) / cover(video.height);
+/**
+ * Where a video lies in its box: it covers the box, keeps its own black bars
+ * outside, and shows the chosen part. SincCanvasView.kt does the same.
+ */
+export function placeVideo(
+  box: Size,
+  video: Size,
+  bar: number,
+  framing: Framing
+): Size & { left: number; top: number } {
+  const picture = video.height * (1 - 2 * bar);
+  const scale = Math.max(box.width / video.width, box.height / picture) * framing.zoom;
+  return {
+    width: video.width * scale,
+    height: video.height * scale,
+    left: -(video.width * scale - box.width) * framing.x,
+    top: -video.height * scale * bar - (picture * scale - box.height) * framing.y,
+  };
+}
+
+/** The framing after the picture was dragged by a finger. */
+export function dragFraming(
+  from: Framing,
+  moved: { x: number; y: number },
+  box: Size,
+  video: Size
+): Framing {
+  const placed = placeVideo(box, video, 0, from);
+  const along = (at: number, by: number, hidden: number) =>
+    hidden < 1 ? at : Math.min(1, Math.max(0, at - by / hidden));
+  return {
+    ...from,
+    x: along(from.x, moved.x, placed.width - box.width),
+    y: along(from.y, moved.y, placed.height - box.height),
+  };
 }

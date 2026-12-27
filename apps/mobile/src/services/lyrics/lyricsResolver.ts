@@ -1,17 +1,11 @@
 /**
- * Keyless-first lyrics resolution chain.
+ * Finds the best lyrics among several free sources.
  *
- * Providers are independent modules with their own timeouts and failure
- * semantics. The policy is explicit:
- *
- * 1. Prefer genuine word timing over line timing, and line timing over plain.
- * 2. Try the dependable line/plain sources (LRCLIB) first so something is
- *    always held, then the word-capable community sources (AMLL, then Spicy).
- * 3. Stop as soon as word-synced lyrics are held. On this client Spicy cannot
- *    run at all (no supported credential for a native app), so AMLL word timing
- *    is the best result available and skipping Spicy is not skipping a
- *    configured provider.
- * 4. Never replace a better held result with a worse one.
+ * 1. LRCLIB, AMLL and lrcmux are asked at the same time.
+ * 2. Word timing wins over line timing, and line timing over plain text.
+ * 3. When three of them have timing and one is off, that one is left out.
+ * 4. NetEase is asked only when none of them has timing, and lyrics.ovh only
+ *    when there are no lyrics at all.
  *
  * A total transport failure throws, so the store does not stamp a week-long
  * negative cache entry after a network blip.
@@ -20,10 +14,12 @@ import { type CanonicalTrack, type LyricLine, type TrackLyrics } from '@sinc/sha
 import { lrclib, parseLrc } from '../providers/lrclib';
 import { fetchAmllLyrics } from '../providers/amll';
 import { fetchSpicyLyrics } from '../providers/spicyLyrics';
+import { fetchLrcmuxLyrics } from '../providers/lrcmux';
 import { ProviderError, providerFetchJson } from '../providers/http';
 import { useLyricsSources } from './lyricsSources';
 import { pickBestLyricsCandidate } from './matchLyricsCandidate';
 import { lyricsQualityRank } from './lyricSync';
+import { mostAgreed, NOTICEABLE_MS, shiftLines, timingShift } from './lyricsTiming';
 import { INSTRUMENTAL_TEXT, isInstrumentalPlaceholder } from './instrumentalPlaceholder';
 
 const NETEASE_TIMEOUT_MS = 5_000;
@@ -57,8 +53,6 @@ interface ProviderAttempt {
 
 interface LyricsProvider {
   readonly name: string;
-  /** Providers that can produce word/syllable timing. */
-  readonly wordCapable?: boolean;
   fetch(track: CanonicalTrack): Promise<ProviderAttempt>;
 }
 
@@ -85,7 +79,6 @@ const lrclibProvider: LyricsProvider = {
 
 const amllProvider: LyricsProvider = {
   name: 'amll-ttml-db',
-  wordCapable: true,
   async fetch(track) {
     if (!useLyricsSources.getState().amllEnabled) return { lyrics: null, answered: false };
     const lyrics = await fetchAmllLyrics(track);
@@ -99,10 +92,20 @@ const amllProvider: LyricsProvider = {
  */
 const spicyProvider: LyricsProvider = {
   name: 'spicy-lyrics',
-  wordCapable: true,
   async fetch(track) {
     const lyrics = await fetchSpicyLyrics(track);
     return { lyrics, answered: lyrics != null };
+  },
+};
+
+const lrcmuxProvider: LyricsProvider = {
+  name: 'lrcmux',
+  async fetch(track) {
+    try {
+      return { lyrics: await fetchLrcmuxLyrics(track), answered: true };
+    } catch {
+      return { lyrics: null, answered: false };
+    }
   },
 };
 
@@ -207,58 +210,90 @@ const lyricsOvhProvider: LyricsProvider = {
   },
 };
 
-/**
- * Resolution order. LRCLIB first for a dependable fallback, then the
- * word-capable community sources, then line/plain-only sources.
- */
-const PROVIDERS: LyricsProvider[] = [
-  lrclibProvider,
-  amllProvider,
-  spicyProvider,
-  neteaseProvider,
-  lyricsOvhProvider,
-];
+/** Asked together. For equally good lyrics the earlier one wins. */
+const TOGETHER: LyricsProvider[] = [amllProvider, lrcmuxProvider, lrclibProvider, spicyProvider];
 
 /** The actual order, for documentation and tests (never a second list). */
-export const LYRICS_PROVIDER_ORDER = PROVIDERS.map((provider) => provider.name);
+export const LYRICS_PROVIDER_ORDER = [...TOGETHER, neteaseProvider, lyricsOvhProvider].map(
+  (provider) => provider.name
+);
+
+/** With timed lyrics in hand, a slow source may hold them up only this long. */
+const PATIENCE_MS = 3_000;
+/** Below this, another source with the same lines corrects the timing. */
+const TRUSTED = 0.9;
+
+/** Everything the sources answer before the patience runs out. */
+function askTogether(track: CanonicalTrack): Promise<ProviderAttempt[]> {
+  return new Promise((resolve) => {
+    const attempts: Array<ProviderAttempt | undefined> = TOGETHER.map(() => undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = () => {
+      if (timer) clearTimeout(timer);
+      resolve(attempts.map((attempt) => attempt ?? { lyrics: null, answered: false }));
+    };
+    TOGETHER.forEach((provider, index) => {
+      void provider
+        .fetch(track)
+        .catch((): ProviderAttempt => ({ lyrics: null, answered: false }))
+        .then((attempt) => {
+          attempts[index] = attempt;
+          if (attempts.every(Boolean)) finish();
+          else if (!timer && attempt.lyrics?.synced) timer = setTimeout(finish, PATIENCE_MS);
+        });
+    });
+  });
+}
+
+/** The best of what was found, without one whose timing the others contradict. */
+export function chooseLyrics(found: TrackLyrics[]): TrackLyrics | null {
+  const timed = found.filter((lyrics) => lyrics.synced);
+  let kept = found;
+  if (timed.length > 2) {
+    const agreed = timed[mostAgreed(timed.map((lyrics) => lyrics.lines))];
+    kept = timed.filter(
+      (lyrics) =>
+        lyrics === agreed ||
+        Math.abs(timingShift(agreed?.lines ?? [], lyrics.lines) ?? 0) <= NOTICEABLE_MS
+    );
+  }
+  const best = kept.reduce<TrackLyrics | null>(preferLyrics, null);
+  if (best?.synced && best.confidence !== undefined && best.confidence < TRUSTED) {
+    const other = kept.find((lyrics) => lyrics !== best && lyrics.synced);
+    const shift = other ? timingShift(best.lines, other.lines) : null;
+    if (shift && Math.abs(shift) > NOTICEABLE_MS) {
+      return { ...best, lines: shiftLines(best.lines, shift) };
+    }
+  }
+  return best;
+}
 
 /**
  * Best available lyrics for a track, or null when nothing definitive is known.
  * Prefers genuine word timing, then synced lines, then plain text.
  */
 export async function resolveLyrics(track: CanonicalTrack): Promise<TrackLyrics | null> {
-  let best: TrackLyrics | null = null;
-  // An empty result is a proven miss, not lyrics: later sources still get asked.
-  let miss: TrackLyrics | null = null;
-  let answered = false;
+  const attempts = await askTogether(track);
+  const found = attempts.flatMap((attempt) => attempt.lyrics ?? []);
+  let best = chooseLyrics(found.filter((lyrics) => lyricsQualityRank(lyrics) > 0));
+  let answered = attempts.some((attempt) => attempt.answered);
 
-  for (const provider of PROVIDERS) {
-    // Plain-text providers add nothing once any lyrics are held.
-    if (provider === lyricsOvhProvider && best) break;
-    const attempt = await provider.fetch(track);
-    answered = answered || attempt.answered;
-    if (!attempt.lyrics) continue;
-    if (lyricsQualityRank(attempt.lyrics) === 0) {
-      miss ??= attempt.lyrics;
-      continue;
-    }
+  if (lyricsQualityRank(best) < 2) {
+    const attempt = await neteaseProvider.fetch(track);
+    answered ||= attempt.answered;
     best = preferLyrics(best, attempt.lyrics);
-    // Word timing is the best result any provider can return: stop.
-    if (lyricsQualityRank(best) >= 3) return best;
-    // A line-synced result keeps the loop going only while a later provider
-    // could still return word timing.
-    if (lyricsQualityRank(best) >= 2 && !provider.wordCapable) {
-      const remainingWordCapable = PROVIDERS.slice(PROVIDERS.indexOf(provider) + 1).some(
-        (next) => next.wordCapable
-      );
-      if (!remainingWordCapable) return best;
-    }
   }
-
+  if (!best) {
+    const attempt = await lyricsOvhProvider.fetch(track);
+    answered ||= attempt.answered;
+    best = attempt.lyrics;
+  }
   if (best) return best;
 
   // Nothing answered: a transport problem, not a proven miss. Throwing keeps
   // the store from silencing the track for a week.
   if (!answered) throw new Error('Lyrics providers are unreachable');
-  return miss;
+  // An empty result is a proven miss only when the big sources all answered.
+  const proven = attempts[TOGETHER.indexOf(lrcmuxProvider)]?.answered;
+  return (proven && found[0]) || null;
 }

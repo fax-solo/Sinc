@@ -299,6 +299,14 @@ export function SongMenuHost() {
                 }}
               />
             ) : null}
+            <SheetRow
+              icon="film-outline"
+              label="Choose Canvas"
+              onPress={() => {
+                close();
+                navigateTo('CanvasChooser', { track });
+              }}
+            />
             {isDownloaded ? (
               <SheetRow
                 icon="trash-outline"

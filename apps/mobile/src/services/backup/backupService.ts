@@ -1,3 +1,4 @@
+import { useCanvasChoices } from '../canvas/canvasChoices';
 import { create } from 'zustand';
 import { AppState, type AppStateStatus } from 'react-native';
 import { nativeBridge } from '../native';
@@ -182,6 +183,7 @@ export function buildBackupPayload(
       offsets: lyricsState.offsets ?? {},
       misses: storage.getObject<Record<string, number>>(STORAGE_KEYS.LYRICS_MISSES) ?? {},
     },
+    canvasChoices: useCanvasChoices.getState().choices,
     preferences: {
       notifications: {
         updates: preferencesState.notifications?.updates ?? true,
@@ -451,6 +453,8 @@ export async function restoreFromBackup(
     // 1. Reconnect downloads. App storage is wiped on uninstall, so an old
     // private path never proves that a file still exists. Songs survive through
     // their published copy; the ones that are gone are downloaded again.
+    // The name of a Canvas file depends on what was chosen for its song.
+    useCanvasChoices.getState().restore(payload.canvasChoices);
     const files = await scanRestoreFiles();
     const restoredDownloads = normalizePersistedDownloads(
       restoreDownloadRecords(payload.downloads, useDownloadsStore.getState().downloads, files)

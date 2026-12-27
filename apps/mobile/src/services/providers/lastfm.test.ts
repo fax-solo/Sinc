@@ -17,7 +17,8 @@ describe('lastfm provider', () => {
           playcount: '240000000',
         },
         bio: {
-          summary: 'Coldplay are a British rock band formed in London in 1997. <a href="https://www.last.fm/music/Coldplay">Read more on Last.fm</a>',
+          summary:
+            'Coldplay are a British rock band formed in London in 1997. <a href="https://www.last.fm/music/Coldplay">Read more on Last.fm</a>',
         },
         tags: {
           tag: [{ name: 'rock' }, { name: 'alternative' }],

@@ -2,7 +2,8 @@
 import { useEffect, useRef } from 'react';
 import { View } from 'react-native';
 import type { CanvasVideoProps } from './CanvasVideo';
-import { barShare, zoomPastBars } from './canvasFrame';
+import { CENTERED } from '../../services/canvas/canvasChoices';
+import { barShare, placeVideo } from './canvasFrame';
 
 export function canvasViewAvailable(): boolean {
   return true;
@@ -76,7 +77,12 @@ function takeVideo(uri: string): HTMLVideoElement {
   video.loop = true;
   video.playsInline = true;
   video.preload = 'auto';
-  Object.assign(video.style, { width: '100%', height: '100%', objectFit: 'cover' });
+  Object.assign(video.style, {
+    position: 'absolute',
+    width: '100%',
+    height: '100%',
+    objectFit: 'cover',
+  });
   if (end !== null) {
     video.addEventListener('timeupdate', () => {
       if (video.currentTime >= end) video.currentTime = start;
@@ -99,10 +105,23 @@ function restVideo(uri: string, video: HTMLVideoElement): void {
   dropped?.load();
 }
 
-export function CanvasVideo({ uri, active, style, onReady, onError }: CanvasVideoProps) {
+export function CanvasVideo({
+  uri,
+  active,
+  framing = CENTERED,
+  style,
+  onReady,
+  onError,
+}: CanvasVideoProps) {
   const box = useRef<View>(null);
   const shown = useRef<HTMLVideoElement | null>(null);
   const playing = useRef(active);
+  const part = useRef(framing);
+  const refit = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    part.current = framing;
+    refit.current();
+  }, [framing]);
   const report = useRef({ onReady, onError });
   useEffect(() => {
     report.current = { onReady, onError };
@@ -124,9 +143,13 @@ export function CanvasVideo({ uri, active, style, onReady, onError }: CanvasVide
       const bar = size.width && size.height ? barsOf(video) : 0;
       const fit = () => {
         const box = { width: parent.clientWidth, height: parent.clientHeight };
-        const zoom = bar && box.width && box.height ? zoomPastBars(box, size, bar) : 1;
-        video.style.transform = `scale(${zoom})`;
+        if (!size.width || !size.height || !box.width || !box.height) return;
+        const placed = placeVideo(box, size, bar, part.current);
+        for (const side of ['left', 'top', 'width', 'height'] as const) {
+          video.style[side] = `${placed[side]}px`;
+        }
       };
+      refit.current = fit;
       parent.style.overflow = 'hidden';
       resized = new ResizeObserver(fit);
       resized.observe(parent);
@@ -165,6 +188,7 @@ export function CanvasVideo({ uri, active, style, onReady, onError }: CanvasVide
       for (const event of LOADING_EVENTS) video.removeEventListener(event, check);
       video.removeEventListener('error', failed);
       shown.current = null;
+      refit.current = () => undefined;
       restVideo(uri, video);
     };
   }, [uri]);

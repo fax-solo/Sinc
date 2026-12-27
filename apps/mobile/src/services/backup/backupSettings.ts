@@ -39,6 +39,7 @@ const ALLOWED = {
     artworkQuality: ['saver', 'standard', 'best'],
     canvasQuality: ['auto', 480, 720, 1080],
     canvasFrame: ['wide', 'full'],
+    canvasLength: [12, 20, 30],
   },
 } as const;
 

@@ -43,6 +43,10 @@ class SincCanvasView(private val reactContext: ReactContext) : FrameLayout(react
   private var bar = 0f
   private var barKnown = true
   private var firstFrame = false
+  /** The part to show: 0 is the left or upper edge, 1 the other one. */
+  private var focusX = 0.5f
+  private var focusY = 0.5f
+  private var zoom = 1f
 
   init {
     textureView.alpha = 0f
@@ -79,6 +83,13 @@ class SincCanvasView(private val reactContext: ReactContext) : FrameLayout(react
     )
     current.prepare()
     updatePlayback()
+  }
+
+  fun setFraming(x: Float, y: Float, closer: Float) {
+    focusX = x.coerceIn(0f, 1f)
+    focusY = y.coerceIn(0f, 1f)
+    zoom = closer.coerceIn(1f, 4f)
+    applyVideoTransform()
   }
 
   fun setActive(value: Boolean) {
@@ -154,7 +165,7 @@ class SincCanvasView(private val reactContext: ReactContext) : FrameLayout(react
   }
 
   /**
-   * Center-crop the video into the view instead of stretching it: a portrait
+   * Crop the video into the view instead of stretching it: a portrait
    * Canvas behind a landscape lyrics screen must not be distorted. Black bars
    * of the video itself end up outside the view.
    */
@@ -163,13 +174,13 @@ class SincCanvasView(private val reactContext: ReactContext) : FrameLayout(react
     val viewWidth = width.toFloat()
     val viewHeight = height.toFloat()
     if (viewWidth <= 0f || viewHeight <= 0f) return
-    val cover = maxOf(viewWidth / videoWidth, viewHeight / (videoHeight * (1f - 2f * bar)))
+    val picture = videoHeight * (1f - 2f * bar)
+    val scale = maxOf(viewWidth / videoWidth, viewHeight / picture) * zoom
     val matrix = Matrix()
-    matrix.setScale(
-      cover * videoWidth / viewWidth,
-      cover * videoHeight / viewHeight,
-      viewWidth / 2f,
-      viewHeight / 2f,
+    matrix.setScale(scale * videoWidth / viewWidth, scale * videoHeight / viewHeight)
+    matrix.postTranslate(
+      -(scale * videoWidth - viewWidth) * focusX,
+      -scale * videoHeight * bar - (scale * picture - viewHeight) * focusY,
     )
     textureView.setTransform(matrix)
   }

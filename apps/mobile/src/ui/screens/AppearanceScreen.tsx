@@ -18,6 +18,7 @@ import {
   canvasLines,
   useDisplayPreferences,
   type CanvasFrame,
+  type CanvasLength,
   type CanvasQuality,
 } from '../../features/display/displayPreferences';
 import type { ArtworkQuality } from '../../api/artwork';
@@ -42,6 +43,8 @@ const CANVAS_QUALITIES: Array<{ value: CanvasQuality; label: string }> = [
   { value: 1080, label: '1080p' },
 ];
 
+const CANVAS_LENGTHS: CanvasLength[] = [12, 20, 30];
+
 const CANVAS_FRAMES: Array<{ value: CanvasFrame; label: string }> = [
   { value: 'wide', label: 'Wide picture' },
   { value: 'full', label: 'Full screen' },
@@ -60,6 +63,8 @@ export function AppearanceScreen() {
   const canvasQuality = useDisplayPreferences((state) => state.canvasQuality);
   const canvasFrame = useDisplayPreferences((state) => state.canvasFrame);
   const setCanvasFrame = useDisplayPreferences((state) => state.setCanvasFrame);
+  const canvasLength = useDisplayPreferences((state) => state.canvasLength);
+  const setCanvasLength = useDisplayPreferences((state) => state.setCanvasLength);
   const chooseCanvasQuality = (value: CanvasQuality) => {
     if (value === canvasQuality) return;
     const before = canvasLines(canvasQuality, display);
@@ -235,6 +240,28 @@ export function AppearanceScreen() {
               label={option.label}
               active={canvasQuality === option.value}
               onPress={() => chooseCanvasQuality(option.value)}
+            />
+          ))}
+        </View>
+      </SettingsGroup>
+
+      <SettingsGroup
+        title="Canvas length"
+        order={5}
+        plain
+        note="How long the clip plays before it starts over. A longer one uses more data and storage. Downloaded songs keep the Canvas they were saved with."
+      >
+        <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', gap: spacing.xs }}>
+          {CANVAS_LENGTHS.map((seconds) => (
+            <FilterChip
+              key={seconds}
+              label={`${seconds} seconds`}
+              active={canvasLength === seconds}
+              onPress={() => {
+                if (seconds === canvasLength) return;
+                setCanvasLength(seconds);
+                void renewClips();
+              }}
             />
           ))}
         </View>

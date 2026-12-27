@@ -293,7 +293,9 @@ object SincTrackMatch {
     // compilation whose title matches (title 100 + artist 25 clears the bar).
     val eligible = if (durationMs != null && durationMs > 0) {
       candidates.filter { c ->
-        c.durationMs <= 0 || c.durationMs.toDouble() / durationMs in 0.45..2.2
+        c.durationMs <= 0 ||
+          (strict && SincDownloadRules.isPlausibleLength(c.durationMs, durationMs, strict = true)) ||
+          (!strict && c.durationMs.toDouble() / durationMs in 0.45..2.2)
       }
     } else {
       candidates

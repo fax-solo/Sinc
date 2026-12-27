@@ -19,7 +19,9 @@ import {
   artworkFallbackMode,
 } from '../../../services/lyrics/lyricsPreferences';
 import { useLightEffects } from '../../../hooks/useLightEffects';
+import type { Framing } from '../../../services/canvas/canvasChoices';
 import { CanvasLayer } from '../../canvas/CanvasLayer';
+import { MovingCover } from '../../canvas/MovingCover';
 import { usePageSize } from '../../../hooks/usePageSize';
 
 export interface LyricsBackdropProps {
@@ -33,6 +35,9 @@ export interface LyricsBackdropProps {
   canvasUri?: string | null;
   /** The Canvas moves with the music and rests when it is paused. */
   canvasPlaying?: boolean;
+  canvasFraming?: Framing;
+  /** The song has no video: its cover moves instead. */
+  movingCover?: boolean;
   /** Cinematic navy treatment used by the two-column lyrics experience. */
   cinematic?: boolean;
   onCanvasError?: (message?: string) => void;
@@ -56,6 +61,8 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
   active = true,
   canvasUri = null,
   canvasPlaying = false,
+  canvasFraming,
+  movingCover = false,
   cinematic = false,
   onCanvasError = noop,
   onCanvasShowing,
@@ -242,10 +249,26 @@ export const LyricsBackdrop = memo(function LyricsBackdrop({
         style={StyleSheet.absoluteFillObject}
       />
 
+      {movingCover && artworkUrl ? (
+        <MovingCover
+          key={artworkUrl}
+          uri={artworkUrl}
+          playing={active && canvasPlaying}
+          ground={cinematic ? '#02050B' : '#040706'}
+        >
+          <LinearGradient
+            colors={CANVAS_SHADE}
+            locations={CANVAS_SHADE_AT}
+            style={StyleSheet.absoluteFillObject}
+          />
+        </MovingCover>
+      ) : null}
+
       {/* Above the artwork's tint and shade: a Canvas brings its own colors. */}
       <CanvasLayer
         uri={canvasUri}
         playing={canvasPlaying}
+        framing={canvasFraming}
         onError={onCanvasError}
         onShowing={onCanvasShowing}
         ground={cinematic ? '#02050B' : '#040706'}

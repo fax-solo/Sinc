@@ -54,6 +54,7 @@ import {
   type LocalDownloadSource,
 } from '../providers/download-source';
 import { resolvePreviewUrl } from '../providers/preview';
+import { forgetMatch, resolveDirect } from '../providers/ytmusic';
 import { useProfileStore } from '../../features/profile/profileStore';
 import { validateDownloadDuration } from './downloadValidation';
 import { variantIdentityKey } from './trackVariant';
@@ -927,6 +928,39 @@ const rejectedDirectUrls = new Map<string, Set<string>>();
 
 /** Cache-aware miss wrapper: a track with no direct source must not re-probe
  * for 20 minutes — retries and re-taps go straight to the yt-dlp engine. */
+const QUICK_LOOKUP_TIMEOUT_MS = 15_000;
+const SOUND_OF_TIER: Record<string, 'best' | 'small' | undefined> = {
+  '128': 'small',
+  '320': 'best',
+  lossless: 'best',
+};
+
+/**
+ * The song on YouTube Music, found in about a second. Null means "ask the
+ * tool": the lookup only answers when it is certain of the recording.
+ */
+async function findQuickSource(
+  track: CanonicalTrack,
+  sound?: 'best' | 'small'
+): Promise<{ address: string } | null> {
+  // An Audius song has its own file.
+  if (track.providerIds.audiusPublicId) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), QUICK_LOOKUP_TIMEOUT_MS);
+  try {
+    const source = await resolveDirect(track, controller.signal, { videos: true, sound });
+    // Native reads the upload after the mark, to avoid it if it proves wrong.
+    return { address: source.videoId ? `${source.uri}#source=${source.videoId}` : source.uri };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** How long the free archives may hold up a song that the tool can find. */
+const DIRECT_PATIENCE_MS = 2_500;
+
 export async function findDirectSource(
   track: CanonicalTrack,
   excludeUrls?: ReadonlySet<string>,
@@ -1491,6 +1525,7 @@ export const useDownloadsStore = create<DownloadsState>()(
           // which re-searches with a fresh candidate.
           let skipDirectAfterFingerprint = false;
           let directSourceRejected = false;
+          let quickSourceRejected = false;
 
           // Keep the automatic-retry budget across a pause/restart, but a
           // manual retry of a hard-failed row starts a fresh budget. A
@@ -1652,9 +1687,6 @@ export const useDownloadsStore = create<DownloadsState>()(
               });
               return;
             }
-            // Fast path: resolve the preview URL and direct licensed source in
-            // parallel instead of blocking direct/yt-dlp resolution on a serial
-            // preview lookup RTT.
             const cachedEntry = resumeNext ? directJobSources.get(jobId) : undefined;
             const cachedDirect =
               cachedEntry && Date.now() - cachedEntry.at < DIRECT_SOURCE_TTL_MS
@@ -1665,21 +1697,105 @@ export const useDownloadsStore = create<DownloadsState>()(
             // abort a track whose own license permits the engine; keep the
             // specific reason for the final error instead.
             const directPermissionRef: { error?: DownloadPermissionError } = {};
-            const [, direct] = await Promise.all([
+            // The on-device engine is not a license, but an unknown (undeclared)
+            // permission must not block an individual download, only an explicit
+            // denial (all rights reserved / license-restricted) of this track.
+            const enginePermission = permissionFromTrackMetadata(track);
+            const engineDenied =
+              enginePermission.state === 'not_permitted' ||
+              enginePermission.state === 'verified_restricted';
+            const engineAllowed = allowEngine && !engineDenied && nativeBridge.yt.available();
+
+            const runEngine = async (address: string | null): Promise<void> => {
+              const query = `${track.artists[0]?.name ?? 'unknown'} - ${searchTitle(track.title)}`;
+              const result = await nativeBridge.yt.download(
+                jobId,
+                query,
+                safeFileName(track),
+                track.durationMs > 0 ? track.durationMs : null,
+                address,
+                track.title,
+                resumeNext,
+                track.artists[0]?.name ?? null,
+                track.album?.title ?? null,
+                coverForSystem(track.artworkUrl, 1000) ?? null,
+                publicFileName(track),
+                previewUrl,
+                nativeQualityFor(qualityTier),
+                useProfileStore.getState().downloadFolder,
+                enginePermission.state,
+                enginePermission.license ?? null
+              );
+              if (launchToken.get(jobId) !== token) return;
+              if (!result) {
+                throw new Error('No downloadable source was found for this track');
+              }
+              waitingForConnection.delete(jobId);
+              completeRecord(jobId, {
+                localUri: result.localUri,
+                sizeBytes: result.sizeBytes ?? 0,
+                provider: recordByJobId(jobId)?.provider ?? 'youtube',
+                verificationStatus: result.verificationStatus ?? 'unverified',
+                verificationReason: verificationReasonOf(
+                  result.verificationStatus,
+                  result.verificationReason
+                ),
+                publishedName: result.publishedName ?? publicFileName(track),
+                publishedUri: result.publishedUri,
+                permission: enginePermission,
+              });
+            };
+
+            // Most songs are found and fetched within seconds this way.
+            const [, quick] = await Promise.all([
               ensurePreview(),
+              engineAllowed && !quickSourceRejected && !cachedDirect
+                ? findQuickSource(track, SOUND_OF_TIER[nativeQualityFor(qualityTier)])
+                : null,
+            ]);
+            if (stopped()) throw new Error('Download stopped');
+            if (quick) {
+              upsert(jobId, {
+                phase: 'source',
+                progress: 10,
+                provider: 'youtube',
+                error: undefined,
+              });
+              try {
+                await runEngine(quick.address);
+              } catch (err) {
+                if (isRejectedSourceError(err)) {
+                  quickSourceRejected = true;
+                  forgetMatch(track.id);
+                }
+                throw err;
+              }
+              return;
+            }
+
+            const lookup: Promise<LocalDownloadSource | null> =
               skipDirectAfterFingerprint || directSourceRejected
                 ? Promise.resolve(null)
-                : (cachedDirect ??
-                  findDirectSource(track, rejectedDirectUrls.get(jobId), qualityTier).catch(
-                    (err) => {
-                      if (err instanceof DownloadPermissionError) {
-                        directPermissionRef.error = err;
-                        return null;
+                : cachedDirect
+                  ? Promise.resolve(cachedDirect)
+                  : findDirectSource(track, rejectedDirectUrls.get(jobId), qualityTier).catch(
+                      (err) => {
+                        if (err instanceof DownloadPermissionError) {
+                          directPermissionRef.error = err;
+                          return null;
+                        }
+                        // The tool does not need the archives.
+                        if (engineAllowed) return null;
+                        throw err;
                       }
-                      throw err;
-                    }
-                  )),
-            ]);
+                    );
+            const inTime = engineAllowed
+              ? await Promise.race([
+                  lookup.then((source) => ({ source })),
+                  sleep(DIRECT_PATIENCE_MS).then(() => null),
+                ])
+              : { source: await lookup };
+            const direct = inTime?.source ?? null;
             if (stopped()) throw new Error('Download stopped');
             if (direct && !cachedDirect) {
               directJobSources.set(jobId, { source: direct, at: Date.now() });
@@ -1833,20 +1949,9 @@ export const useDownloadsStore = create<DownloadsState>()(
                   : 'No authorized direct source is available. Bulk downloads do not use the on-device engine; open this song to download it individually.'
               );
             }
-            // The on-device engine is not a license, but an unknown (undeclared)
-            // permission must not block an individual yt-dlp download — only an
-            // explicit denial (all rights reserved / license-restricted) does.
-            // Direct-source permission denials with an unknown state likewise
-            // fall through here instead of short-circuiting the engine tier.
-            const enginePermission = permissionFromTrackMetadata(track);
-            const explicitlyDenied =
-              enginePermission.state === 'not_permitted' ||
-              enginePermission.state === 'verified_restricted';
-            const directExplicitlyDenied =
-              directPermissionRef.error &&
-              (directPermissionRef.error.permission.state === 'not_permitted' ||
-                directPermissionRef.error.permission.state === 'verified_restricted');
-            if (explicitlyDenied || directExplicitlyDenied) {
+            // A denied copy elsewhere says nothing about the engine's; only the
+            // track's own license does.
+            if (engineDenied) {
               throw directPermissionRef.error ?? new DownloadPermissionError(enginePermission);
             }
             if (!nativeBridge.yt.available()) {
@@ -1863,43 +1968,19 @@ export const useDownloadsStore = create<DownloadsState>()(
               error:
                 'No licensed source found — using the on-device engine for this individual download…',
             });
-            const query = `${track.artists[0]?.name ?? 'unknown'} - ${searchTitle(track.title)}`;
-            const result = await nativeBridge.yt.download(
-              jobId,
-              query,
-              safeFileName(track),
-              track.durationMs > 0 ? track.durationMs : null,
-              null,
-              track.title,
-              resumeNext,
-              track.artists[0]?.name ?? null,
-              track.album?.title ?? null,
-              coverForSystem(track.artworkUrl, 1000) ?? null,
-              publicFileName(track),
-              previewUrl,
-              nativeQualityFor(qualityTier),
-              useProfileStore.getState().downloadFolder,
-              enginePermission.state,
-              enginePermission.license ?? null
-            );
-            if (launchToken.get(jobId) !== token) return;
-            if (!result) {
-              throw new Error('No downloadable source was found for this track');
+            try {
+              await runEngine(null);
+            } catch (err) {
+              // The archives had not answered in time; now they are the last hope.
+              const late =
+                inTime || isTransientDownloadError(err) || isRejectedSourceError(err)
+                  ? null
+                  : await lookup.catch(() => null);
+              if (!late || stopped()) throw err;
+              directJobSources.set(jobId, { source: late, at: Date.now() });
+              resumeNext = true;
+              await attempt();
             }
-            waitingForConnection.delete(jobId);
-            completeRecord(jobId, {
-              localUri: result.localUri,
-              sizeBytes: result.sizeBytes ?? 0,
-              provider: recordByJobId(jobId)?.provider ?? 'youtube',
-              verificationStatus: result.verificationStatus ?? 'unverified',
-              verificationReason: verificationReasonOf(
-                result.verificationStatus,
-                result.verificationReason
-              ),
-              publishedName: result.publishedName ?? publicFileName(track),
-              publishedUri: result.publishedUri,
-              permission: enginePermission,
-            });
           };
 
           const run = async (): Promise<void> => {

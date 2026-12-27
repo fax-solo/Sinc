@@ -7,6 +7,7 @@ import { useLockStore } from '../../features/lock/lockStore';
 import { MainTabs } from './MainTabs';
 import { PlayerScreen } from '../../ui/screens/PlayerScreen';
 import { LyricsScreen } from '../../ui/screens/LyricsScreen';
+import { CanvasChooserScreen } from '../../ui/screens/CanvasChooserScreen';
 import { QueueScreen } from '../../ui/screens/QueueScreen';
 import { AlbumScreen } from '../../ui/screens/AlbumScreen';
 import { ArtistHubScreen } from '../../ui/screens/ArtistHubScreen';
@@ -91,6 +92,7 @@ export function RootNavigator() {
               options={{ animation: 'slide_from_bottom' }}
             />
             <Stack.Screen name="Lyrics" component={LyricsScreen} />
+            <Stack.Screen name="CanvasChooser" component={CanvasChooserScreen} />
             <Stack.Screen name="Queue" component={QueueScreen} />
             <Stack.Screen name="Album" component={AlbumScreen} />
             <Stack.Screen name="Artist" component={ArtistHubScreen} />

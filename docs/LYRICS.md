@@ -74,15 +74,17 @@ The manual offset is applied as `position + offset` for display and
 | Provider            | Timing           | Access                     | Notes                                                           |
 | ------------------- | ---------------- | -------------------------- | --------------------------------------------------------------- |
 | LRCLIB              | line, plain      | free, no key               | Enhanced LRC word stamps are preserved when present.            |
+| lrcmux              | word, line       | free, no key               | Combines several sources; needs a User-Agent naming the app.    |
 | AMLL TTML DB        | word (TTML)      | free, no key               | Exact Spotify/Apple Music id; CC0 community database.           |
 | Spicy Lyrics        | word/line/static | user's own API key         | Optional; attribution (provider, uploader, maker) is displayed. |
 | NetEase Cloud Music | line             | unofficial public endpoint | Kept as a synced fallback.                                      |
 | lyrics.ovh          | plain            | free, no key               | Last resort.                                                    |
 
-Resolution prefers word timing, then synced lines, then plain text. LRCLIB
-runs first because it is fast and dependable; AMLL and Spicy are still checked
-when LRCLIB only has a line-synced result, and the line result is kept if they
-have nothing.
+Resolution prefers word timing, then synced lines, then plain text. AMLL,
+lrcmux, LRCLIB and Spicy are asked together. Their timings are compared with
+each other: the odd one out is dropped, and a less trusted one is moved to match.
+NetEase is asked only when none of them has timing, lyrics.ovh only when nothing
+was found.
 
 ### AMLL TTML DB
 

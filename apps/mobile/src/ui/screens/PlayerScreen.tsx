@@ -235,6 +235,7 @@ export function PlayerScreen() {
       <CanvasLayer
         uri={canvasWanted ? canvas.uri : null}
         playing={canvas.playing}
+        framing={canvas.framing}
         onError={canvas.handleError}
         onShowing={setCanvasShowing}
         ground={colors.background}

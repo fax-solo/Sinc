@@ -25,6 +25,7 @@ import { parseTimedLyrics } from './importLyrics';
 import { resolveLyrics } from './lyricsResolver';
 import { useLyricsSources } from './lyricsSources';
 import { lyricsQualityRank } from './lyricSync';
+import { NOTICEABLE_MS, timingShift } from './lyricsTiming';
 import { INSTRUMENTAL_TEXT, isInstrumentalPlaceholder } from './instrumentalPlaceholder';
 
 export const SYNC_STEP_MS = 250;
@@ -45,7 +46,8 @@ interface LyricsState {
   getCached: (trackId: string) => TrackLyrics | null;
   getOffset: (trackId: string) => number;
   /** Resolves (and caches) lyrics for a track, refreshing stale lower-quality entries. */
-  loadLyrics: (track: CanonicalTrack) => Promise<TrackLyrics | null>;
+  /** `lengthMs` is the length of the audio that really plays, once it is known. */
+  loadLyrics: (track: CanonicalTrack, lengthMs?: number) => Promise<TrackLyrics | null>;
   /**
    * Sequences low-priority warm-ups (queue-ahead) so several future tracks
    * never flood a weak link at once; skips anything already cached/served.
@@ -239,6 +241,8 @@ export interface LyricsRefreshStamp {
   /** Source-configuration revision at that time. */
   revision: number;
   outcome: 'ok' | 'failed';
+  /** The song length the lyrics were chosen for, when the catalog's was wrong. */
+  lengthMs?: number;
 }
 
 function readMisses(): Record<string, number> {
@@ -410,6 +414,22 @@ function bumpLoadGeneration(trackId: string): number {
   return next;
 }
 
+/** Raised when the lookup got better, so that saved lyrics are checked once more. */
+const LOOKUP_RULES = 1_000;
+/** A gap in length that can put the timing off. */
+const LENGTH_GAP_MS = 2_500;
+/** Anything shorter is a preview, which says nothing about the song. */
+const MIN_LENGTH_MS = 45_000;
+
+/** The user's correction was made for the old lyrics: keep what they heard as right. */
+function carriedOffset(old: TrackLyrics | null, fresh: TrackLyrics, offset: number): number {
+  if (!offset || !old?.synced || !fresh.synced) return offset;
+  const shift = timingShift(old.lines, fresh.lines);
+  if (shift === null) return offset;
+  const next = offset + shift;
+  return Math.abs(next) < NOTICEABLE_MS ? 0 : next;
+}
+
 export const useLyricsStore = create<LyricsState>()((set, get) => ({
   cache: readCache(),
   loading: {},
@@ -419,26 +439,38 @@ export const useLyricsStore = create<LyricsState>()((set, get) => ({
 
   getOffset: (trackId) => get().offsets[trackId] ?? 0,
 
-  loadLyrics: async (track) => {
+  loadLyrics: async (track, realLengthMs) => {
     const existing = get().cache[track.id] ?? null;
-    const revision = useLyricsSources.getState().revision;
+    const revision = useLyricsSources.getState().revision + LOOKUP_RULES;
     const now = Date.now();
-    const refreshable = shouldRefreshLyrics({
-      existing,
-      missAt: readMisses()[track.id],
-      stamp: readRefreshStamps()[track.id],
-      revision,
-      now,
-    });
+    const stamp = readRefreshStamps()[track.id];
+    const knownLength = stamp?.lengthMs ?? track.durationMs;
+    const otherLength =
+      realLengthMs !== undefined &&
+      realLengthMs >= MIN_LENGTH_MS &&
+      knownLength > 0 &&
+      Math.abs(realLengthMs - knownLength) > LENGTH_GAP_MS &&
+      !isProtectedLyrics(existing);
+    const refreshable =
+      otherLength ||
+      shouldRefreshLyrics({
+        existing,
+        missAt: readMisses()[track.id],
+        stamp,
+        revision,
+        now,
+      });
     if (!refreshable) return existing;
     // A refresh is already running: keep the cached lyrics (never return null
     // and make the screen think the track has none).
     if (get().loading[track.id]) return existing;
 
+    const lengthMs = otherLength ? realLengthMs : stamp?.lengthMs;
+    const known = lengthMs ? { lengthMs } : {};
     const generation = loadGenerations[track.id] ?? 0;
     set({ loading: { ...get().loading, [track.id]: true } });
     try {
-      const resolved = await resolveLyrics(track);
+      const resolved = await resolveLyrics(lengthMs ? { ...track, durationMs: lengthMs } : track);
       const incoming = resolved ? sanitizeLyrics(resolved, track.id) : null;
 
       // The user cleared or imported lyrics while this request was in flight.
@@ -450,7 +482,16 @@ export const useLyricsStore = create<LyricsState>()((set, get) => ({
       const incomingRank = lyricsQualityRank(incoming);
       const latestRank = lyricsQualityRank(latest);
 
-      if (incoming && incomingRank > latestRank) {
+      // Line timing may also be replaced by better line timing.
+      const better =
+        incomingRank > latestRank ||
+        (incomingRank === latestRank &&
+          incomingRank >= 2 &&
+          (otherLength || stamp?.revision !== revision));
+      if (incoming && better) {
+        const offset = get().getOffset(track.id);
+        const carried = carriedOffset(latest, incoming, offset);
+        if (carried !== offset) get().setSyncOffset(track.id, carried);
         const nextCache = boundedCache({ ...get().cache, [track.id]: incoming });
         set({ cache: nextCache });
         storage.setObject(STORAGE_KEYS.LYRICS, nextCache);
@@ -461,6 +502,7 @@ export const useLyricsStore = create<LyricsState>()((set, get) => ({
         }
         writeRefreshStamp(track.id, {
           at: now,
+          ...known,
           rank: incomingRank,
           revision,
           outcome: 'ok',
@@ -474,6 +516,7 @@ export const useLyricsStore = create<LyricsState>()((set, get) => ({
         // same lower-quality answer is not requested on every screen open.
         writeRefreshStamp(track.id, {
           at: now,
+          ...known,
           rank: latestRank,
           revision,
           outcome: 'ok',
@@ -490,7 +533,7 @@ export const useLyricsStore = create<LyricsState>()((set, get) => ({
         const misses = readMisses();
         misses[track.id] = now;
         storage.setObject(STORAGE_KEYS.LYRICS_MISSES, misses);
-        writeRefreshStamp(track.id, { at: now, rank: 0, revision, outcome: 'ok' });
+        writeRefreshStamp(track.id, { ...known, at: now, rank: 0, revision, outcome: 'ok' });
         trackAnalytics('lyrics:missed', track.id);
         return incoming;
       }
@@ -503,6 +546,7 @@ export const useLyricsStore = create<LyricsState>()((set, get) => ({
       // instead of the week-long negative cache.
       writeRefreshStamp(track.id, {
         at: now,
+        ...known,
         rank: lyricsQualityRank(get().cache[track.id] ?? existing),
         revision,
         outcome: 'failed',

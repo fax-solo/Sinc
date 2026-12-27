@@ -12,6 +12,8 @@ import {
   normalizeWords,
   synchronizationLevel,
   wordStateAt,
+  lineToListenFor,
+  tappedOffset,
 } from './lyricSync';
 
 const lines = [{ timeMs: 0 }, { timeMs: 1000 }, { timeMs: 5000 }, { timeMs: 12_000 }];
@@ -289,5 +291,25 @@ describe('nextPlaybackAnchor', () => {
     );
     expect(anchor).toEqual({ positionMs: 1000, atMs: 500, rate: 1 });
     expect(extrapolatePosition(anchor, 800)).toBe(1300);
+  });
+});
+
+describe('fixing the timing by ear', () => {
+  const lines = [
+    { timeMs: 1_000, text: 'one' },
+    { timeMs: 5_000, text: ' ' },
+    { timeMs: 9_000, text: 'two' },
+  ];
+
+  it('offers a line that can still be read in time', () => {
+    expect(lineToListenFor(lines, 0)).toBe(2);
+    expect(lineToListenFor(lines, 8_000)).toBeNull();
+    expect(lineToListenFor(lines, 0, 1, -1)).toBe(0);
+  });
+
+  it('makes the line active at the moment of the tap', () => {
+    const offset = tappedOffset(9_000, 6_000);
+    expect(activeLineIndexAt(lines, 5_850, offset)).toBe(2);
+    expect(activeLineIndexAt(lines, 5_800, offset)).toBe(1);
   });
 });

@@ -4,6 +4,7 @@
  * Extracted from backupService so the shape of a backup file is readable in
  * one place, independent of the storage/native I/O that saves and restores it.
  */
+import { cleanChoices, type CanvasChoice } from '../canvas/canvasChoices';
 import type {
   CanonicalAlbum,
   CanonicalArtist,
@@ -104,6 +105,8 @@ export interface SincBackupPayload {
   discoveryPreference: number;
   downloads: DownloadRecord[];
   lyrics: BackupLyrics;
+  /** Which Canvas each song shows, where the user decided. */
+  canvasChoices: Record<string, CanvasChoice>;
   preferences: BackupPreferences;
   settings: BackupSettings;
   personalization: BackupPersonalization;
@@ -501,6 +504,7 @@ export function normalizeBackupPayload(raw: unknown): SincBackupPayload | null {
     discoveryPreference: pickClamped(raw.discoveryPreference, 0.5),
     downloads: normalizePersistedDownloads(raw.downloads),
     lyrics: normalizeLyrics(raw.lyrics),
+    canvasChoices: cleanChoices(raw.canvasChoices),
     preferences: normalizePreferences(raw.preferences),
     settings: normalizeBackupSettings(raw.settings),
     personalization: normalizePersonalization(raw.personalization),

@@ -6,7 +6,7 @@ import type { ReactNode } from 'react';
 import { View } from 'react-native';
 import { PrimaryButton } from '../../components/Buttons';
 import { FilterChip } from '../../components/Fields';
-import { BottomSheet } from '../../components/Overlays';
+import { BottomSheet, SheetRow } from '../../components/Overlays';
 import { ToggleRow } from '../../components/Settings';
 import { Text } from '../../components/Text';
 import { colors, spacing } from '../../theme';
@@ -69,9 +69,11 @@ function Switches({ children }: { children: ReactNode }) {
 export function LyricsSettingsSheet({
   visible,
   onClose,
+  onChooseCanvas,
 }: {
   visible: boolean;
   onClose: () => void;
+  onChooseCanvas?: () => void;
 }) {
   const prefs = useLyricsPreferences();
   const sources = useLyricsSources();
@@ -261,6 +263,14 @@ export function LyricsSettingsSheet({
             onChange={prefs.setOnlineCanvas}
           />
         </Switches>
+        {onChooseCanvas ? (
+          <SheetRow
+            icon="film-outline"
+            label="Choose this song’s Canvas"
+            detail="Another video, another moment, or where the picture sits"
+            onPress={onChooseCanvas}
+          />
+        ) : null}
         <Text variant="small" style={{ lineHeight: 18 }}>
           Uses about 1 to 3 MB per new song. Downloaded songs keep their Canvas for offline; you can
           turn that off in Settings → Downloads.

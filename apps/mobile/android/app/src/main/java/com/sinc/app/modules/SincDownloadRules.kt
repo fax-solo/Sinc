@@ -22,9 +22,9 @@ import org.json.JSONObject
 object SincDownloadRules {
   const val MIN_FULL_LENGTH_MS = 45_000L
   const val MAX_UNKNOWN_LENGTH_MS = 20 * 60 * 1000L
-  const val MIN_TOLERANCE_MS = 8_000L
-  const val MAX_TOLERANCE_MS = 15_000L
-  const val TOLERANCE_RATIO = 0.04
+  const val MIN_TOLERANCE_MS = 5_000L
+  const val MAX_TOLERANCE_MS = 7_000L
+  const val TOLERANCE_RATIO = 0.03
   const val TRUNCATED_RATIO = 0.50
 
   data class ValidationDiagnostic(
@@ -277,8 +277,9 @@ object SincDownloadRules {
    * hit as it is, so a music video with an added intro must not pass.
    */
   fun isPlausibleLength(actualMs: Long, expectedMs: Long, strict: Boolean): Boolean {
-    val ratio = actualMs.toDouble() / expectedMs
-    return if (strict) ratio in 0.5..1.5 else ratio in 0.8..1.25
+    // A download of another length would only be refused once it is complete.
+    if (strict) return Math.abs(actualMs - expectedMs) <= durationToleranceMs(expectedMs)
+    return actualMs.toDouble() / expectedMs in 0.8..1.25
   }
 
   /**

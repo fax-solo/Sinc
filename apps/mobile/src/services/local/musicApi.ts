@@ -61,6 +61,8 @@ export interface PlaybackSource {
   expiresIn?: number;
   /** Only a short preview: shown as one, and never remembered as the song. */
   preview?: boolean;
+  /** The YouTube upload behind this address. */
+  videoId?: string;
 }
 
 export interface HomeFeed {

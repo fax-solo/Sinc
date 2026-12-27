@@ -363,6 +363,8 @@ export function PreviewTag({ small = false }: { small?: boolean }) {
 
 const MINI_MARGIN = 8;
 const MINI_RECORD = 46;
+/** The Canvas of the mini player, for the page where its picture is chosen. */
+export const MINI_CANVAS = { width: MINI_RECORD, height: miniPlayerHeight - 10 };
 
 /** The song that is on: a small record that keeps turning, or its Canvas. */
 export function MiniPlayer() {
@@ -374,7 +376,7 @@ export function MiniPlayer() {
   const status = useVisiblePlayer((state) => state.status);
   // A slow phone keeps its video decoder for the Player and the lyrics.
   const light = useLightEffects();
-  const canvas = useSongCanvas(track ?? null, !light);
+  const canvas = useSongCanvas(track ?? null, !light, 'mini');
   const { drag, panHandlers } = useSwipeSkip(
     () => void playerService.next(),
     () => void playerService.previous()
@@ -423,6 +425,7 @@ export function MiniPlayer() {
               <CanvasLayer
                 uri={canvas.uri}
                 playing={canvas.playing}
+                framing={canvas.framing}
                 onError={canvas.handleError}
                 style={styles.miniCanvas}
               />
@@ -564,7 +567,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(11,15,14,0.42)',
   },
   miniSong: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  miniCover: { width: MINI_RECORD, height: miniPlayerHeight - 10, justifyContent: 'center' },
+  miniCover: { ...MINI_CANVAS, justifyContent: 'center' },
   miniCanvas: {
     borderRadius: 12,
     overflow: 'hidden',

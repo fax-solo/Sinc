@@ -1,5 +1,6 @@
 package com.sinc.app.modules
 
+import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.uimanager.SimpleViewManager
 import com.facebook.react.uimanager.ThemedReactContext
 import com.facebook.react.uimanager.annotations.ReactProp
@@ -28,6 +29,14 @@ class SincCanvasViewManager : SimpleViewManager<SincCanvasView>() {
   @ReactProp(name = "active", defaultBoolean = false)
   fun setActive(view: SincCanvasView, active: Boolean) {
     view.setActive(active)
+  }
+
+  /** Which part of the picture shows: x and y from 0 to 1, and a zoom from 1 on. */
+  @ReactProp(name = "framing")
+  fun setFraming(view: SincCanvasView, framing: ReadableMap?) {
+    fun read(name: String, otherwise: Double): Float =
+      (if (framing?.hasKey(name) == true) framing.getDouble(name) else otherwise).toFloat()
+    view.setFraming(read("x", 0.5), read("y", 0.5), read("zoom", 1.0))
   }
 
   override fun getExportedCustomDirectEventTypeConstants(): MutableMap<String, Any> =

@@ -37,6 +37,8 @@ const {
   findFma,
   findAudius,
   previewMock,
+  quickMock,
+  forgetMock,
   downloaderMock,
   ytMock,
   trackAnalytics,
@@ -65,6 +67,8 @@ const {
       ? ({ ...source, permission: { state: 'verified_permitted' } } as T)
       : source,
   previewMock: vi.fn(),
+  quickMock: vi.fn(),
+  forgetMock: vi.fn(),
   downloaderMock: {
     download: vi.fn((..._args: unknown[]): Promise<NativeDownloadResult> =>
       Promise.resolve({
@@ -111,6 +115,8 @@ vi.mock('../providers/download-source', () => ({
 vi.mock('../providers/preview', () => ({
   resolvePreviewUrl: previewMock,
 }));
+
+vi.mock('../providers/ytmusic', () => ({ resolveDirect: quickMock, forgetMatch: forgetMock }));
 
 vi.mock('../native', () => ({
   nativeBridge: {
@@ -227,6 +233,9 @@ beforeEach(() => {
   findJamendo.mockReset();
   findFma.mockReset();
   previewMock.mockReset();
+  forgetMock.mockReset();
+  quickMock.mockReset();
+  quickMock.mockRejectedValue(new Error('no certain match'));
   previewMock.mockResolvedValue(null);
   downloaderMock.download.mockReset();
   downloaderMock.download.mockImplementation(async () => ({
@@ -360,6 +369,71 @@ describe('downloadsStore (local)', () => {
     await first;
     const full = useDownloadsStore.getState().downloads;
     expect(full.filter((d) => d.track.id === 'itunes:9')).toHaveLength(1);
+  });
+
+  describe('the quick lookup', () => {
+    const found = {
+      uri: 'https://rr1.googlevideo.com/videoplayback?clen=5&mime=audio%2Fmp4',
+      videoId: 'abcdefghijk',
+      quality: 'high',
+      provider: 'youtube-music',
+    };
+    const addressOf = (call: number) => (ytMock.download.mock.calls as unknown[][])[call]?.[4];
+
+    it('downloads what it finds without asking the archives', async () => {
+      quickMock.mockResolvedValueOnce(found);
+      await useDownloadsStore.getState().downloadTrack(track('itunes:quick'));
+
+      expect(addressOf(0)).toBe(`${found.uri}#source=abcdefghijk`);
+      expect(findArchive).not.toHaveBeenCalled();
+      expect(useDownloadsStore.getState().getDownload('itunes:quick')?.phase).toBe('completed');
+    });
+
+    it('lets the tool search when its find is the wrong recording', async () => {
+      quickMock.mockResolvedValue(found);
+      ytMock.download.mockRejectedValueOnce(
+        Object.assign(new Error('AUDIO_MISMATCH'), { code: 'AUDIO_MISMATCH' })
+      );
+      await useDownloadsStore.getState().downloadTrack(track('itunes:quick-wrong'));
+
+      expect(ytMock.download).toHaveBeenCalledTimes(2);
+      expect(addressOf(1)).toBeNull();
+      expect(quickMock).toHaveBeenCalledTimes(1);
+      expect(forgetMock).toHaveBeenCalledWith('itunes:quick-wrong');
+    });
+
+    it('stays out of downloads that may not use it', async () => {
+      await useDownloadsStore
+        .getState()
+        .downloadTrack(track('itunes:quick-no'), { allowEngine: false });
+      expect(quickMock).not.toHaveBeenCalled();
+    });
+
+    it('waits for slow archives only when nothing else has the song', async () => {
+      vi.useFakeTimers();
+      try {
+        const slow = deferred<MockSource | null>();
+        findArchive.mockReturnValueOnce(slow.promise);
+        ytMock.download.mockRejectedValueOnce(
+          new Error('No downloadable source was found for this track')
+        );
+        const pending = useDownloadsStore.getState().downloadTrack(track('itunes:slow-archive'));
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(ytMock.download).toHaveBeenCalledTimes(1);
+        slow.resolve({
+          url: 'https://archive.org/download/x/late.mp3',
+          provider: 'archive',
+          mimeType: 'audio/mpeg',
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        await pending;
+        expect(useDownloadsStore.getState().getDownload('itunes:slow-archive')?.provider).toBe(
+          'archive'
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   describe('sources, connection and recovery', () => {
@@ -1232,7 +1306,7 @@ describe('downloadsStore (local)', () => {
 
   it('marks failures permanent and reports them', async () => {
     findArchive.mockResolvedValueOnce(null);
-    ytMock.available.mockReturnValueOnce(false);
+    ytMock.available.mockReturnValueOnce(false).mockReturnValueOnce(false);
     await useDownloadsStore.getState().downloadTrack(track('itunes:1'));
     expect(useDownloadsStore.getState().getDownload('itunes:1')?.phase).toBe('failed');
     expect(trackAnalytics).toHaveBeenCalledWith('download:failed', 'itunes:1', expect.anything());
@@ -1326,7 +1400,9 @@ describe('downloadsStore (local)', () => {
       findJamendo.mockResolvedValue(null);
       findFma.mockResolvedValue(null);
 
-      const pending = useDownloadsStore.getState().downloadTrack(track('itunes:provider-outage'));
+      const pending = useDownloadsStore
+        .getState()
+        .downloadTrack(track('itunes:provider-outage'), { allowEngine: false });
       await vi.advanceTimersByTimeAsync(0);
       expect(useDownloadsStore.getState().getDownload('itunes:provider-outage')?.attempts).toBe(1);
 
@@ -2079,7 +2155,7 @@ describe('downloadsStore (local)', () => {
     expect(record?.phase).toBe('completed');
   });
 
-  it('refuses a direct source whose license denies downloads', async () => {
+  it('takes another source when an archive copy may not be downloaded', async () => {
     const t = track('itunes:perm-denied', { permission: false });
     findArchive.mockResolvedValueOnce({
       url: 'https://archive.org/download/x/denied.mp3',
@@ -2091,9 +2167,8 @@ describe('downloadsStore (local)', () => {
     await useDownloadsStore.getState().downloadTrack(t);
 
     expect(downloaderMock.download).not.toHaveBeenCalled();
-    const record = useDownloadsStore.getState().getDownload(t.id);
-    expect(record?.phase).toBe('failed');
-    expect(record?.failureCategory).toBe('DOWNLOAD_NOT_PERMITTED');
+    expect(ytMock.download).toHaveBeenCalledTimes(1);
+    expect(useDownloadsStore.getState().getDownload(t.id)?.phase).toBe('completed');
   });
 
   it('allows the engine tier when permission is undeclared (not explicitly denied)', async () => {

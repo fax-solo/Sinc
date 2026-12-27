@@ -36,7 +36,7 @@ import type {
   NativeProgressEvent,
 } from '../native/types';
 import { similarSongsFor } from './autoplay';
-import { selectCurrentTrack, usePlayerStore } from './playerStore';
+import { peekShuffled, selectCurrentTrack, usePlayerStore } from './playerStore';
 import { coverForSystem } from '../../api/artwork';
 import { usePlayerProgressStore } from './playerProgressStore';
 import { usePersonalizationStore } from '../local/personalizationStore';
@@ -178,6 +178,10 @@ class PlayerService {
   private notificationPermissionRequested = false;
   /** Track id already queued as the native next item (avoids duplicate prepares). */
   private preparedNextTrackId: string | null = null;
+  /** The downloaded file it was prepared from; null when it streams. */
+  private preparedNextFile: string | null = null;
+  /** Records about the previous song, written once the next one is under way. */
+  private deferred: (() => void)[] = [];
   /** Dedupes URL resolutions shared by prefetch and next-track preparation. */
   private sourceResolutions = new Map<string, SharedResolution>();
   /** URI currently warming in the native disk cache, keyed by track id. */
@@ -195,6 +199,34 @@ class PlayerService {
       () => undefined
     );
     return run;
+  }
+
+  /**
+   * Runs [task] right after the current work, because native calls only leave
+   * once JavaScript is done: writing first would hold back the next song.
+   */
+  private defer(task: () => void): void {
+    this.deferred.push(task);
+    if (this.deferred.length === 1) setTimeout(() => this.runDeferred(), 0);
+  }
+
+  /** Before anything about the next song is recorded, so the order stays right. */
+  private runDeferred(): void {
+    for (const task of this.deferred.splice(0)) task();
+  }
+
+  /** The downloaded file of a song, unless there is none or it failed to play. */
+  private fileOf(track: CanonicalTrack): { uri: string; mimeType: string } | null {
+    const download = useDownloadsStore.getState().getDownload(track.id);
+    let uri = download?.localUri;
+    if (!uri && download?.publishedName) {
+      // Restored rows know the published name but not a live URI: rebuild
+      // the path from the current download folder setting.
+      const folder = useProfileStore.getState().downloadFolder || 'Music/Sinc';
+      uri = `file:///storage/emulated/0/${folder}/${download.publishedName}`;
+    }
+    if (!uri || this.unplayableFiles.has(uri)) return null;
+    return { uri, mimeType: mimeForLocalUri((download && downloadFileName(download)) ?? uri) };
   }
 
   /** Track the native player was last given; its audio may still be running. */
@@ -255,6 +287,13 @@ class PlayerService {
       void nativeBridge.player
         .setFavorite(state.favoriteIds.has(current.id))
         .catch(() => undefined);
+    });
+    useDownloadsStore.subscribe((state, previous) => {
+      if (state.downloads === previous.downloads || this.preparedNextTrackId === null) return;
+      const next = this.peekNextTrack();
+      if (next && (this.fileOf(next)?.uri ?? null) !== this.preparedNextFile) {
+        this.prepareNextForQueue();
+      }
     });
     void this.syncFromNative();
   }
@@ -427,9 +466,8 @@ class PlayerService {
     this.invalidateLoad();
     return this.enqueue(async () => {
       const store = usePlayerStore.getState();
-      // Snapshot progress before the next load resets it, then kick the load
-      // off first: the synchronous skip bookkeeping (MMKV writes) then runs
-      // while the native resolve is already in flight.
+      // Snapshot progress before the next load resets it. The skip itself is
+      // recorded once the load is on its way.
       const progress = usePlayerProgressStore.getState();
       store.next();
       // Snapshot caveat: re-read after the mutation (see handleCompletion).
@@ -444,9 +482,9 @@ class PlayerService {
         }
         return;
       }
-      const pending = this.loadAndPlayCurrent();
-      this.recordSkipped(store, progress);
-      await pending;
+      this.defer(() => this.recordSkipped(store, progress));
+      await this.loadAndPlayCurrent();
+      this.runDeferred();
     });
   }
 
@@ -473,15 +511,17 @@ class PlayerService {
         progress.setProgress(0, progress.durationMs);
         return;
       }
-      this.recordSkipped(store);
+      this.defer(() => this.recordSkipped(store, progress));
       // previous() always lands on a valid index with status 'loading'
       // (playerStore.previous clamps at 0) — no end-of-queue branch exists.
       store.previous();
       if (usePlayerStore.getState().status === 'ended') {
+        this.runDeferred();
         await this.stopSoftly();
         return;
       }
       await this.loadAndPlayCurrent();
+      this.runDeferred();
     });
   }
 
@@ -574,6 +614,7 @@ class PlayerService {
   }
 
   private onProgress(event: NativeProgressEvent): void {
+    this.runDeferred();
     const owner = selectCurrentTrack(usePlayerStore.getState());
     // While the next song resolves, the native player still reports the old one.
     if (event.trackId && owner && event.trackId !== owner.id) return;
@@ -993,7 +1034,9 @@ class PlayerService {
     if (this.openedTrackId === track.id) this.openedTrackId = null;
     this.touchedTrackId = null;
     this.abortUnneededResolutions(track.id);
-    store.setStatus('loading');
+    const file = this.fileOf(track);
+    // A file on the phone starts at once: "loading" would only flash up.
+    store.setStatus(file ? 'playing' : 'loading');
     store.setError(null);
     store.setPreviewTrack(null);
     // Drop the previous track's position/length immediately so the seek bar,
@@ -1005,19 +1048,11 @@ class PlayerService {
     // them (or warming future tracks) here competes with stream resolution
     // for network and CPU on the playback-critical path.
     try {
-      const download = useDownloadsStore.getState().getDownload(track.id);
       let uri: string;
       let mimeType: string | undefined;
-      let fileUri = download?.localUri;
-      if (!fileUri && download?.publishedName) {
-        // Restored rows know the published name but not a live URI: rebuild
-        // the path from the current download folder setting.
-        const folder = useProfileStore.getState().downloadFolder || 'Music/Sinc';
-        fileUri = `file:///storage/emulated/0/${folder}/${download.publishedName}`;
-      }
-      if (fileUri && !this.unplayableFiles.has(fileUri)) {
-        uri = fileUri;
-        mimeType = mimeForLocalUri((download && downloadFileName(download)) ?? fileUri);
+      if (file) {
+        uri = file.uri;
+        mimeType = file.mimeType;
         this.loadedFile = { trackId: track.id, uri };
       } else {
         // A fresh cached URL (< 5h) plays instantly; otherwise resolve (with
@@ -1144,15 +1179,8 @@ class PlayerService {
       return;
     }
     const indices: number[] = [];
-    if (shuffle === 'on') {
-      // Two distinct random picks from the rest of the queue.
-      const pool = queue.map((_, i) => i).filter((i) => i !== currentIndex);
-      for (let pick = 0; pick < 2 && pool.length > 0; pick += 1) {
-        const idx = Math.floor(Math.random() * pool.length);
-        indices.push(pool[idx]);
-        pool.splice(idx, 1);
-      }
-    } else {
+    // Shuffle has chosen one song, which is prepared below; others are a guess.
+    if (shuffle === 'off') {
       if (currentIndex + 1 < queue.length) indices.push(currentIndex + 1);
       if (currentIndex + 2 < queue.length) indices.push(currentIndex + 2);
     }
@@ -1177,7 +1205,7 @@ class PlayerService {
   private warmTrack(track: CanonicalTrack, speculative = false): void {
     if (!nativeBridge.yt.available?.()) return;
     // Locally downloaded tracks play straight from disk; nothing to resolve.
-    if (useDownloadsStore.getState().getDownload(track.id)?.localUri) return;
+    if (this.fileOf(track)) return;
     if (!this.isWarmCandidate(track.id)) return;
     const last = this.warmedAt.get(track.id) ?? 0;
     if (Date.now() - last < PlayerService.WARM_COOLDOWN_MS) return;
@@ -1312,19 +1340,21 @@ class PlayerService {
 
   /**
    * The track the queue will play next, mirroring playerStore.next() without
-   * mutating it. Shuffle picks randomly at skip time and repeat-one replays the
-   * loaded item, so neither gets a second native playlist entry.
+   * mutating it. Repeat-one replays the loaded item, so it gets no second
+   * native playlist entry.
    */
   private peekNextTrack(): CanonicalTrack | null {
     const { queue, currentIndex, shuffle, repeat } = usePlayerStore.getState();
     const current = queue[currentIndex];
-    if (!current || shuffle === 'on' || repeat === 'one') return null;
+    if (!current || repeat === 'one') return null;
     const next =
-      currentIndex + 1 < queue.length
-        ? queue[currentIndex + 1]
-        : repeat === 'all'
-          ? queue[0]
-          : null;
+      shuffle === 'on'
+        ? peekShuffled({ queue, currentIndex, repeat })
+        : currentIndex + 1 < queue.length
+          ? queue[currentIndex + 1]
+          : repeat === 'all'
+            ? queue[0]
+            : null;
     // A duplicate id would make "current" ambiguous in the native playlist.
     return next && next.id !== current.id ? next : null;
   }
@@ -1332,8 +1362,7 @@ class PlayerService {
   /** Reconciles the native next item with the queue; cheap when unchanged. */
   private prepareNextForQueue(): void {
     const player = nativeBridge.player;
-    const prepareNext = player.prepareNext;
-    if (!prepareNext) return;
+    if (!player.prepareNext) return;
     const next = this.peekNextTrack();
     if (!next) {
       if (this.preparedNextTrackId !== null) {
@@ -1343,28 +1372,51 @@ class PlayerService {
       }
       return;
     }
-    if (this.preparedNextTrackId === next.id) return;
+    const file = this.fileOf(next);
+    // Finishing a download, or losing one, changes where the song comes from.
+    if (this.preparedNextTrackId === next.id && this.preparedNextFile === (file?.uri ?? null)) {
+      return;
+    }
+    if (file) {
+      this.handToNative(next, file, file.uri);
+      return;
+    }
     const generation = this.generation;
     void this.resolveSource(next).then((source) => {
       if (!source || generation !== this.generation) return;
-      if (this.peekNextTrack()?.id !== next.id) return;
-      // Media3's preload pool now owns this track; stop any byte warm so the
-      // same bytes are not fetched twice.
-      this.cancelWarmRequest(next.id);
-      this.preparedNextTrackId = next.id;
-      void prepareNext
-        .call(player, next.id, source.uri, source.mimeType, {
-          title: next.title,
-          artist: next.artists.map((a) => a.name).join(', '),
-          albumTitle: next.album?.title,
-          artworkUrl: coverForSystem(next.artworkUrl),
-          durationMs: next.durationMs > 0 ? next.durationMs : undefined,
-          favorite: useLibraryStore.getState().favoriteIds.has(next.id),
-        })
-        .catch(() => {
-          if (this.preparedNextTrackId === next.id) this.preparedNextTrackId = null;
-        });
+      if (this.peekNextTrack()?.id !== next.id || this.fileOf(next)) return;
+      this.handToNative(next, source, null);
     });
+  }
+
+  private handToNative(
+    next: CanonicalTrack,
+    source: Pick<ResolvedSource, 'uri' | 'mimeType'>,
+    file: string | null
+  ): void {
+    // Media3's preload pool now owns this track; stop any byte warm so the
+    // same bytes are not fetched twice.
+    this.cancelWarmRequest(next.id);
+    this.preparedNextTrackId = next.id;
+    this.preparedNextFile = file;
+    const forget = (): void => {
+      if (this.preparedNextTrackId === next.id && this.preparedNextFile === file) {
+        this.preparedNextTrackId = null;
+      }
+    };
+    void nativeBridge.player
+      .prepareNext?.(next.id, source.uri, source.mimeType, {
+        title: next.title,
+        artist: next.artists.map((a) => a.name).join(', '),
+        albumTitle: next.album?.title,
+        artworkUrl: coverForSystem(next.artworkUrl),
+        durationMs: next.durationMs > 0 ? next.durationMs : undefined,
+        favorite: useLibraryStore.getState().favoriteIds.has(next.id),
+      })
+      .then((prepared) => {
+        if (!prepared) forget();
+      })
+      .catch(forget);
   }
 
   /** Queue edits can change what plays next; re-derive it only while loaded. */
@@ -1387,6 +1439,8 @@ class PlayerService {
     this.loadAbort?.abort();
     this.loadAbort = null;
     this.preparedNextTrackId = null;
+    this.preparedNextFile = null;
+    this.deferred = [];
     for (const { controller } of this.sourceResolutions.values()) controller.abort();
     this.sourceResolutions.clear();
     this.quickSources.clear();

@@ -457,12 +457,12 @@ describe('Test D: Duration tolerance & structured diagnostics', () => {
   });
 
   it('computes duration tolerance within configured bounds', () => {
-    // Short track (100s): max(8s, 4s) = 8s
-    expect(durationToleranceMs(100_000)).toBe(8_000);
-    // Medium track (213.5s): max(8s, 8.54s) = 8.54s (~8540ms)
-    expect(durationToleranceMs(213_500)).toBe(8_540);
-    // Long track (600s): min(15s, 24s) = 15s cap
-    expect(durationToleranceMs(600_000)).toBe(15_000);
+    // Short track: the 5 s floor.
+    expect(durationToleranceMs(100_000)).toBe(5_000);
+    // Medium track (213.5 s): 3%.
+    expect(durationToleranceMs(213_500)).toBe(6_405);
+    // Long track: the 7 s cap.
+    expect(durationToleranceMs(600_000)).toBe(7_000);
   });
 });
 

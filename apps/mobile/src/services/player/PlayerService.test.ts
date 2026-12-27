@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CanonicalTrack } from '@sinc/shared';
 import type {
   NativeDownloaderModule,
@@ -998,7 +998,7 @@ describe('playerService', () => {
     expect(fakePlayer.prepareNext).toHaveBeenCalledTimes(1);
   });
 
-  it('does not prepare a next item for repeat one or shuffle', async () => {
+  it('prepares nothing for repeat one, and the chosen song for shuffle', async () => {
     const tracks = [track('itunes:1'), track('itunes:2')];
     stubResolvePlayback(tracks);
 
@@ -1009,10 +1009,13 @@ describe('playerService', () => {
     expect(fakePlayer.prepareNext).not.toHaveBeenCalled();
 
     usePlayerStore.setState({ repeat: 'off', shuffle: 'on' });
-    await playerService.playQueue(tracks);
-    await flush();
-    await flush();
-    expect(fakePlayer.prepareNext).not.toHaveBeenCalled();
+    const many = [...tracks, track('itunes:3'), track('itunes:4')];
+    stubResolvePlayback(many);
+    await playerService.playQueue(many);
+    await vi.waitFor(() => expect(fakePlayer.prepareNext).toHaveBeenCalledTimes(1));
+    await playerService.next();
+    const prepared = vi.mocked(fakePlayer.prepareNext!).mock.calls[0][0];
+    expect(selectCurrentTrack(usePlayerStore.getState())?.id).toBe(prepared);
   });
 
   it('prepares the first track when repeat all wraps the queue', async () => {
@@ -1030,6 +1033,78 @@ describe('playerService', () => {
         expect.objectContaining({ title: 'Track itunes:1' })
       )
     );
+  });
+});
+
+describe('downloaded songs', () => {
+  const songs = [track('itunes:1'), track('itunes:2'), track('itunes:3')];
+  const fileUri = (song: CanonicalTrack) => `file:///data/${song.id}.m4a`;
+  const record = (song: CanonicalTrack): DownloadRecord => ({
+    jobId: `dl-${song.id}`,
+    track: song,
+    phase: 'completed',
+    progress: 100,
+    createdAt: 1,
+    localUri: fileUri(song),
+  });
+  const prepared = () => vi.mocked(fakePlayer.prepareNext!).mock.calls.map((call) => call[1]);
+
+  beforeEach(() => {
+    stubResolvePlayback(songs);
+    useDownloadsStore.setState({ downloads: songs.map(record) });
+  });
+  afterEach(() => useDownloadsStore.setState({ downloads: [] }));
+
+  it('prepares the next one from its file, without any lookup', async () => {
+    await playerService.playQueue(songs);
+    expect(prepared()).toEqual([fileUri(songs[1])]);
+    await flush();
+    expect(resolvePlayback).not.toHaveBeenCalled();
+    expect(fakePlayer.preloadStream).not.toHaveBeenCalled();
+  });
+
+  it('switches without a loading state and records the skip after the load', async () => {
+    await playerService.playQueue(songs);
+    usePlayerProgressStore.setState({ positionMs: 500, durationMs: 200_000 });
+    const seen: string[] = [];
+    const stop = usePlayerProgressStore.subscribe(() =>
+      seen.push(usePlayerStore.getState().status)
+    );
+    let skipsAtLoad = -1;
+    vi.mocked(fakePlayer.load).mockImplementationOnce(async () => {
+      skipsAtLoad = useLibraryStore.getState().skipStats[songs[0].id] ?? 0;
+      seen.push(usePlayerStore.getState().status);
+    });
+    await playerService.next();
+    stop();
+    expect(seen.at(-1)).toBe('playing');
+    expect(skipsAtLoad).toBe(0);
+    expect(useLibraryStore.getState().skipStats[songs[0].id]).toBe(1);
+  });
+
+  it('records the skip before anything about the next song', async () => {
+    await playerService.playQueue(songs);
+    usePlayerProgressStore.setState({ positionMs: 500, durationMs: 200_000 });
+    let skips = 0;
+    vi.mocked(fakePlayer.load).mockImplementationOnce(async () => {
+      progressListeners.forEach((listener) =>
+        listener({ trackId: songs[1].id, positionMs: 100, durationMs: 1000, isPlaying: true })
+      );
+      skips = useLibraryStore.getState().skipStats[songs[0].id] ?? 0;
+    });
+    await playerService.next();
+    expect(skips).toBe(1);
+  });
+
+  it('changes to the file once the next song is downloaded, and back', async () => {
+    useDownloadsStore.setState({ downloads: [record(songs[0])] });
+    await playerService.playQueue(songs);
+    await vi.waitFor(() => expect(prepared()).toEqual(['https://example.com/itunes:2.m3u8']));
+    useDownloadsStore.setState({ downloads: [record(songs[0]), record(songs[1])] });
+    expect(prepared().at(-1)).toBe(fileUri(songs[1]));
+    useDownloadsStore.setState({ downloads: [record(songs[0])] });
+    await vi.waitFor(() => expect(prepared().at(-1)).toContain('https://'));
+    expect(prepared()).toHaveLength(3);
   });
 });
 

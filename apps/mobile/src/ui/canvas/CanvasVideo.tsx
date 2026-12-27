@@ -8,6 +8,7 @@
  */
 import type { ComponentType } from 'react';
 import { UIManager, requireNativeComponent, type ViewProps } from 'react-native';
+import type { Framing } from '../../services/canvas/canvasChoices';
 
 export interface CanvasNativeEvent {
   state: 'ready' | 'error' | 'size';
@@ -19,6 +20,7 @@ export interface CanvasNativeEvent {
 interface NativeCanvasViewProps extends ViewProps {
   uri?: string;
   active?: boolean;
+  framing?: Framing;
   onCanvasState?: (event: { nativeEvent: CanvasNativeEvent }) => void;
 }
 
@@ -40,18 +42,21 @@ export interface CanvasVideoProps {
   uri: string | null;
   /** Screen focused AND app in the foreground. False pauses decoding. */
   active: boolean;
+  /** The part that shows; the middle when left out. */
+  framing?: Framing;
   style?: ViewProps['style'];
   /** The first frame is on screen. */
   onReady?: (video: { width: number; height: number } | null) => void;
   onError?: (message: string) => void;
 }
 
-export function CanvasVideo({ uri, active, style, onReady, onError }: CanvasVideoProps) {
+export function CanvasVideo({ uri, active, framing, style, onReady, onError }: CanvasVideoProps) {
   if (!NativeCanvasView || !uri) return null;
   return (
     <NativeCanvasView
       uri={uri}
       active={active}
+      framing={framing}
       style={style}
       pointerEvents="none"
       onCanvasState={(event) => {
