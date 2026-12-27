@@ -38,6 +38,12 @@ export interface FinishOnboardingResult {
 
 export interface OnboardingStoreState {
   record: OnboardingRecord | null;
+  /**
+   * A new account's recovery code while it is on screen. Never stored, and the
+   * flow stays open until the person has seen it.
+   */
+  recoveryCode: string | null;
+  setRecoveryCode: (code: string | null) => void;
   setStep: (step: OnboardingStep) => void;
   updateDraft: (patch: Partial<OnboardingDraft>) => void;
   /** Returns true when the selection was rejected by the limit. */
@@ -126,7 +132,8 @@ export const hasEstablishedData = (): boolean =>
 export function useOnboardingVisible(): boolean {
   const status = useOnboardingStore((state) => state.record?.status ?? null);
   const personalizationDone = usePersonalizationStore((state) => state.onboardingCompleted);
-  return shouldShowOnboarding(status, personalizationDone);
+  const showsCode = useOnboardingStore((state) => state.recoveryCode !== null);
+  return shouldShowOnboarding(status, personalizationDone && !showsCode);
 }
 
 export const useOnboardingStore = create<OnboardingStoreState>((set, get) => {
@@ -141,6 +148,8 @@ export const useOnboardingStore = create<OnboardingStoreState>((set, get) => {
 
   return {
     record: readPersistedRecord(),
+    recoveryCode: null,
+    setRecoveryCode: (recoveryCode) => set({ recoveryCode }),
 
     setStep: (step) => {
       const current = get().record;

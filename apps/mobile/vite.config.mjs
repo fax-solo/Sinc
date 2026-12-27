@@ -8,6 +8,8 @@ import react from '@vitejs/plugin-react';
 
 const here = (path) => normalizePath(fileURLToPath(new URL(path, import.meta.url)));
 const SRC = here('./src/');
+/** Local copy of the infra/links Worker for testing accounts. Unset = accounts are off. */
+const ONLINE_WORKER = process.env.SINC_ONLINE_WORKER ?? '';
 const MAX_BODY_BYTES = 64 * 1024;
 
 /** Adapts Metro-flavoured source under src/ to browser ES modules. */
@@ -25,6 +27,14 @@ function sincSource() {
         out = out.replace(/telemetryEndpoint: '[^']*'/, "telemetryEndpoint: ''");
         if (!out.includes("telemetryEndpoint: ''")) {
           this.error('Could not disable telemetryEndpoint for the web build');
+        }
+      }
+
+      if (file === `${SRC}app/config.ts`) {
+        const endpoint = ONLINE_WORKER ? '/__online' : '';
+        out = out.replace(/onlineEndpoint: '[^']*'/, `onlineEndpoint: '${endpoint}'`);
+        if (!out.includes(`onlineEndpoint: '${endpoint}'`)) {
+          this.error('Could not replace onlineEndpoint for the web build');
         }
       }
 
@@ -136,6 +146,14 @@ export default defineConfig({
     strictPort: true,
     host: 'localhost',
     cors: false,
+    proxy: ONLINE_WORKER
+      ? {
+          '/__online': {
+            target: ONLINE_WORKER,
+            rewrite: (path) => path.replace('/__online', '/api'),
+          },
+        }
+      : undefined,
     // An Android build writes HTML reports there, which would reload the page.
     watch: { ignored: ['**/android/**'] },
   },

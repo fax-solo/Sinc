@@ -3,7 +3,7 @@ import { Animated, BackHandler, Easing, StyleSheet, View, useWindowDimensions } 
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { IconButton, TextButton } from '../components/Buttons';
 import { NoteBurst } from '../components/Motion';
-import { colors, spacing } from '../theme';
+import { colors, radii, spacing } from '../theme';
 import { useCalmMotion } from '../../hooks/useReduceMotion';
 import {
   ONBOARDING_STEPS,
@@ -23,10 +23,14 @@ import { Vinyl } from './Vinyl';
 import { genreColor } from './palette';
 import { HEADER_HEIGHT, createStage } from './stage';
 import { WelcomeStep } from './steps/WelcomeStep';
+import { AccountStep } from './steps/AccountStep';
 import { IdentityStep } from './steps/IdentityStep';
 import { GenresStep } from './steps/GenresStep';
 import { ArtistsStep } from './steps/ArtistsStep';
 import { FinishStep } from './steps/FinishStep';
+import type { AccountMode } from '../../features/account/useAccountForm';
+import { useAccountStore } from '../../services/online/accountStore';
+import { isOnlineConfigured } from '../../services/online/onlineApi';
 import { usePageSides } from '../../hooks/usePageSides';
 import { usePageSize } from '../../hooks/usePageSize';
 
@@ -63,6 +67,8 @@ export function OnboardingFlow() {
   // The record leaves for the next step before the words have changed.
   const [recordStep, setRecordStep] = useState(activeStep);
   const [burst, setBurst] = useState(0);
+  const [accountMode, setAccountMode] = useState<AccountMode>('create');
+  const signedIn = useAccountStore((state) => state.token !== null);
   const place = stage.places[recordStep];
 
   const [motion] = useState(() => ({
@@ -113,12 +119,16 @@ export function OnboardingFlow() {
     }).start();
   }, [grooveCount, motion, reduceMotion]);
 
+  const celebrate = useCallback(() => {
+    if (!reduceMotion) setBurst((count) => count + 1);
+  }, [reduceMotion]);
+
   const goTo = useCallback(
     (next: OnboardingStep, direction: 1 | -1) => {
       if (transitioning.current || leaving.current || next === activeStep) return;
       useOnboardingStore.getState().setStep(next);
       setRecordStep(next);
-      if (next === 'finish' && !reduceMotion) setBurst((count) => count + 1);
+      if (next === 'finish') celebrate();
 
       if (reduceMotion) {
         setActiveStep(next);
@@ -148,7 +158,7 @@ export function OnboardingFlow() {
         transitioning.current = false;
       });
     },
-    [activeStep, motion, reduceMotion]
+    [activeStep, celebrate, motion, reduceMotion]
   );
 
   const goNext = useCallback(() => {
@@ -156,10 +166,17 @@ export function OnboardingFlow() {
     if (next) goTo(next, 1);
   }, [activeStep, goTo]);
 
+  // Someone who chose no account goes back to that choice, not to its form, and
+  // someone who is signed in has no choice left to go back to.
+  const previousStep =
+    activeStep === 'account' && signedIn
+      ? undefined
+      : activeStep === 'identity' && !signedIn
+        ? 'welcome'
+        : ONBOARDING_STEPS[stepIndex(activeStep) - 1];
   const goBack = useCallback(() => {
-    const previous = ONBOARDING_STEPS[stepIndex(activeStep) - 1];
-    if (previous) goTo(previous, -1);
-  }, [activeStep, goTo]);
+    if (previousStep) goTo(previousStep, -1);
+  }, [goTo, previousStep]);
 
   const skip = useCallback(() => {
     useOnboardingStore.getState().skip();
@@ -213,7 +230,29 @@ export function OnboardingFlow() {
   const renderStep = () => {
     switch (activeStep) {
       case 'welcome':
-        return <WelcomeStep onStart={() => goTo('identity', 1)} onSkip={skip} />;
+        return (
+          <WelcomeStep
+            onAccount={
+              isOnlineConfigured()
+                ? (mode) => {
+                    setAccountMode(mode);
+                    goTo('account', 1);
+                  }
+                : undefined
+            }
+            onWithout={() => goTo('identity', 1)}
+            onSkip={skip}
+          />
+        );
+      case 'account':
+        return (
+          <AccountStep
+            initialMode={accountMode}
+            onNext={goNext}
+            onFinish={finish}
+            onCelebrate={celebrate}
+          />
+        );
       case 'identity':
         return <IdentityStep onNext={goNext} />;
       case 'genres':
@@ -249,7 +288,7 @@ export function OnboardingFlow() {
         <CoverWall
           visible={recordStep === 'welcome'}
           width={frame.width}
-          height={frame.height * 0.72}
+          height={Math.round(frame.height * 0.72)}
           reduceMotion={reduceMotion}
         />
 
@@ -292,15 +331,35 @@ export function OnboardingFlow() {
           <View style={styles.header} pointerEvents="box-none">
             {activeStep !== 'welcome' ? (
               <>
-                <IconButton
-                  icon="chevron-back"
-                  label="Go back"
-                  size={40}
-                  background="rgba(255,255,255,0.10)"
-                  onPress={goBack}
-                />
-                <StepProgress step={activeStep} reduceMotion={reduceMotion} />
+                {previousStep ? (
+                  <IconButton
+                    icon="chevron-back"
+                    label="Go back"
+                    size={40}
+                    background="rgba(255,255,255,0.10)"
+                    onPress={goBack}
+                  />
+                ) : null}
+                {activeStep === 'account' ? (
+                  <View style={{ flex: 1 }} />
+                ) : (
+                  <StepProgress step={activeStep} reduceMotion={reduceMotion} />
+                )}
                 <View style={{ minWidth: 40, alignItems: 'flex-end' }}>
+                  {activeStep === 'account' && !signedIn ? (
+                    <TextButton
+                      label="Not now"
+                      onPress={() => goTo('identity', 1)}
+                      color={colors.text}
+                      // The record passes behind it.
+                      style={{
+                        paddingHorizontal: 14,
+                        paddingVertical: 10,
+                        borderRadius: radii.full,
+                        backgroundColor: 'rgba(11,15,14,0.72)',
+                      }}
+                    />
+                  ) : null}
                   {activeStep === 'identity' ? (
                     <TextButton label="Skip" onPress={skip} color={colors.textSecondary} />
                   ) : null}

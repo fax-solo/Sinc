@@ -7,8 +7,8 @@ import {
   type OnboardingStep,
 } from '../../features/onboarding/onboardingModel';
 
-/** The welcome screen is the cover, not a step someone has to complete. */
-const COUNTED_STEPS = ONBOARDING_STEPS.slice(1);
+/** The welcome screen and the optional account come before the record is made. */
+const COUNTED_STEPS = ONBOARDING_STEPS.slice(stepIndex('identity'));
 
 export function StepProgress({
   step,
@@ -23,7 +23,11 @@ export function StepProgress({
       accessible
       accessibilityRole="progressbar"
       accessibilityLabel="Setup progress"
-      accessibilityValue={{ min: 1, max: COUNTED_STEPS.length, now: current }}
+      accessibilityValue={{
+        min: 1,
+        max: COUNTED_STEPS.length,
+        now: COUNTED_STEPS.indexOf(step) + 1,
+      }}
       style={{ flex: 1, flexDirection: 'row', gap: 6 }}
     >
       {COUNTED_STEPS.map((item) => (

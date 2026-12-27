@@ -147,6 +147,7 @@ import {
   getHomeFeedLocal,
   MAX_SECTIONS,
 } from './homeRecommendations';
+import { lookupSharedPlaylist, SHARED_PREFIX } from '../online/sharedLookup';
 function localSearchVocabulary(): string[] {
   const library = useLibraryStore.getState();
   const downloads = useDownloadsStore.getState().downloads;
@@ -300,6 +301,7 @@ export const musicApi = {
       if (!result) throw new Error(`Playlist not found: ${id}`);
       return result;
     }
+    if (id.startsWith(SHARED_PREFIX)) return lookupSharedPlaylist(id);
     // iTunes has no playlist entity; albums are never relabeled as playlists.
     if (id.startsWith('itunes:')) {
       throw new Error('iTunes does not provide playlists');

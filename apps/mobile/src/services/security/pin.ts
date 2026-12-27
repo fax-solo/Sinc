@@ -9,7 +9,8 @@
  */
 import { NativeModules } from 'react-native';
 import { storage } from '../../utils/storage';
-import { bytesToHex, pbkdf2Js } from './pbkdf2';
+import { deriveKey } from './deriveKey';
+import { bytesToHex } from './pbkdf2';
 
 const SALT_KEY = 'sinc.lock.salt';
 const PIN_KEY = 'sinc.lock.pin';
@@ -18,7 +19,6 @@ const LOCKOUT_UNTIL_KEY = 'sinc.lock.lockoutUntil';
 
 const SALT_BYTES = 16;
 const PBKDF2_ITERATIONS = 600_000;
-const KEY_BYTES = 32;
 
 /** Consecutive failures before the next attempt is blocked. */
 export const MAX_ATTEMPTS = 5;
@@ -26,17 +26,9 @@ export const MAX_ATTEMPTS = 5;
 export const LOCKOUT_BASE_MS = 30_000;
 export const LOCKOUT_CAP_MS = 15 * 60_000;
 
-function hexToBytes(hex: string): Uint8Array {
-  const out = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < out.length; i += 1) {
-    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
-}
-
-function nativeCrypto(): { pbkdf2?: unknown; randomBytes?: unknown } | undefined {
+function nativeCrypto(): { randomBytes?: unknown } | undefined {
   return (NativeModules as { SincCrypto?: unknown }).SincCrypto as
-    { pbkdf2?: unknown; randomBytes?: unknown } | undefined;
+    { randomBytes?: unknown } | undefined;
 }
 
 /** Cryptographically random salt from the native CSPRNG (or webcrypto). */
@@ -62,47 +54,6 @@ export async function generateSaltHex(): Promise<string> {
     parts.push(Math.floor(Math.random() * 256) ^ (Date.now() & 0xff));
   }
   return bytesToHex(new Uint8Array(parts));
-}
-
-async function derivePbkdf2(password: string, saltHex: string): Promise<string> {
-  const native = nativeCrypto();
-  try {
-    if (typeof native?.pbkdf2 === 'function') {
-      const hex = await (
-        native.pbkdf2 as (
-          p: string,
-          s: string,
-          iterations: number,
-          keyBytes: number
-        ) => Promise<string>
-      )(password, saltHex, PBKDF2_ITERATIONS, KEY_BYTES);
-      if (typeof hex === 'string' && hex.length === KEY_BYTES * 2) return hex;
-    }
-  } catch {
-    // fall through
-  }
-  const subtle =
-    typeof globalThis.crypto?.subtle === 'object' &&
-    typeof globalThis.crypto.subtle.importKey === 'function' &&
-    typeof globalThis.crypto.subtle.deriveBits === 'function'
-      ? globalThis.crypto.subtle
-      : null;
-  if (subtle) {
-    const keyMaterial = await subtle.importKey(
-      'raw',
-      new TextEncoder().encode(password),
-      'PBKDF2',
-      false,
-      ['deriveBits']
-    );
-    const bits = await subtle.deriveBits(
-      { name: 'PBKDF2', salt: hexToBytes(saltHex), iterations: PBKDF2_ITERATIONS, hash: 'SHA-256' },
-      keyMaterial,
-      KEY_BYTES * 8
-    );
-    return bytesToHex(new Uint8Array(bits));
-  }
-  return bytesToHex(pbkdf2Js(password, hexToBytes(saltHex), PBKDF2_ITERATIONS, KEY_BYTES));
 }
 
 /**
@@ -132,7 +83,7 @@ export async function getSalt(): Promise<string> {
 /** PBKDF2 hash of `pin` under the stored per-install salt, returned as hex. */
 export async function hashPin(pin: string): Promise<string> {
   const salt = await getSalt();
-  return derivePbkdf2(pin, salt);
+  return deriveKey(pin, salt, PBKDF2_ITERATIONS);
 }
 
 export function savePinHash(hash: string): void {

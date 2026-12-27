@@ -3,6 +3,7 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 import type { CanonicalAlbum, CanonicalArtist, CanonicalTrack } from '@sinc/shared';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
 import { listeningJournal } from '../history/listeningJournal';
+import { notePlaylistDeleted } from '../online/deletedPlaylists';
 
 export interface LocalPlaylist {
   id: string;
@@ -13,6 +14,14 @@ export interface LocalPlaylist {
   tracks: CanonicalTrack[];
   createdAt: number;
   updatedAt: number;
+  /** Set while a link to it exists. */
+  share?: PlaylistShare;
+}
+
+export interface PlaylistShare {
+  id: string;
+  /** Lets this listener change or remove the link. */
+  key: string;
 }
 
 export interface PlayStat {
@@ -61,6 +70,7 @@ interface LibraryState {
   renamePlaylist: (id: string, name: string) => void;
   duplicatePlaylist: (id: string) => string | null;
   setPlaylistCover: (id: string, artworkUrl?: string) => void;
+  setPlaylistShare: (id: string, share?: PlaylistShare) => void;
   reorderPlaylistTracks: (id: string, fromIndex: number, toIndex: number) => boolean;
   deletePlaylist: (id: string) => void;
   addToPlaylist: (id: string, track: CanonicalTrack) => void;
@@ -357,6 +367,7 @@ export const useLibraryStore = create<LibraryState>()(
             ...get().playlists,
             {
               ...source,
+              share: undefined,
               id: nextId,
               name: `${source.name} copy`,
               tracks: [...source.tracks],
@@ -402,7 +413,12 @@ export const useLibraryStore = create<LibraryState>()(
         return true;
       },
 
+      setPlaylistShare: (id, share) => {
+        set({ playlists: get().playlists.map((p) => (p.id === id ? { ...p, share } : p)) });
+      },
+
       deletePlaylist: (id) => {
+        notePlaylistDeleted(id);
         set({
           playlists: get().playlists.filter((p) => p.id !== id),
           recentlyPlayedPlaylistIds: get().recentlyPlayedPlaylistIds.filter((pid) => pid !== id),

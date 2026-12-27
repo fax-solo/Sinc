@@ -1,8 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import worker, { openInApp } from './index';
+import type { Env } from './util';
 
 const HOST = 'https://sinc.example.workers.dev';
-const get = (path: string) => worker.fetch(new Request(HOST + path));
+const get = (path: string) => worker.fetch(new Request(HOST + path), {} as Env);
 const catalog = (data: unknown) => {
   const mock = vi.fn(async (_url: string) => Response.json(data));
   vi.stubGlobal('fetch', mock);

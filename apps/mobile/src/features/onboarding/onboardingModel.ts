@@ -18,7 +18,14 @@ export const ONBOARDING_RECORD_VERSION = 1;
 export const MAX_ONBOARDING_GENRES = 5;
 export const MAX_ONBOARDING_ARTISTS = 10;
 
-export const ONBOARDING_STEPS = ['welcome', 'identity', 'genres', 'artists', 'finish'] as const;
+export const ONBOARDING_STEPS = [
+  'welcome',
+  'account',
+  'identity',
+  'genres',
+  'artists',
+  'finish',
+] as const;
 export type OnboardingStep = (typeof ONBOARDING_STEPS)[number];
 
 /**

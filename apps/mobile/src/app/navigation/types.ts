@@ -33,6 +33,7 @@ export type RootStackParamList = {
   Notifications: undefined;
   Downloads: undefined;
   Settings: undefined;
+  Account: undefined;
   Security: undefined;
   About: undefined;
   SpotifyImport: { initialUrl?: string } | undefined;

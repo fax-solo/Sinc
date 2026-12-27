@@ -1,13 +1,5 @@
-import { useRef, useState, type ReactNode, type RefObject } from 'react';
-import {
-  Image,
-  Platform,
-  Pressable,
-  ScrollView,
-  TextInput,
-  View,
-  type TextInputProps,
-} from 'react-native';
+import { useRef, useState, type ReactNode } from 'react';
+import { Image, Pressable, ScrollView, TextInput, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import { Text } from '../../components/Text';
 import { toast } from '../../components/Overlays';
@@ -27,9 +19,11 @@ import {
   type OnboardingDraft,
 } from '../../../features/onboarding/onboardingModel';
 import { useOnboardingStore } from '../../../features/onboarding/onboardingStore';
+import { useAccountStore } from '../../../services/online/accountStore';
 import { nativeBridge } from '../../../services/native';
 import { BigButton, Footer, Rise, Springy, StepTitle } from '../parts';
 import { RecordTouchArea, useRecordStage } from '../RecordContext';
+import { StageField } from '../StageField';
 import { StepScroll } from '../StepScroll';
 
 const AVATAR_SIZE = 56;
@@ -42,8 +36,9 @@ const AVATAR_SIZE = 56;
 export function IdentityStep({ onNext }: { onNext: () => void }) {
   const { stage } = useRecordStage();
   const place = stage.places.identity;
+  const account = useAccountStore((state) => state.username);
   const initialDraft = useOnboardingStore.getState().record?.draft ?? emptyOnboardingDraft();
-  const [username, setUsername] = useState(initialDraft.username);
+  const [username, setUsername] = useState(account ?? initialDraft.username);
   const [displayName, setDisplayName] = useState(initialDraft.displayName);
   const [avatarId, setAvatarId] = useState(initialDraft.avatarId);
   const [customAvatarUri, setCustomAvatarUri] = useState(initialDraft.customAvatarUri ?? '');
@@ -216,26 +211,30 @@ export function IdentityStep({ onNext }: { onNext: () => void }) {
             </View>
           ) : null}
 
-          <IdentityField
-            label="Username"
-            value={username}
-            onChangeText={(value) => {
-              setUsername(value.slice(0, MAX_USERNAME_LENGTH));
-              if (errors.username) setErrors((previous) => ({ ...previous, username: undefined }));
-              commit({ username: value.slice(0, MAX_USERNAME_LENGTH) });
-            }}
-            placeholder="your_handle"
-            prefix="@"
-            maxLength={MAX_USERNAME_LENGTH}
-            error={errors.username}
-            helper="Letters, numbers and underscores."
-            autoCapitalize="none"
-            autoCorrect={false}
-            returnKeyType="next"
-            onSubmitEditing={() => displayNameRef.current?.focus()}
-          />
+          {/* The name of an account is decided already. */}
+          {account ? null : (
+            <StageField
+              label="Username"
+              value={username}
+              onChangeText={(value) => {
+                setUsername(value.slice(0, MAX_USERNAME_LENGTH));
+                if (errors.username)
+                  setErrors((previous) => ({ ...previous, username: undefined }));
+                commit({ username: value.slice(0, MAX_USERNAME_LENGTH) });
+              }}
+              placeholder="your_handle"
+              prefix="@"
+              maxLength={MAX_USERNAME_LENGTH}
+              error={errors.username}
+              helper="Letters, numbers and underscores."
+              autoCapitalize="none"
+              autoCorrect={false}
+              returnKeyType="next"
+              onSubmitEditing={() => displayNameRef.current?.focus()}
+            />
+          )}
 
-          <IdentityField
+          <StageField
             label="Name (optional)"
             value={displayName}
             onChangeText={(value) => {
@@ -276,91 +275,6 @@ function Disc({ selected, children }: { selected: boolean; children: ReactNode }
       }}
     >
       {children}
-    </View>
-  );
-}
-
-function IdentityField({
-  label,
-  value,
-  onChangeText,
-  placeholder,
-  maxLength,
-  error,
-  helper,
-  prefix,
-  inputRef,
-  ...rest
-}: TextInputProps & {
-  label: string;
-  value: string;
-  onChangeText: (value: string) => void;
-  maxLength: number;
-  error?: string;
-  helper?: string;
-  prefix?: string;
-  inputRef?: RefObject<TextInput>;
-}) {
-  const [focused, setFocused] = useState(false);
-  return (
-    <View style={{ marginBottom: spacing.md }}>
-      <View
-        style={{
-          backgroundColor: 'rgba(255,255,255,0.08)',
-          borderRadius: radii.lg,
-          borderWidth: 2,
-          borderColor: error ? colors.error : focused ? colors.accent : 'transparent',
-          paddingHorizontal: spacing.md,
-          paddingTop: 9,
-          paddingBottom: 10,
-        }}
-      >
-        <Text variant="small">{label}</Text>
-        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          {prefix ? (
-            <Text
-              style={{ fontSize: 19, lineHeight: 25, fontWeight: '700', color: colors.textMuted }}
-            >
-              {prefix}
-            </Text>
-          ) : null}
-          <TextInput
-            ref={inputRef}
-            value={value}
-            onChangeText={onChangeText}
-            placeholder={placeholder}
-            placeholderTextColor={colors.textMuted}
-            maxLength={maxLength}
-            accessibilityLabel={label}
-            selectionColor={colors.accent}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
-            style={{
-              flex: 1,
-              color: colors.text,
-              fontSize: 19,
-              fontWeight: '700',
-              padding: 0,
-              // The field itself shows focus; browsers would add a second ring.
-              ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : null),
-            }}
-            {...rest}
-          />
-        </View>
-      </View>
-      {error || helper ? (
-        <Text
-          variant="small"
-          accessibilityLiveRegion={error ? 'polite' : 'none'}
-          style={{
-            marginTop: 5,
-            marginLeft: 4,
-            color: error ? colors.error : colors.textSecondary,
-          }}
-        >
-          {error ?? helper}
-        </Text>
-      ) : null}
     </View>
   );
 }

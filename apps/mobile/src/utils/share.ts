@@ -16,7 +16,7 @@ const SHARED_IDS: Record<Exclude<ShareableType, 'mix'>, RegExp> = {
   song: /^(deezer|itunes):\d+$/,
   album: /^(deezer|itunes):\d+$/,
   artist: /^(deezer|itunes):\d+$/,
-  playlist: /^(deezer:\d+|ytmusic:.+|audius:.+)$/,
+  playlist: /^(deezer:\d+|ytmusic:.+|audius:.+|shared:[A-Z0-9]+)$/,
 };
 
 /** Cuts between characters: half an emoji cannot be put in a link. */

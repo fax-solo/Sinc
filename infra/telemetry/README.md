@@ -61,6 +61,9 @@ You get:
 - one row per install id: username, app version, last seen, blocked state
 - **Block / Unblock** per install (the app re-checks at launch and on foreground)
 - event counts per install
+- accounts and shared playlists (from `infra/links`), with **Block**, **Delete** and
+  **Remove**. Blocking an account also blocks the phones signed in to it. What an
+  account saved is never shown.
 
 ## API
 
@@ -74,6 +77,9 @@ You get:
 | GET    | `/admin/installs`    | session           | List installs                    |
 | GET    | `/admin/stats`       | session           | Totals and charts                |
 | POST   | `/admin/block`       | session           | `{ installId, blocked, reason }` |
+| GET    | `/admin/online`      | session           | Accounts and shared playlists    |
+| POST   | `/admin/account/*`   | session           | `block` or `delete`, `{ id }`    |
+| POST   | `/admin/link/delete` | session           | `{ id }`                         |
 | GET    | `/health`            | none              | Health check                     |
 
 ## Free-tier notes
@@ -94,7 +100,7 @@ npx wrangler deploy
 ## Limits worth knowing
 
 - An install id changes after a full uninstall/reinstall or clearing app data, which
-  also gets around a block. Only real accounts can prevent that.
+  also gets around a block, unless the person signs in to a blocked account.
 - Usernames are self-declared and can be empty or fake.
 - Devices that never connect stay invisible forever.
 - A block cannot be enforced on an offline, already-installed APK.

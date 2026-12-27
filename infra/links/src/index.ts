@@ -1,11 +1,15 @@
 /**
- * Pages behind shared Sinc links.
+ * Sinc online: the pages behind shared links, and the app's API under /api.
  *
  * Android opens these links in the app when it is installed (assetlinks.json).
  * Everyone else sees what was shared and where to get Sinc. Names and covers
- * come from the music catalog, never from the link, so nobody can put their own
- * words on this page. Nothing is stored.
+ * come from the music catalog, or from a playlist that can be removed in the
+ * dashboard; never from the link itself.
  */
+import { handleApi } from './api';
+import { findLink } from './playlists';
+import type { Env } from './util';
+
 const PACKAGE = 'com.sinc.app';
 /** Signing certificate of the released APKs. */
 const RELEASE_CERT_SHA256 =
@@ -102,7 +106,19 @@ async function itunesCard(kind: Kind, id: string): Promise<Card | null> {
   };
 }
 
-async function lookup(kind: Kind, id: string): Promise<Card | null> {
+async function sharedCard(env: Env, id: string): Promise<Card | null> {
+  const list = await findLink(env, id).catch(() => null);
+  if (!list) return null;
+  const songs = `${list.tracks.length} song${list.tracks.length === 1 ? '' : 's'}`;
+  return {
+    title: list.name,
+    subtitle: list.by ? `Playlist by ${list.by} · ${songs}` : `Playlist · ${songs}`,
+    image: list.cover,
+  };
+}
+
+async function lookup(env: Env, kind: Kind, id: string): Promise<Card | null> {
+  if (kind === 'playlist' && id.startsWith('shared:')) return sharedCard(env, id.slice(7));
   const match = /^(deezer|itunes):(\d{1,20})$/.exec(id);
   if (!match) return null;
   return match[1] === 'deezer' ? deezerCard(kind, match[2]) : itunesCard(kind, match[2]);
@@ -178,7 +194,15 @@ function decode(segment: string): string | null {
 }
 
 export default {
-  async fetch(request: Request): Promise<Response> {
+  async fetch(
+    request: Request,
+    env: Env,
+    context?: { waitUntil(work: Promise<unknown>): void }
+  ): Promise<Response> {
+    const { pathname } = new URL(request.url);
+    if (pathname.startsWith('/api/')) {
+      return handleApi(request, env, pathname.slice(5), (work) => context?.waitUntil(work));
+    }
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       return new Response('Method not allowed', { status: 405 });
     }
@@ -207,7 +231,7 @@ export default {
     const id = decode(segment);
     if (rest.length === 0 && isKind(kind) && id && id.length <= MAX_ID) {
       const appPath = `${kind}/${encodeURIComponent(id)}`;
-      const card = (await lookup(kind, id)) ?? FALLBACK[kind];
+      const card = (await lookup(env, kind, id)) ?? FALLBACK[kind];
       return page(card, { url: `${url.origin}/${appPath}`, appPath });
     }
     return page(

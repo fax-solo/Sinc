@@ -77,7 +77,7 @@ export function CoverWall({
         pointerEvents="none"
         colors={[`${colors.background}00`, `${colors.background}D0`, colors.background]}
         locations={[0, 0.62, 1]}
-        style={[styles.shade, { bottom: 0, height: height * 0.52 }]}
+        style={[styles.shade, { bottom: -1, height: height * 0.52 }]}
       />
     </Animated.View>
   );

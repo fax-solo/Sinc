@@ -30,6 +30,7 @@ export function createStage(width: number, height: number, topInset: number): St
     places: {
       // Waiting below the screen; it rolls in once the cover wall has gone.
       welcome: { x: width / 2, y: height + largest, diameter: largest },
+      account: { x: width - artists * 0.2, y: top + artists * 0.36, diameter: artists },
       identity: { x: width / 2, y: top + identity / 2, diameter: identity },
       genres: { x: width / 2, y: top + genres / 2, diameter: genres },
       artists: { x: width - artists * 0.2, y: top + artists * 0.36, diameter: artists },

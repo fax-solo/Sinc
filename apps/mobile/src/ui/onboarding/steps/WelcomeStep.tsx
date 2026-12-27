@@ -1,14 +1,23 @@
 import { Pressable, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import { Text } from '../../components/Text';
-import { colors, spacing } from '../../theme';
-import { BigButton, Footer, Rise } from '../parts';
+import { colors, radii, spacing } from '../../theme';
+import { BigButton, Footer, Rise, Springy } from '../parts';
 
 /**
  * The words over the cover wall. The empty space above them lets touches
  * through, so the covers behind can be tapped.
  */
-export function WelcomeStep({ onStart, onSkip }: { onStart: () => void; onSkip: () => void }) {
+export function WelcomeStep({
+  onAccount,
+  onWithout,
+  onSkip,
+}: {
+  /** Missing in a build without accounts. */
+  onAccount?: (mode: 'create' | 'signIn') => void;
+  onWithout: () => void;
+  onSkip: () => void;
+}) {
   return (
     <View pointerEvents="box-none" style={{ flex: 1, justifyContent: 'flex-end' }}>
       <View pointerEvents="none" style={{ paddingHorizontal: spacing.lg, gap: 12 }}>
@@ -39,28 +48,50 @@ export function WelcomeStep({ onStart, onSkip }: { onStart: () => void; onSkip: 
         </Rise>
         <Rise delay={450}>
           <Text color="textSecondary" style={{ fontSize: 16, lineHeight: 23, maxWidth: 320 }}>
-            Pick a few favorites and Sinc makes your first mixes.
+            {onAccount
+              ? 'Keep your music with an account, then make your first mixes.'
+              : 'Pick a few favorites and Sinc makes your first mixes.'}
           </Text>
         </Rise>
       </View>
 
       <View style={{ height: spacing.lg }} />
       <Footer>
-        <Rise delay={560}>
-          <BigButton label="Get started" onPress={onStart} />
+        <Rise delay={560} style={{ gap: spacing.sm }}>
+          {onAccount ? (
+            <>
+              <BigButton label="Create account" onPress={() => onAccount('create')} />
+              <Springy
+                onPress={() => onAccount('signIn')}
+                label="Sign in"
+                style={{
+                  height: 60,
+                  borderRadius: radii.full,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor: 'rgba(255,255,255,0.14)',
+                }}
+              >
+                <Text style={{ fontSize: 17, lineHeight: 23, fontWeight: '800' }}>Sign in</Text>
+              </Springy>
+            </>
+          ) : (
+            <BigButton label="Get started" onPress={onWithout} />
+          )}
         </Rise>
         <Rise delay={660} style={{ alignItems: 'center' }}>
           <Pressable
-            onPress={onSkip}
+            onPress={onAccount ? onWithout : onSkip}
             accessibilityRole="button"
-            accessibilityLabel="Skip setup for now"
             style={({ pressed }) => ({
               paddingVertical: 12,
               paddingHorizontal: 20,
               opacity: pressed ? 0.55 : 1,
             })}
           >
-            <Text style={{ color: colors.textSecondary, fontWeight: '600' }}>Skip for now</Text>
+            <Text style={{ color: colors.textSecondary, fontWeight: '600' }}>
+              {onAccount ? 'Continue without an account' : 'Skip for now'}
+            </Text>
           </Pressable>
         </Rise>
       </Footer>

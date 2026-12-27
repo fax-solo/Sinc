@@ -13,14 +13,19 @@
  *   GET  /admin/installs    list installs (session)
  *   GET  /admin/stats       totals and charts (session)
  *   POST /admin/block       block/unblock one install (session)
+ *   GET  /admin/online      accounts and shared playlists (session)
+ *   POST /admin/account/block, /admin/account/delete, /admin/link/delete (session)
  *   GET  /health
  */
 import { hasSession, signedOutCookie, signIn } from './adminSession';
 import type { D1Database, D1PreparedStatement } from './d1';
 import { DASHBOARD_HTML } from './dashboard';
+import { blockAccount, deleteAccount, deleteLink, listOnline } from './online';
 
 export interface Env {
   DB: D1Database;
+  /** Accounts and shared playlists; without it the dashboard only shows installs. */
+  ONLINE?: D1Database;
   ADMIN_TOKEN?: string;
 }
 
@@ -110,7 +115,28 @@ async function handleAdmin(request: Request, url: URL, env: Env): Promise<Respon
   if (route === 'GET /admin/installs') return handleInstalls(env);
   if (route === 'GET /admin/stats') return handleStats(env);
   if (route === 'POST /admin/block') return handleBlock(request, env);
+  if (env.ONLINE) return handleOnline(request, route, env.ONLINE, env.DB);
   return json({ error: 'Not found' }, 404);
+}
+
+async function handleOnline(
+  request: Request,
+  route: string,
+  online: D1Database,
+  installs: D1Database
+): Promise<Response> {
+  if (route === 'GET /admin/online') return json(await listOnline(online));
+  if (request.method !== 'POST') return json({ error: 'Not found' }, 404);
+  const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+  const id = text(body?.id, 64);
+  if (!id) return json({ error: 'invalid id' }, 400);
+  if (route === 'POST /admin/account/block') {
+    const blocked = body?.blocked === true;
+    await blockAccount(online, installs, id, blocked, blocked ? text(body?.reason, 200) : null);
+  } else if (route === 'POST /admin/account/delete') await deleteAccount(online, id);
+  else if (route === 'POST /admin/link/delete') await deleteLink(online, id);
+  else return json({ error: 'Not found' }, 404);
+  return json({ ok: true });
 }
 
 async function handleEvents(request: Request, env: Env): Promise<Response> {

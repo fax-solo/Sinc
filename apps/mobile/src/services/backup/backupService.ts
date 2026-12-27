@@ -35,6 +35,7 @@ import {
   type RestoreSummary,
   type SincBackupPayload,
 } from './backupPayload';
+import { useAccountStore } from '../online/accountStore';
 export * from './backupPayload';
 
 const initialBackupInfo = storage.getObject<{
@@ -551,6 +552,9 @@ export async function restoreFromBackup(
       ...pickProfileFields(payload.profile),
       customAvatarUri,
     };
+    // Whoever is signed in keeps the name of the account.
+    const account = useAccountStore.getState().username;
+    if (account) profileData.username = account;
     storage.setObject(STORAGE_KEYS.PROFILE, profileData);
     useProfileStore.setState(profileData);
     if (profileData.username) {

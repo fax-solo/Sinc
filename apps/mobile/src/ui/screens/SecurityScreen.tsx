@@ -310,7 +310,7 @@ export function SecurityScreen() {
         <SettingsGroup
           title="What Sinc shares"
           order={2}
-          note="Sinc has no account and no cloud library. Your music, playlists and downloads stay on your device."
+          note="An account is optional. With one, your playlists, likes, follows, profile and settings are also saved online. Playlists you share can be seen by anyone with the link. Downloads and listening history stay on this phone."
         >
           <SettingsRow
             icon="bar-chart-outline"

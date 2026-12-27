@@ -24,6 +24,14 @@ import { openSongMenu } from '../songMenu/songMenuStore';
 import { playlistArtworkUrl } from '../../components/PlaylistCover';
 import { shuffled } from '../../services/local/affinity';
 import type { RootStackParamList } from '../../app/navigation/types';
+import {
+  removeSharedLink,
+  sharePlaylist,
+  stopSharingPlaylist,
+} from '../../services/online/sharedPlaylists';
+import { isOnlineConfigured } from '../../services/online/onlineApi';
+import { useProfileStore } from '../../features/profile/profileStore';
+import { shareEntity } from '../../utils/share';
 import { useDownloadedIds } from './collectionShared';
 import { usePageSides } from '../../hooks/usePageSides';
 
@@ -45,6 +53,9 @@ export function LocalPlaylistScreen({
   const playing = useVisiblePlayer((state) => state.status === 'playing');
   const [reorderMode, setReorderMode] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareBusy, setShareBusy] = useState(false);
+  const sharedAs = useProfileStore((state) => state.displayName.trim() || state.username.trim());
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [downloadBusy, setDownloadBusy] = useState(false);
   const [selectionActive, setSelectionActive] = useState(false);
@@ -72,6 +83,29 @@ export function LocalPlaylistScreen({
         : 'All songs are already downloaded or downloading',
       result.queued > 0 ? 'success' : 'default'
     );
+  };
+
+  const share = async () => {
+    if (!playlist || shareBusy) return;
+    setShareBusy(true);
+    try {
+      const id = await sharePlaylist(playlist.id);
+      setShareBusy(false);
+      await shareEntity({ type: 'playlist', id, title: playlist.name });
+    } catch (error) {
+      setShareBusy(false);
+      toast(error instanceof Error ? error.message : 'Could not share the playlist', 'error');
+    }
+  };
+
+  const stopSharing = async () => {
+    if (!playlist) return;
+    try {
+      await stopSharingPlaylist(playlist.id);
+      toast('The link no longer works', 'success');
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Could not remove the link', 'error');
+    }
   };
 
   if (!playlist) {
@@ -132,11 +166,20 @@ export function LocalPlaylistScreen({
         }}
         selectionRemoveLabel="Remove"
         headerRight={
-          <GlassButton
-            icon="ellipsis-horizontal"
-            label="Playlist options"
-            onPress={() => setActionsOpen(true)}
-          />
+          <View style={{ flexDirection: 'row', gap: spacing.xs }}>
+            {isOnlineConfigured() && tracks.length > 0 ? (
+              <GlassButton
+                icon={shareBusy ? 'hourglass-outline' : 'share-social-outline'}
+                label="Share playlist"
+                onPress={() => (playlist.share ? void share() : setShareOpen(true))}
+              />
+            ) : null}
+            <GlassButton
+              icon="ellipsis-horizontal"
+              label="Playlist options"
+              onPress={() => setActionsOpen(true)}
+            />
+          </View>
         }
         beforeTracks={
           <View style={{ marginTop: spacing.lg, gap: spacing.sm }}>
@@ -251,6 +294,16 @@ export function LocalPlaylistScreen({
             }
           }}
         />
+        {playlist.share ? (
+          <SheetRow
+            icon="link-outline"
+            label="Stop sharing"
+            onPress={() => {
+              setActionsOpen(false);
+              void stopSharing();
+            }}
+          />
+        ) : null}
         <SheetRow
           icon="trash-outline"
           label="Delete playlist"
@@ -263,6 +316,20 @@ export function LocalPlaylistScreen({
       </BottomSheet>
 
       <ConfirmDialog
+        visible={shareOpen}
+        title="Share this playlist?"
+        message={`Anyone with the link can see its name, its songs${
+          sharedAs ? ` and your name, “${sharedAs}”` : ''
+        }. After changing it, share it again to update the link.`}
+        confirmLabel="Share"
+        onCancel={() => setShareOpen(false)}
+        onConfirm={() => {
+          setShareOpen(false);
+          void share();
+        }}
+      />
+
+      <ConfirmDialog
         visible={deleteOpen}
         title="Delete playlist?"
         message={`“${playlist.name}” will be removed. Downloaded audio files stay on this device.`}
@@ -271,6 +338,8 @@ export function LocalPlaylistScreen({
         onCancel={() => setDeleteOpen(false)}
         onConfirm={() => {
           setDeleteOpen(false);
+          // Its link would stay online with nobody able to remove it.
+          if (playlist.share) void removeSharedLink(playlist.share).catch(() => undefined);
           deletePlaylist(playlist.id);
           toast('Playlist deleted', 'success');
           navigation.navigate('Main', {

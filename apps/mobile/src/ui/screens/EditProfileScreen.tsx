@@ -26,6 +26,7 @@ import {
   saveBackupToDevice,
   saveBackupWithPicker,
 } from '../../services/backup/backupService';
+import { useAccountStore } from '../../services/online/accountStore';
 import { ConfirmDialog, toast } from '../components/Overlays';
 
 interface FieldErrors {
@@ -38,6 +39,7 @@ export function EditProfileScreen() {
   const navigation = useNavigation();
 
   const profile = useProfileStore();
+  const account = useAccountStore((state) => state.username);
   const [username, setUsername] = useState(profile.username);
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [bio, setBio] = useState(profile.bio);
@@ -186,6 +188,7 @@ export function EditProfileScreen() {
   const handleReset = () => {
     setResetPromptVisible(false);
     profile.resetProfile();
+    if (account) profile.updateProfile({ username: account });
     const fresh = useProfileStore.getState();
     setUsername(fresh.username);
     setDisplayName(fresh.displayName);
@@ -301,7 +304,12 @@ export function EditProfileScreen() {
         <View style={{ gap: spacing.lg }}>
           <Field
             label="Username"
-            hint="Letters, numbers and underscores. Shown as @username."
+            hint={
+              account
+                ? 'You sign in with this name, so it stays the same.'
+                : 'Letters, numbers and underscores. Shown as @username.'
+            }
+            editable={!account}
             value={username}
             onChangeText={(text) => {
               setUsername(text.slice(0, MAX_USERNAME_LENGTH));

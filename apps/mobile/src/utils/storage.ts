@@ -108,6 +108,11 @@ export const STORAGE_KEYS = {
   LISTENING_JOURNAL: 'sinc.listeningJournal',
   SPOTIFY_MATCH_CACHE: 'sinc.spotifyMatchCache',
   TELEMETRY: 'sinc.telemetry',
+  ACCOUNT: 'sinc.account',
+  /** What this phone and the account last agreed on. */
+  ACCOUNT_SYNC: 'sinc.account.sync',
+  ACCOUNT_SYNCED_AT: 'sinc.account.syncedAt',
+  ACCOUNT_DELETED: 'sinc.account.deleted',
   INSTALL_NOTICE: 'sinc.telemetry.noticeRead',
   RESTORE_PROMPT_DISMISSED: 'sinc.restorePromptDismissed',
   DISPLAY_PREFS: 'sinc.displayPrefs',

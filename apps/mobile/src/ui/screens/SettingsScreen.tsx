@@ -9,11 +9,14 @@ import { colors, spacing } from '../theme';
 import { useProfileStore } from '../../features/profile/profileStore';
 import { ProfileAvatar } from '../components/ProfileAvatar';
 import { APP_VERSION } from '../../services/updates/appUpdates';
+import { useAccountStore } from '../../services/online/accountStore';
+import { isOnlineConfigured } from '../../services/online/onlineApi';
 import type { RootStackParamList } from '../../app/navigation/types';
 
 export function SettingsScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const profile = useProfileStore();
+  const account = useAccountStore((state) => state.username);
 
   return (
     <SettingsPage title="Settings" onBack={() => navigation.goBack()}>
@@ -83,6 +86,15 @@ export function SettingsScreen() {
       </SettingsGroup>
 
       <SettingsGroup title="Your data" order={3}>
+        {isOnlineConfigured() ? (
+          <SettingsRow
+            icon="cloud-outline"
+            title="Account"
+            detail={account ? 'Your music is saved online' : 'Save your playlists and likes online'}
+            value={account ? `@${account}` : 'Sign in'}
+            onPress={() => navigation.navigate('Account')}
+          />
+        ) : null}
         <SettingsRow
           icon="server-outline"
           title="Storage and backup"

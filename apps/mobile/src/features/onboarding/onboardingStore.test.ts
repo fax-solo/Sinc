@@ -201,6 +201,18 @@ describe('onboarding outcomes', () => {
     expect(useOnboardingStore.getState().record?.draft.username).toBe('nova');
   });
 
+  it('resumes at the account step and never stores the recovery code', () => {
+    ensureOnboardingDecision();
+    useOnboardingStore.getState().setStep('account');
+    useOnboardingStore.getState().setRecoveryCode('ABCDE-FGHJK');
+    expect(persistedOnboarding()?.step).toBe('account');
+    expect(JSON.stringify(persistedOnboarding())).not.toContain('ABCDE');
+    useOnboardingStore.setState({ record: null });
+    ensureOnboardingDecision();
+    expect(useOnboardingStore.getState().record?.step).toBe('account');
+    useOnboardingStore.getState().setRecoveryCode(null);
+  });
+
   it('keeps one entry per artist even when providers change casing', () => {
     ensureOnboardingDecision();
     useOnboardingStore.getState().toggleArtist('Nova');

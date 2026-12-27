@@ -21,6 +21,7 @@ import { DownloadSettingsScreen } from '../../ui/screens/DownloadSettingsScreen'
 import { NotificationsScreen } from '../../ui/screens/NotificationsScreen';
 import { DownloadsScreen } from '../../ui/screens/DownloadsScreen';
 import { SettingsScreen } from '../../ui/screens/SettingsScreen';
+import { AccountScreen } from '../../ui/screens/AccountScreen';
 import { SecurityScreen } from '../../ui/screens/SecurityScreen';
 import { AboutScreen } from '../../ui/screens/AboutScreen';
 import { SpotifyImportScreen } from '../../ui/screens/SpotifyImportScreen';
@@ -104,6 +105,7 @@ export function RootNavigator() {
             <Stack.Screen name="Notifications" component={NotificationsScreen} />
             <Stack.Screen name="Downloads" component={DownloadsScreen} />
             <Stack.Screen name="Settings" component={SettingsScreen} />
+            <Stack.Screen name="Account" component={AccountScreen} />
             <Stack.Screen name="Security" component={SecurityScreen} />
             <Stack.Screen name="About" component={AboutScreen} />
             <Stack.Screen name="SpotifyImport" component={SpotifyImportScreen} />

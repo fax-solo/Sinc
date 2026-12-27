@@ -67,7 +67,7 @@ graph TD
 ### I. Local-First Philosophy
 
 - **Zero Cloud Dependence**: Sinc does not require a hosted backend to search, stream, resolve metadata, or download music. All state persists directly on the user's device via high-performance MMKV storage.
-- **Privacy by Design**: Listening events, taste vectors, and library entries never leave the device. Each online install reports only a random install id, the app version, open dates and the profile username, so releases can be followed and misused installs blocked (`infra/telemetry`); the app says so in a one-time notice and in Settings.
+- **Privacy by Design**: Listening events and taste vectors never leave the device. Library entries only do so when the listener signs in to an optional account or shares a playlist (`infra/links`). Each online install reports only a random install id, the app version, open dates and the profile username, so releases can be followed and misused installs blocked (`infra/telemetry`); the app says so in a one-time notice and in Settings.
 - **File System Sovereignty**: Downloaded audio is not siloed in a private encrypted sandbox. Audio files are exported directly into the public Android `Music/Sinc/` directory as standard `.m4a` or `.mp3` containers with full ID3v2.4 / MP4 metadata.
 
 ### II. Two-Tier Content Resolution

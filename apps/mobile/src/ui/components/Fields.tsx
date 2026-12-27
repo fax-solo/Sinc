@@ -1,4 +1,4 @@
-import { forwardRef } from 'react';
+import { forwardRef, useState } from 'react';
 import {
   Pressable,
   TextInput,
@@ -128,29 +128,56 @@ interface FieldProps extends Omit<TextInputProps, 'style'> {
   multiline?: boolean;
 }
 
-export function Field({ label, hint, error, multiline, ...rest }: FieldProps) {
+export function Field({ label, hint, error, multiline, secureTextEntry, ...rest }: FieldProps) {
+  const [shown, setShown] = useState(false);
   return (
     <View style={{ gap: 8 }}>
       {label ? <Text variant="bodyStrong">{label}</Text> : null}
-      <TextInput
-        placeholderTextColor={colors.textSecondary}
-        selectionColor={colors.accent}
-        multiline={multiline}
-        style={{
-          minHeight: multiline ? 104 : 54,
-          borderRadius: 20,
-          backgroundColor: colors.glassStrong,
-          borderWidth: 1.5,
-          borderColor: error ? colors.error : 'transparent',
-          color: colors.text,
-          paddingHorizontal: 18,
-          paddingVertical: multiline ? 14 : 0,
-          fontFamily: 'sans-serif',
-          fontSize: 16,
-          textAlignVertical: multiline ? 'top' : 'center',
-        }}
-        {...rest}
-      />
+      <View>
+        <TextInput
+          placeholderTextColor={colors.textSecondary}
+          selectionColor={colors.accent}
+          multiline={multiline}
+          secureTextEntry={secureTextEntry && !shown}
+          style={{
+            minHeight: multiline ? 104 : 54,
+            borderRadius: 20,
+            backgroundColor: colors.glassStrong,
+            borderWidth: 1.5,
+            borderColor: error ? colors.error : 'transparent',
+            color: colors.text,
+            paddingHorizontal: 18,
+            paddingRight: secureTextEntry ? 54 : 18,
+            paddingVertical: multiline ? 14 : 0,
+            fontFamily: 'sans-serif',
+            fontSize: 16,
+            textAlignVertical: multiline ? 'top' : 'center',
+          }}
+          {...rest}
+        />
+        {secureTextEntry ? (
+          <Pressable
+            onPress={() => setShown((value) => !value)}
+            accessibilityRole="button"
+            accessibilityLabel={shown ? 'Hide password' : 'Show password'}
+            style={{
+              position: 'absolute',
+              right: 4,
+              top: 0,
+              bottom: 0,
+              width: 48,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Ionicons
+              name={shown ? 'eye-off-outline' : 'eye-outline'}
+              size={21}
+              color={colors.textSecondary}
+            />
+          </Pressable>
+        ) : null}
+      </View>
       {error ? (
         <Text variant="caption" style={{ color: colors.error }}>
           {error}

@@ -10,7 +10,7 @@ export const DASHBOARD_HTML = `<!doctype html>
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>Sinc · Installs</title>
+<title>Sinc · Admin</title>
 <style nonce="__NONCE__">
   :root {
     color-scheme: dark;
@@ -88,6 +88,8 @@ export const DASHBOARD_HTML = `<!doctype html>
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
   .good { color: var(--accent); }
   .bad { color: var(--bad); }
+  .gap { margin-top: 14px; }
+  td .btn + .btn { margin-left: 8px; }
   .foot { margin-top: 16px; font-size: 12px; }
   @media (max-width: 900px) {
     .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -100,8 +102,8 @@ export const DASHBOARD_HTML = `<!doctype html>
 <header class="top">
   <div>
     <div class="eyebrow">SINC · ADMIN</div>
-    <h1>Install dashboard</h1>
-    <p class="sub">Installs, versions and the blocklist.</p>
+    <h1>Sinc dashboard</h1>
+    <p class="sub">Installs, accounts, shared playlists and the blocklist.</p>
   </div>
   <div class="tokenbar">
     <input id="token" type="password" placeholder="Admin token" autocomplete="off"/>
@@ -149,8 +151,32 @@ export const DASHBOARD_HTML = `<!doctype html>
   </div>
 </section>
 
+<section id="online" class="panel gap" hidden>
+  <div class="panel-head"><h2>Accounts</h2><span id="accountCount" class="muted"></span></div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>User</th><th>Last seen</th><th>Created</th><th>Status</th><th>Email</th><th>Playlists</th><th>Saved</th><th></th></tr>
+      </thead>
+      <tbody id="accountRows"></tbody>
+    </table>
+  </div>
+</section>
+
+<section id="shared" class="panel gap" hidden>
+  <div class="panel-head"><h2>Shared playlists</h2><span id="linkCount" class="muted"></span></div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>Name</th><th>Songs</th><th>Shared by</th><th>Updated</th><th>Link id</th><th></th></tr>
+      </thead>
+      <tbody id="linkRows"></tbody>
+    </table>
+  </div>
+</section>
+
 <footer class="muted foot">
-  Names are self-declared · install ids reset on reinstall · blocking is advisory for offline installs.
+  Blocking an account also blocks the phones signed in to it · install names are self-declared · install ids reset on reinstall · blocking is advisory for offline installs.
 </footer>
 
 <script nonce="__NONCE__">
@@ -353,13 +379,99 @@ export const DASHBOARD_HTML = `<!doctype html>
     }
   }
 
+  function addButton(host, label, danger, onclick) {
+    var button = document.createElement('button');
+    button.className = danger ? 'btn danger' : 'btn';
+    button.textContent = label;
+    button.onclick = onclick;
+    host.appendChild(button);
+  }
+
+  function emptyRow(tbody, columns, message) {
+    if (tbody.children.length > 0) return;
+    var tr = document.createElement('tr');
+    cell(tr, message, 'muted').colSpan = columns;
+    tbody.appendChild(tr);
+  }
+
+  function change(path, body) {
+    post(path, body).then(load).catch(showError);
+  }
+
+  function renderAccounts(accounts) {
+    var tbody = el('accountRows');
+    tbody.textContent = '';
+    setText('accountCount', accounts.length);
+    accounts.forEach(function (account) {
+      var tr = document.createElement('tr');
+      cell(tr, '@' + account.username);
+      cell(tr, new Date(account.last_seen).toLocaleString());
+      cell(tr, new Date(account.created_at).toLocaleDateString());
+      var status = cell(tr, account.blocked ? 'blocked' : 'active', account.blocked ? 'bad' : 'good');
+      if (account.block_reason) status.title = account.block_reason;
+      cell(tr, account.has_email ? 'yes' : '-');
+      cell(tr, account.playlists);
+      cell(tr, Math.ceil(account.bytes / 1024) + ' KB');
+      var actions = cell(tr, '');
+      addButton(actions, account.blocked ? 'Unblock' : 'Block', account.blocked, function () {
+        var reason = '';
+        if (!account.blocked) {
+          reason = window.prompt('Reason shown to @' + account.username + ' (optional)');
+          if (reason === null) return;
+        }
+        change('/admin/account/block', { id: account.id, blocked: !account.blocked, reason: reason });
+      });
+      addButton(actions, 'Delete', true, function () {
+        if (window.confirm('Delete @' + account.username + ' and everything it saved? This cannot be undone.')) {
+          change('/admin/account/delete', { id: account.id });
+        }
+      });
+      tbody.appendChild(tr);
+    });
+    emptyRow(tbody, 8, 'No accounts yet');
+  }
+
+  function renderLinks(links) {
+    var tbody = el('linkRows');
+    tbody.textContent = '';
+    setText('linkCount', links.length);
+    links.forEach(function (link) {
+      var tr = document.createElement('tr');
+      cell(tr, link.name);
+      cell(tr, link.track_count);
+      var by = cell(tr, link.username ? '@' + link.username : 'no account');
+      if (link.install_id) by.title = link.install_id;
+      cell(tr, new Date(link.updated_at).toLocaleString());
+      cell(tr, link.id, 'mono');
+      addButton(cell(tr, ''), 'Remove', true, function () {
+        if (window.confirm('Remove the link to "' + link.name + '"?')) {
+          change('/admin/link/delete', { id: link.id });
+        }
+      });
+      tbody.appendChild(tr);
+    });
+    emptyRow(tbody, 6, 'Nothing shared yet');
+  }
+
   function load() {
     el('status').textContent = 'Loading...';
-    Promise.all([api('/admin/stats'), api('/admin/installs')]).then(function (results) {
+    Promise.all([
+      api('/admin/stats'),
+      api('/admin/installs'),
+      api('/admin/online').catch(function (error) {
+        if (error.status === 404) return null;
+        throw error;
+      })
+    ]).then(function (results) {
       setSignedIn(true);
       renderStats(results[0]);
       installsCache = results[1].installs || [];
       renderInstalls();
+      el('online').hidden = el('shared').hidden = !results[2];
+      if (results[2]) {
+        renderAccounts(results[2].accounts);
+        renderLinks(results[2].links);
+      }
       el('status').textContent = 'Updated ' + new Date().toLocaleTimeString();
     }).catch(showError);
   }

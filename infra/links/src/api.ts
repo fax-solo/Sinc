@@ -1,0 +1,72 @@
+import {
+  authenticate,
+  changePassword,
+  confirmEmail,
+  deleteAccount,
+  finishReset,
+  login,
+  logout,
+  recover,
+  register,
+  renewRecoveryCode,
+  startEmail,
+  startReset,
+} from './accounts';
+import { handleDoc, listDocs } from './docs';
+import { mailReady } from './mail';
+import { createLink, handleLink } from './playlists';
+import { ApiError, json, type Env } from './util';
+
+type Later = (work: Promise<unknown>) => void;
+
+async function route(request: Request, env: Env, path: string, later: Later): Promise<Response> {
+  const link = /^links\/([A-Za-z0-9]{1,40})$/.exec(path);
+  if (link) return handleLink(request, env, link[1]);
+  if (path === 'info') return json({ email: mailReady(env) });
+  if (request.method === 'POST') {
+    if (path === 'register') return register(request, env);
+    if (path === 'login') return login(request, env);
+    if (path === 'recover') return recover(request, env);
+    if (path === 'reset/start') return startReset(request, env, later);
+    if (path === 'reset/finish') return finishReset(request, env);
+    if (path === 'links') {
+      const account = request.headers.has('authorization')
+        ? await authenticate(request, env)
+        : null;
+      return createLink(request, env, account);
+    }
+  }
+  const account = await authenticate(request, env);
+  if (request.method === 'POST') {
+    if (path === 'logout') return logout(env, account);
+    if (path === 'password') return changePassword(request, env, account);
+    if (path === 'email') return startEmail(request, env, account);
+    if (path === 'email/confirm') return confirmEmail(request, env, account);
+    if (path === 'recovery') return renewRecoveryCode(request, env, account);
+    if (path === 'delete') return deleteAccount(request, env, account);
+  }
+  if (path === 'me') return json({ username: account.username, email: account.email });
+  if (path === 'docs' && request.method === 'GET') return listDocs(env, account);
+  if (path.startsWith('docs/')) {
+    return handleDoc(request, env, account, decodeURIComponent(path.slice(5)));
+  }
+  throw new ApiError(404, 'not_found', 'Not found.');
+}
+
+export async function handleApi(
+  request: Request,
+  env: Env,
+  path: string,
+  later: Later
+): Promise<Response> {
+  try {
+    return await route(request, env, path, later);
+  } catch (error) {
+    if (error instanceof ApiError) {
+      return json({ code: error.code, message: error.message }, error.status);
+    }
+    // Details stay in the Worker log: they can describe the database.
+    console.error(error);
+    return json({ code: 'server', message: 'Sinc is having trouble. Try again later.' }, 500);
+  }
+}

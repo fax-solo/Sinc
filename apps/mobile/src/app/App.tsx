@@ -10,6 +10,7 @@ import { playerService } from '../services/player/PlayerService';
 import { startStoredCopyCleanup } from '../services/library/storedCopies';
 import { initLiveLyricLine } from '../services/lyrics/liveLyricLine';
 import { initAutoBackup } from '../services/backup/backupService';
+import { startAccountSync } from '../services/online/accountSync';
 import {
   flushTelemetry,
   initializeTelemetry,
@@ -47,9 +48,11 @@ export default function App() {
     // Network/disk maintenance is not needed for the first frame: run it
     // after the initial render and interactions settle.
     let stopCopyCleanup: (() => void) | undefined;
+    let stopAccountSync: (() => void) | undefined;
     let engineTimer: ReturnType<typeof setTimeout> | undefined;
     const deferred = InteractionManager.runAfterInteractions(() => {
       stopCopyCleanup = startStoredCopyCleanup();
+      stopAccountSync = startAccountSync();
       // Starting the tool is heavy: let the first screen load first.
       engineTimer = setTimeout(() => void playerService.warmEngine(), ENGINE_WARMUP_DELAY_MS);
       void useUpdateStore.getState().check();
@@ -67,6 +70,7 @@ export default function App() {
     return () => {
       deferred.cancel();
       stopCopyCleanup?.();
+      stopAccountSync?.();
       clearTimeout(engineTimer);
       subscription.remove();
     };

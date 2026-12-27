@@ -2,8 +2,8 @@
  * App-wide configuration.
  *
  * The local build talks directly to third-party providers (iTunes, Deezer,
- * LRCLIB, the on-device yt-dlp binary, Internet Archive...) — never to our own
- * backend. Optional provider API keys are left empty by default.
+ * LRCLIB, the on-device yt-dlp binary, Internet Archive...). Music never goes
+ * through our own servers; those only keep accounts, shared playlists and installs. Optional provider API keys are left empty by default.
  */
 export const config = {
   // Release distribution: Sinc is sideloaded from the public GitHub repo. The
@@ -27,4 +27,6 @@ export const config = {
   // Point this at the deployed telemetry Worker, e.g.
   // 'https://sinc-telemetry.<account>.workers.dev'.
   telemetryEndpoint: 'https://sinc-telemetry.faxsolo2214.workers.dev',
+  // Accounts and shared playlists (infra/links). Empty = both are off.
+  onlineEndpoint: 'https://sinc.faxsolo2214.workers.dev/api',
 } as const;

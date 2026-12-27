@@ -4,3 +4,10 @@
 name = "sinc"
 main = "src/index.ts"
 compatibility_date = "2026-01-01"
+
+# Accounts and shared playlists. Separate from the install data on purpose.
+# Create with: npx wrangler d1 create sinc-online
+[[d1_databases]]
+binding = "DB"
+database_name = "sinc-online"
+database_id = "12afa81a-2ea4-47c3-9dd4-3b777c2ef61b"

@@ -27,21 +27,22 @@ export function OnboardingGate({ children }: { children: ReactNode }) {
   const visible = useOnboardingVisible();
   const recordStatus = useOnboardingStore((state) => state.record?.status ?? null);
   const personalizationDone = usePersonalizationStore((state) => state.onboardingCompleted);
+  const showsCode = useOnboardingStore((state) => state.recoveryCode !== null);
   const restoreSummary = useBackupStore((state) => state.lastRestoreSummary);
 
   // Data restored while the flow was open wins over the flow.
   useEffect(() => {
     // Sinc also backs up an empty app; restoring that changes nothing here.
-    if (!restoreSummary || !hasEstablishedData()) return;
+    if (!restoreSummary || showsCode || !hasEstablishedData()) return;
     useOnboardingStore.getState().markCompletedFromExistingData('backup-restored');
-  }, [restoreSummary]);
+  }, [restoreSummary, showsCode]);
 
   // A restore marked the profile as onboarded.
   useEffect(() => {
-    if (personalizationDone && recordStatus === 'pending') {
+    if (personalizationDone && !showsCode && recordStatus === 'pending') {
       useOnboardingStore.getState().markCompletedFromExistingData('personalization-completed');
     }
-  }, [personalizationDone, recordStatus]);
+  }, [personalizationDone, recordStatus, showsCode]);
 
   return (
     <View style={{ flex: 1 }}>

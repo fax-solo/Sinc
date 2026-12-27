@@ -463,6 +463,8 @@ export interface NativeBackupModule {
   saveBackupWithPicker(jsonString: string): Promise<BackupSavePickerResult>;
   /** Reads custom profile avatar bytes from app-private storage as base64. */
   readCustomAvatar(): Promise<CustomAvatarReadResult | null>;
+  /** The profile photo as a small JPEG, base64. Missing where photos are not stored. */
+  readAvatarThumbnail?(maxSize: number): Promise<string | null>;
   /** Writes backed-up avatar bytes into app-private storage and returns its file URI. */
   restoreCustomAvatar(base64: string): Promise<string | null>;
 }

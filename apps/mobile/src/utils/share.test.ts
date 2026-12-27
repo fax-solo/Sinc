@@ -15,6 +15,9 @@ describe('buildShareLink', () => {
     expect(buildShareLink({ type: 'playlist', id: 'ytmusic:PL/a?b', title })).toBe(
       `${SHARE_HOST}/playlist/ytmusic%3APL%2Fa%3Fb`
     );
+    expect(buildShareLink({ type: 'playlist', id: 'shared:ABC23', title })).toBe(
+      `${SHARE_HOST}/playlist/shared%3AABC23`
+    );
   });
 
   it('searches by name when the id only exists on this phone', () => {

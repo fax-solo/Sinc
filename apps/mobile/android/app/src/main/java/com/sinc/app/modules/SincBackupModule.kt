@@ -4,6 +4,10 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -293,6 +297,57 @@ class SincBackupModule(reactContext: ReactApplicationContext) :
         promise.resolve(result)
       } catch (e: Exception) {
         Log.e(LOG_TAG, "Failed to read custom avatar: ${e.message}", e)
+        promise.resolve(null)
+      }
+    }.start()
+  }
+
+  /** The photo at a size that is quick to send; the original can be several MB. */
+  @ReactMethod
+  fun readAvatarThumbnail(maxSize: Int, promise: Promise) {
+    Thread {
+      try {
+        val avatar = File(reactApplicationContext.filesDir, "sinc_profile").listFiles()
+          ?.filter { it.isFile && it.name.startsWith("avatar-") && it.length() > 0 }
+          ?.maxByOrNull { it.lastModified() }
+        if (avatar == null) {
+          promise.resolve(null)
+          return@Thread
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(avatar.path, bounds)
+        val longest = maxOf(bounds.outWidth, bounds.outHeight)
+        var sample = 1
+        while (longest / (sample * 2) >= maxSize) sample *= 2
+        val decoded = BitmapFactory.decodeFile(
+          avatar.path,
+          BitmapFactory.Options().apply { inSampleSize = sample }
+        )
+        if (decoded == null) {
+          promise.resolve(null)
+          return@Thread
+        }
+        val degrees = when (
+          ExifInterface(avatar.path)
+            .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        ) {
+          ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+          ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+          ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+          else -> 0f
+        }
+        val scale = minOf(1f, maxSize.toFloat() / maxOf(decoded.width, decoded.height))
+        val matrix = Matrix().apply {
+          postScale(scale, scale)
+          postRotate(degrees)
+        }
+        val small =
+          Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+        val output = ByteArrayOutputStream()
+        small.compress(Bitmap.CompressFormat.JPEG, 85, output)
+        promise.resolve(Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP))
+      } catch (e: Exception) {
+        Log.e(LOG_TAG, "Failed to shrink the profile photo: ${e.message}", e)
         promise.resolve(null)
       }
     }.start()

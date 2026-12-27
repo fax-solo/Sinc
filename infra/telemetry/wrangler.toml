@@ -9,5 +9,11 @@ binding = "DB"
 database_name = "sinc-telemetry"
 database_id = "8048e41c-87ce-4aa4-b3bc-7a840332c828"
 
+# Accounts and shared playlists, owned by infra/links (same id as there).
+[[d1_databases]]
+binding = "ONLINE"
+database_name = "sinc-online"
+database_id = "12afa81a-2ea4-47c3-9dd4-3b777c2ef61b"
+
 # ADMIN_TOKEN is a secret, never a var:
 #   wrangler secret put ADMIN_TOKEN

@@ -417,6 +417,10 @@ function createBackup(): NativeBackupModule {
       const result = (await module.readCustomAvatar()) as CustomAvatarReadResult | null;
       return result ?? null;
     },
+    readAvatarThumbnail:
+      typeof module.readAvatarThumbnail === 'function'
+        ? (maxSize: number) => module.readAvatarThumbnail(maxSize) as Promise<string | null>
+        : undefined,
     restoreCustomAvatar: async (base64: string) => {
       if (typeof module.restoreCustomAvatar !== 'function') return null;
       const result = (await module.restoreCustomAvatar(base64)) as string | null;
