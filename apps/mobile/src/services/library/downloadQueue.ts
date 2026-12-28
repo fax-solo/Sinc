@@ -20,7 +20,7 @@ export interface QueueDownloadOptions {
 /**
  * Queues a user-selected batch of songs. Completed downloads and jobs already
  * in the queue are skipped. Concurrency is capped by the store scheduler
- * (MAX_CONCURRENT_DOWNLOADS = 2).
+ * (downloadLimit).
  *
  * Each track tries direct licensed sources (Archive/Jamendo/FMA) first and
  * falls back to the on-device engine unless a caller explicitly passes
@@ -51,4 +51,24 @@ export async function queueTracksForDownload(
     queued += 1;
   }
   return { queued, skipped };
+}
+
+/** Deletes the saved files of these songs, and stops the ones still on their way. */
+export async function deleteDownloads(
+  trackIds: readonly string[]
+): Promise<{ deleted: number; failed: number }> {
+  let deleted = 0;
+  let failed = 0;
+  for (const trackId of new Set(trackIds)) {
+    const { downloads, removeDownload } = useDownloadsStore.getState();
+    const records = downloads.filter((record) => record.track.id === trackId);
+    if (records.length === 0) continue;
+    try {
+      for (const record of records) await removeDownload(record.jobId);
+      deleted += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+  return { deleted, failed };
 }

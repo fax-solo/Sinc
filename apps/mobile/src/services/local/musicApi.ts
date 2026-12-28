@@ -21,7 +21,7 @@ import { useDownloadsStore } from '../../services/library/downloadsStore';
 import { deezer, isDeezerId, stripDeezerPrefix } from '../../services/providers/deezer';
 import { audius } from '../../services/providers/audius';
 import { itunes, stripItunesPrefix } from '../../services/providers/itunes';
-import { artistHubService } from './artistHubService';
+import { artistHubService, type ArtistDetailOptions } from './artistHubService';
 import { lrclib } from '../../services/providers/lrclib';
 import {
   findArchiveSource,
@@ -279,7 +279,7 @@ export const musicApi = {
   async getArtistDetail(
     id: string,
     fallbackName?: string,
-    options?: { forceRefresh?: boolean; signal?: AbortSignal }
+    options?: ArtistDetailOptions
   ): Promise<ArtistDetail> {
     return artistHubService.getArtistDetail(id, fallbackName, options);
   },

@@ -3,7 +3,7 @@
  *
  * The shipped mobile build is fully on-device and has no account session, so
  * no client is configured here (`getArtistStatisticsClient()` returns null).
- * The Artist Hub must then treat global followers/monthly listeners as
+ * The Artist Hub must then treat Sinc's own followers/monthly listeners as
  * unavailable and show only provider-reported metrics.
  *
  * When a hosted build is connected to the Sinc backend, implement this

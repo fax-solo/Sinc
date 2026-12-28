@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CanonicalTrack } from '@sinc/shared';
 import type { NativeDownloadResult } from '../native/types';
 import {
+  downloadLimit,
   useDownloadsStore,
   safeFileName,
   publicFileName,
@@ -226,6 +227,7 @@ function resetStore() {
 }
 
 beforeEach(() => {
+  useDownloadPreferences.setState({ atOnce: 2 });
   resetDownloadQueueForTests();
   resetStore();
   resetDirectSourceMissCache();
@@ -598,6 +600,70 @@ describe('downloadsStore (local)', () => {
     completeDownload(gates, jobIdForTrack(tracks[2]));
     await Promise.all(pending);
     expect(useDownloadsStore.getState().downloads.every((d) => d.phase === 'completed')).toBe(true);
+  });
+
+  it('starts more songs at once as soon as the setting allows it', async () => {
+    const gates = holdDirectDownloads();
+    findArchive.mockImplementation(async (candidate: CanonicalTrack) => ({
+      url: `https://archive.org/download/${candidate.id}.mp3`,
+      provider: 'archive',
+      mimeType: 'audio/mpeg',
+    }));
+    const tracks = ['more-a', 'more-b', 'more-c', 'more-d', 'more-e'].map((id) => track(id));
+    const pending = tracks.map((candidate) =>
+      useDownloadsStore.getState().downloadTrack(candidate)
+    );
+    await vi.waitFor(() => expect(downloaderMock.download).toHaveBeenCalledTimes(2));
+    useDownloadPreferences.getState().setAtOnce(4);
+    await vi.waitFor(() => expect(downloaderMock.download).toHaveBeenCalledTimes(4));
+    expect(useDownloadsStore.getState().getDownload('more-e')?.phase).toBe('queued');
+    for (const one of tracks.slice(0, 4)) completeDownload(gates, jobIdForTrack(one));
+    await vi.waitFor(() => expect(downloaderMock.download).toHaveBeenCalledTimes(5));
+    completeDownload(gates, jobIdForTrack(tracks[4]));
+    await Promise.all(pending);
+  });
+
+  it('lets other songs download while refused ones wait, and asks for less', async () => {
+    vi.useFakeTimers();
+    try {
+      useDownloadPreferences.setState({ atOnce: 4 });
+      findArchive.mockResolvedValue(null);
+      const refusals = new Set(['wait-a', 'wait-b', 'wait-c', 'wait-d'].map((id) => track(id).id));
+      const refused = new Set(
+        ['wait-a', 'wait-b', 'wait-c', 'wait-d'].map((id) => jobIdForTrack(track(id)))
+      );
+      let running = 0;
+      let mostLater = 0;
+      ytMock.download.mockImplementation(async (...args: unknown[]) => {
+        const jobId = String(args[0]);
+        if (refused.delete(jobId)) {
+          throw Object.assign(new Error('HTTP Error 403'), { code: 'SOURCE_REFUSED' });
+        }
+        running += 1;
+        mostLater = Math.max(mostLater, running);
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        running -= 1;
+        return { localUri: `file:///x/${jobId}.m4a`, durationMs: 180_000, mimeType: 'audio/mp4' };
+      });
+      const others = ['next-a', 'next-b', 'next-c'];
+      const pending = [...refusals, ...others].map((id) =>
+        useDownloadsStore.getState().downloadTrack(track(id))
+      );
+      // Long before the refused ones may try again.
+      await vi.advanceTimersByTimeAsync(20_000);
+      const phase = (id: string) => useDownloadsStore.getState().getDownload(id)?.phase;
+      expect(others.map(phase)).toEqual(['completed', 'completed', 'completed']);
+      expect([...refusals].map(phase)).toEqual(['source', 'source', 'source', 'source']);
+      expect(mostLater).toBe(2);
+      expect(downloadLimit()).toBe(2);
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await Promise.all(pending);
+      expect([...refusals].every((id) => phase(id) === 'completed')).toBe(true);
+      expect(mostLater).toBe(2);
+      expect(downloadLimit()).toBe(4);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps every overflow download queued instead of failing it', async () => {

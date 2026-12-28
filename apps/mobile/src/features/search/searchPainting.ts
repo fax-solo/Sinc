@@ -9,7 +9,11 @@ import { countSearchRows } from './searchCachePolicy';
 /** Most searches are complete by now, and then paint exactly once. */
 export const EARLY_PAINT_MS = 900;
 
-/** Shows at most one unfinished answer, and only when the search takes long. */
+/**
+ * Shows at most one unfinished answer, and only when the search takes long. An
+ * answer that only lacks playlists (not `interim`) is shown at once: its songs
+ * and its top result stay where they are.
+ */
 export function createEarlyPaint(
   paint: (partial: SearchResults) => void,
   delayMs = EARLY_PAINT_MS
@@ -17,8 +21,9 @@ export function createEarlyPaint(
   let latest: SearchResults | null = null;
   let due = false;
   let done = false;
+  let stopped = false;
   const tryPaint = (): void => {
-    if (!due || done || !latest) return;
+    if (!due || done || stopped || !latest) return;
     done = true;
     paint(latest);
   };
@@ -28,11 +33,17 @@ export function createEarlyPaint(
   }, delayMs);
   return {
     offer: (partial) => {
+      if (stopped) return;
       latest = partial;
+      if (!partial.interim) {
+        done = true;
+        paint(partial);
+        return;
+      }
       tryPaint();
     },
     stop: () => {
-      done = true;
+      stopped = true;
       clearTimeout(timer);
     },
   };

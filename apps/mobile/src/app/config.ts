@@ -27,6 +27,8 @@ export const config = {
   // Point this at the deployed telemetry Worker, e.g.
   // 'https://sinc-telemetry.<account>.workers.dev'.
   telemetryEndpoint: 'https://sinc-telemetry.faxsolo2214.workers.dev',
+  // The dashboard an admin sees in the app. Same Worker as the install data.
+  adminEndpoint: 'https://sinc-telemetry.faxsolo2214.workers.dev/admin',
   // Accounts and shared playlists (infra/links). Empty = both are off.
   onlineEndpoint: 'https://sinc.faxsolo2214.workers.dev/api',
 } as const;

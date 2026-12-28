@@ -9,6 +9,7 @@ import java.net.URLDecoder
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -23,6 +24,8 @@ import java.util.concurrent.atomic.AtomicReference
 object SincPieceDownload {
   const val PIECE_BYTES = 1024L * 1024
   private const val CONNECTIONS = 4
+  /** For all songs together: more would only make each one slower. */
+  private val connections = Semaphore(12, true)
   private const val TIMEOUT_MS = 15_000
   private val RETRY_AFTER_MS = longArrayOf(500, 1_500, 3_000)
 
@@ -87,7 +90,7 @@ object SincPieceDownload {
           try {
             while (!halted()) {
               val index = waiting.poll() ?: break
-              fetch(source.url, pieces[index], file, written, halted)
+              if (!withConnection(halted) { fetch(source.url, pieces[index], file, written, halted) }) break
               if (!halted()) synchronized(notes) { notes.appendText("\n$index") }
             }
           } catch (error: Exception) {
@@ -111,6 +114,17 @@ object SincPieceDownload {
     if (!part.renameTo(result)) throw IOException("Could not finish the download")
     notes.delete()
     return result
+  }
+
+  /** False when the download was stopped before a connection was free. */
+  internal fun withConnection(halted: () -> Boolean, work: () -> Unit): Boolean {
+    while (!connections.tryAcquire(300, TimeUnit.MILLISECONDS)) if (halted()) return false
+    try {
+      work()
+    } finally {
+      connections.release()
+    }
+    return true
   }
 
   private fun fetch(

@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import type { CanonicalTrack } from '@sinc/shared';
-import { QuickTile } from '../components/QuickTile';
+import { QuickTile, RemoveTile } from '../components/QuickTile';
 import { ConfirmDialog, toast } from '../components/Overlays';
 import { playerService } from '../../services/player/PlayerService';
-import { queueTracksForDownload } from '../../services/library/downloadQueue';
+import { deleteDownloads, queueTracksForDownload } from '../../services/library/downloadQueue';
+import { useDownloadsStore } from '../../services/library/downloadsStore';
 import { AddToPlaylistSheet } from './AddToPlaylistSheet';
 import { TrackSelectionBar } from './TrackSelectionBar';
 import type { TrackSelection } from './useTrackSelection';
@@ -14,47 +15,50 @@ interface TrackSelectionFooterProps {
   tracks: CanonicalTrack[];
   showDownload?: boolean;
   onRemoveSelected?: (tracks: CanonicalTrack[]) => void;
-  removeLabel?: string;
+  /** What `onRemoveSelected` takes them out of: "this playlist". */
+  removeFrom?: string;
   bottomInset?: number;
 }
 
-/** What can be done with several songs at once, as the tiles of the song menu. */
+const songs = (count: number) => `${count} song${count === 1 ? '' : 's'}`;
+
+/**
+ * What can be done with several songs at once, as the tiles of the song menu.
+ * Every command closes it: what happens next is told by a toast.
+ */
 export function TrackSelectionFooter({
   selection,
   tracks,
   showDownload = true,
   onRemoveSelected,
-  removeLabel = 'Remove',
+  removeFrom = 'this playlist',
   bottomInset,
 }: TrackSelectionFooterProps) {
   const [playlistOpen, setPlaylistOpen] = useState(false);
-  const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
-  const [downloading, setDownloading] = useState(false);
+  const [confirm, setConfirm] = useState<'remove' | 'delete' | null>(null);
+  const downloads = useDownloadsStore((state) => state.downloads);
 
   const selectedTracks = tracks.filter((track) => selection.selectedIds.has(track.id));
   const count = selectedTracks.length;
   const allSelected = tracks.length > 0 && count === tracks.length;
 
-  const download = async () => {
-    if (count === 0 || downloading) return;
-    setDownloading(true);
-    try {
-      const result = await queueTracksForDownload(selectedTracks);
-      if (result.queued > 0) {
-        toast(
-          `Downloading ${result.queued} song${result.queued === 1 ? '' : 's'}${
-            result.skipped > 0 ? ` · ${result.skipped} already offline` : ''
-          }`,
-          'success'
-        );
-      } else {
-        toast('Selected songs are already downloaded or downloading', 'default');
-      }
-    } catch {
-      toast('Could not start those downloads', 'error');
-    } finally {
-      setDownloading(false);
-    }
+  const onPhone = new Set(downloads.map((record) => record.track.id));
+  // Stays while songs are picked, so the tray does not grow under the finger.
+  const canDelete = tracks.some((track) => onPhone.has(track.id));
+  const toDelete = selectedTracks.filter((track) => onPhone.has(track.id));
+
+  const download = () => {
+    selection.cancel();
+    queueTracksForDownload(selectedTracks).then(
+      ({ queued, skipped }) =>
+        queued > 0
+          ? toast(
+              `Downloading ${songs(queued)}${skipped > 0 ? ` · ${skipped} already offline` : ''}`,
+              'success'
+            )
+          : toast('Selected songs are already downloaded or downloading', 'default'),
+      () => toast('Could not start those downloads', 'error')
+    );
   };
 
   const play = () => {
@@ -63,20 +67,29 @@ export function TrackSelectionFooter({
   };
 
   const queue = async () => {
+    selection.cancel();
     const added = await playerService.addTracksToQueue(selectedTracks);
     toast(
-      added > 0 ? `Added ${added} song${added === 1 ? '' : 's'} to queue` : 'Already in your queue',
+      added > 0 ? `Added ${songs(added)} to queue` : 'Already in your queue',
       added > 0 ? 'success' : 'default'
     );
-    selection.cancel();
   };
 
   const remove = () => {
-    if (count === 0) return;
-    setConfirmRemoveOpen(false);
-    onRemoveSelected?.(selectedTracks);
-    toast(`Removed ${count} song${count === 1 ? '' : 's'} from this playlist`, 'success');
+    setConfirm(null);
     selection.cancel();
+    onRemoveSelected?.(selectedTracks);
+    toast(`Removed ${songs(count)} from ${removeFrom}`, 'success');
+  };
+
+  const deleteFiles = () => {
+    setConfirm(null);
+    selection.cancel();
+    void deleteDownloads(toDelete.map((track) => track.id)).then(({ deleted, failed }) =>
+      failed > 0
+        ? toast(`Could not delete ${songs(failed)}`, 'error')
+        : toast(`Deleted ${songs(deleted)} from this phone`, 'success')
+    );
   };
 
   return (
@@ -89,6 +102,30 @@ export function TrackSelectionFooter({
         onSelectAll={() => selection.selectAll(tracks.map((track) => track.id))}
         onDeselectAll={selection.deselectAll}
         bottomInset={bottomInset}
+        removal={
+          onRemoveSelected || canDelete ? (
+            <>
+              {onRemoveSelected ? (
+                <RemoveTile
+                  icon="remove-circle-outline"
+                  label="Remove"
+                  detail={`from ${removeFrom}`}
+                  disabled={count === 0}
+                  onPress={() => setConfirm('remove')}
+                />
+              ) : null}
+              {canDelete ? (
+                <RemoveTile
+                  icon="trash-outline"
+                  label="Delete"
+                  detail="from this phone"
+                  disabled={toDelete.length === 0}
+                  onPress={() => setConfirm('delete')}
+                />
+              ) : null}
+            </>
+          ) : null
+        }
       >
         <QuickTile icon="play" label="Play" primary disabled={count === 0} onPress={play} />
         <QuickTile
@@ -106,21 +143,7 @@ export function TrackSelectionFooter({
           onPress={() => setPlaylistOpen(true)}
         />
         {showDownload ? (
-          <QuickTile
-            icon="arrow-down"
-            label={downloading ? 'Starting' : 'Download'}
-            disabled={count === 0 || downloading}
-            onPress={() => void download()}
-          />
-        ) : null}
-        {onRemoveSelected ? (
-          <QuickTile
-            icon="trash-outline"
-            label={removeLabel}
-            danger
-            disabled={count === 0}
-            onPress={() => setConfirmRemoveOpen(true)}
-          />
+          <QuickTile icon="arrow-down" label="Download" disabled={count === 0} onPress={download} />
         ) : null}
       </TrackSelectionBar>
 
@@ -132,13 +155,22 @@ export function TrackSelectionFooter({
       />
 
       <ConfirmDialog
-        visible={confirmRemoveOpen}
-        title={`Remove ${count} song${count === 1 ? '' : 's'}?`}
-        message="They will be removed from this playlist. The songs and any downloads stay in your library."
+        visible={confirm === 'remove'}
+        title={`Remove ${songs(count)}?`}
+        message={`They leave ${removeFrom}. Downloads stay on this phone.`}
         confirmLabel="Remove"
         destructive
-        onCancel={() => setConfirmRemoveOpen(false)}
+        onCancel={() => setConfirm(null)}
         onConfirm={remove}
+      />
+      <ConfirmDialog
+        visible={confirm === 'delete'}
+        title={`Delete ${songs(toDelete.length)} from this phone?`}
+        message="Their audio, saved lyrics and Canvas are deleted. They stay in your playlists and likes, and you can download them again."
+        confirmLabel="Delete"
+        destructive
+        onCancel={() => setConfirm(null)}
+        onConfirm={deleteFiles}
       />
     </>
   );

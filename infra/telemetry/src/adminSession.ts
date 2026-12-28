@@ -5,8 +5,9 @@
  * scripts cannot read. Repeated wrong tokens lock that address out for a while.
  * Changing ADMIN_TOKEN signs everyone out.
  *
- * An admin's app can also bring a one-time ticket (infra/links). That session
- * names its account, and ends as soon as the account is no longer an admin.
+ * An admin's app shows the dashboard itself, with the session its account already
+ * has. Older apps open the page with a one-time ticket (infra/links) instead.
+ * Both end as soon as the account is no longer an admin.
  */
 import type { D1Database } from './d1';
 
@@ -68,6 +69,22 @@ async function isAdmin(online: D1Database, accountId: string): Promise<boolean> 
     .bind(accountId)
     .first();
   return row !== null;
+}
+
+/**
+ * Whether the request comes from the app of an admin. Asked again every time, so
+ * signing out, a block or losing the role works at once. Browsers never add this
+ * header by themselves, so other sites cannot act through it.
+ */
+export async function hasAppSession(request: Request, online?: D1Database): Promise<boolean> {
+  const token = /^Bearer ([0-9a-f]{64})$/.exec(request.headers.get('authorization') ?? '')?.[1];
+  if (!token || !online) return false;
+  const hash = toHex(await crypto.subtle.digest('SHA-256', encoder.encode(token)));
+  const row = await online
+    .prepare('SELECT account_id FROM sessions WHERE token_hash = ?')
+    .bind(hash)
+    .first<{ account_id: string }>();
+  return row !== null && isAdmin(online, row.account_id);
 }
 
 /** Takes the ticket, so it works once. Returns the session cookie. */

@@ -257,6 +257,47 @@ describe('artistHubService', () => {
     expect(lookup).toHaveBeenCalledTimes(1);
   });
 
+  it('hands out the catalog page while the slow sources are still at it', async () => {
+    mockDeezerDetail('650');
+    mockSupportingProviders();
+    let answer: (found: []) => void = () => undefined;
+    vi.spyOn(musicBrainz, 'searchArtist').mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      })
+    );
+
+    const first = vi.fn();
+    const whole = artistHubService.getArtistDetail('deezer:650', 'Daft Punk', { onEarly: first });
+    await vi.waitFor(() => expect(first).toHaveBeenCalledTimes(1));
+    expect(first.mock.calls[0][0].topTracks).toHaveLength(1);
+    expect(first.mock.calls[0][0].statistics.sourceProviders).toEqual(['Deezer']);
+
+    // Somebody who joins later gets it at once.
+    const late = vi.fn();
+    const same = artistHubService.getArtistDetail('deezer:650', 'Daft Punk', { onEarly: late });
+    expect(late).toHaveBeenCalledTimes(1);
+
+    answer([]);
+    expect((await whole).statistics.sourceProviders).toContain('Last.fm');
+    expect(await same).toBe(await whole);
+  });
+
+  it('keeps the saved page when nothing answers', async () => {
+    mockDeezerDetail('660');
+    mockSupportingProviders();
+    const saved = await artistHubService.getArtistDetail('deezer:660', 'Daft Punk');
+
+    vi.spyOn(deezer, 'lookupArtistDetailed').mockResolvedValue(null);
+    vi.spyOn(musicBrainz, 'searchArtist').mockRejectedValue(new Error('offline'));
+    vi.spyOn(lastFm, 'getArtistInfo').mockRejectedValue(new Error('offline'));
+    vi.spyOn(audius, 'searchArtistProfiles').mockRejectedValue(new Error('offline'));
+    await expect(
+      artistHubService.getArtistDetail('deezer:660', 'Daft Punk', { forceRefresh: true })
+    ).rejects.toThrow('Check your connection');
+    expect(artistHubService.peekArtistDetail('deezer:660')).toBe(saved);
+  });
+
   it('deduplicates concurrent requests for the same artist', async () => {
     const lookup = mockDeezerDetail('700');
     mockSupportingProviders();

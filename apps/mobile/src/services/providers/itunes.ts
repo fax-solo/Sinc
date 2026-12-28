@@ -6,7 +6,7 @@
  */
 import type { CanonicalAlbum, CanonicalArtist, CanonicalTrack } from '@sinc/shared';
 import { providerFetchJson } from './http';
-import { createRateLimiter } from './rateLimit';
+import { createRateLimiter, type QueueOptions } from './rateLimit';
 
 const BASE_URL = 'https://itunes.apple.com';
 const COUNTRY = 'US';
@@ -120,25 +120,39 @@ export interface ProviderSearchOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
   offset?: number;
+  /** How the request stands in line. */
+  queue?: QueueOptions;
 }
 
-const limiter = createRateLimiter({ minIntervalMs: 3000, maxWaitMs: 7000 });
+/** Apple allows about 20 requests a minute; a search may use them in a burst. */
+const limiter = createRateLimiter({
+  minIntervalMs: 3000,
+  maxPerWindow: { count: 20, windowMs: 60_000 },
+  maxConcurrent: 2,
+  urgentReserve: 4,
+  maxWaitMs: 7000,
+});
 
-async function request<T>(
-  path: string,
-  options?: { signal?: AbortSignal; timeoutMs?: number }
-): Promise<T> {
-  return limiter.schedule(() =>
-    providerFetchJson<T>(
-      `${BASE_URL}${path}`,
-      options?.signal ? { signal: options.signal } : undefined,
-      options?.timeoutMs
-    )
+async function request<T>(path: string, options?: ProviderSearchOptions): Promise<T> {
+  return limiter.schedule(
+    () =>
+      providerFetchJson<T>(
+        `${BASE_URL}${path}`,
+        options?.signal ? { signal: options.signal } : undefined,
+        options?.timeoutMs
+      ),
+    options?.queue
   );
 }
 
-function searchPath(term: string, entity: string, limit: number, offset = 0): string {
-  const base = `/search?term=${encodeURIComponent(term)}&media=music&entity=${entity}&limit=${limit}&country=${COUNTRY}`;
+function searchPath(
+  term: string,
+  entity: string,
+  limit: number,
+  offset = 0,
+  country = COUNTRY
+): string {
+  const base = `/search?term=${encodeURIComponent(term)}&media=music&entity=${entity}&limit=${limit}&country=${country}`;
   return offset > 0 ? `${base}&offset=${offset}` : base;
 }
 
@@ -146,21 +160,24 @@ export interface MusicVideoPreview {
   title: string;
   artist: string;
   seconds: number;
+  /** Empty when this country has none. */
   previewUrl: string;
 }
 
 export const itunes = {
-  /** Official music videos that come with a playable preview. */
-  async searchVideos(query: string, limit = 10): Promise<MusicVideoPreview[]> {
-    const json = await request<{ results?: iTunesTrack[] }>(searchPath(query, 'musicVideo', limit));
+  /** Official music videos, most of them with a playable preview. */
+  async searchVideos(query: string, limit = 10, country = COUNTRY): Promise<MusicVideoPreview[]> {
+    const json = await request<{ results?: iTunesTrack[] }>(
+      searchPath(query, 'musicVideo', limit, 0, country)
+    );
     return (json.results ?? []).flatMap((row) =>
-      row.previewUrl && row.trackName && row.artistName
+      row.trackName && row.artistName
         ? [
             {
               title: row.trackName,
               artist: row.artistName,
               seconds: Math.round((row.trackTimeMillis ?? 0) / 1000),
-              previewUrl: row.previewUrl,
+              previewUrl: row.previewUrl ?? '',
             },
           ]
         : []

@@ -27,6 +27,7 @@ import {
   type AffinityEvidence,
   type ArtistAffinity,
 } from './affinity';
+import { hasNewHomePicks, homePicksKey } from './homePicks';
 import {
   freshRatioFor,
   MIN_MIX_SIZE,
@@ -54,7 +55,7 @@ export async function buildStarterMixes(
   exclusions: StarterMixExclusions = {},
   preferredGenres: string[] = []
 ): Promise<DailyMix[]> {
-  const dayKey = localDayKey(nowMs ?? Date.now());
+  const dayKey = homePicksKey(nowMs ?? Date.now());
   const rotated = pickMoodsForDay(MOOD_POOL, hashString(dayKey), 4);
   // Onboarding genres lead the rotation; genres without a Deezer
   // chart still work through the search fallback.
@@ -510,7 +511,7 @@ async function buildMixesFromSignals(
 ): Promise<DailyMix[]> {
   if (!hasUsefulAffinity(affinity)) return [];
 
-  const rand = mulberry32(hashString(`sinc-mix:${localDayKey(local.nowMs)}`));
+  const rand = mulberry32(hashString(`sinc-mix:${homePicksKey(local.nowMs)}`));
   const blocked = blacklistedTrackIds(signals);
   const hiddenLower = new Set((signals?.hiddenArtistNames ?? []).map((h) => h.toLowerCase()));
   const knownArtists = new Set(
@@ -546,6 +547,11 @@ async function buildMixesFromSignals(
     const lead = leadArtistName(track);
     return lead.length > 0 && !hiddenLower.has(lead.toLowerCase());
   };
+  // The best songs win every draw. After a pull, luck moves others up as well.
+  const picksKey = homePicksKey(local.nowMs);
+  const isRepicked = hasNewHomePicks(local.nowMs);
+  const chance = (trackId: string): number =>
+    isRepicked ? mulberry32(hashString(`${picksKey}:${trackId}`))() : 0;
   const scoreOf = (track: CanonicalTrack): number => {
     const lead = leadArtistName(track).toLowerCase();
     return (
@@ -553,7 +559,8 @@ async function buildMixesFromSignals(
       (favoriteArtists.has(lead) ? 0.4 : 0) +
       (downloadedArtists.has(lead) ? 0.2 : 0) +
       (thumbsUpIds.has(track.id) ? 1.5 : 0) +
-      trackQualityScore(track.id, qualitySignals)
+      trackQualityScore(track.id, qualitySignals) +
+      chance(track.id)
     );
   };
   const remember = (tracks: CanonicalTrack[]) => {
@@ -746,6 +753,21 @@ async function buildMixesFromSignals(
   return mixes.slice(0, MAX_MIXES);
 }
 
+/**
+ * Asks for what the rails below need, all at once. They are built one after the
+ * other, and each used to wait for its own requests before the next one began.
+ */
+function askAhead(artists: string[]): void {
+  const requests = [
+    ...artists.slice(0, 6).map((name) => deezer.artistReleases(name)),
+    ...artists.slice(0, 4).map((name) => deezer.artistRadio(name)),
+    ...artists.slice(0, 2).map((name) => deezer.artistTopTracks(name)),
+    ...artists.slice(0, 1).map((name) => deezer.relatedArtists(name)),
+  ];
+  // The rails ask again and handle the failure themselves.
+  for (const request of requests) request.catch(() => undefined);
+}
+
 /** Builds "Made for you" + recommendations. Now driven by the full signal
  *  set: track starts + completions with recency decay, thumbs, follows, and
  *  the discovery slider. Zero-network rails (favorites/recent, downloads)
@@ -779,6 +801,17 @@ export async function buildPersonalizedSections(
     (artist) => !hiddenLower.has(artist.name.toLowerCase())
   );
 
+  askAhead(recommendableAffinity.map((artist) => artist.name));
+  const charts = Promise.all([
+    deezer.chartTracks(20).catch(() => [] as CanonicalTrack[]),
+    deezer.chartArtists(10).catch(() => [] as CanonicalArtist[]),
+    deezer.chartPlaylists(8).catch(() => [] as CanonicalPlaylist[]),
+  ]);
+  // Other picks after a pull, the usual order otherwise.
+  const picksRandom = mulberry32(hashString(`sinc-rails:${homePicksKey(local.nowMs)}`));
+  const repick = <T>(items: T[]): T[] =>
+    hasNewHomePicks(local.nowMs) ? shuffled(items, picksRandom) : items;
+
   // 1) Personal mixes. Always fall back to rotating starters when every
   //    personal pool came back thin — previously an unmappable genre left
   //    listeners with no "Made for you" rail at all.
@@ -801,8 +834,8 @@ export async function buildPersonalizedSections(
 
   // 2) Rediscover your favorites (tracks favorited or played before, but not in top 15 recent)
   const recentTopIds = new Set(local.recentTracks.slice(0, 15).map((t) => t.id));
-  const rediscoveryCandidates = local.favoriteTracks.filter(
-    (t) => usable(t) && !recentTopIds.has(t.id) && !seenIds.has(t.id)
+  const rediscoveryCandidates = repick(
+    local.favoriteTracks.filter((t) => usable(t) && !recentTopIds.has(t.id) && !seenIds.has(t.id))
   );
   if (rediscoveryCandidates.length >= 3) {
     const rediscovery = rediscoveryCandidates.slice(0, 10);
@@ -835,9 +868,9 @@ export async function buildPersonalizedSections(
         deezer.artistRadio(a.name).catch(() => [] as CanonicalTrack[]),
         deezer.artistReleases(a.name, 10).catch(() => [] as CanonicalAlbum[]),
       ]);
-      const usableTracks = dedupePool(tracks)
-        .filter((t) => usable(t) && !seenIds.has(t.id))
-        .slice(0, 12);
+      const usableTracks = repick(
+        dedupePool(tracks).filter((t) => usable(t) && !seenIds.has(t.id))
+      ).slice(0, 12);
       if (usableTracks.length > 0) {
         for (const t of usableTracks) seenIds.add(t.id);
         sections.push({
@@ -942,7 +975,7 @@ export async function buildPersonalizedSections(
         nearby.length >= 4
           ? []
           : (await deezer.chartTracks(40).catch(() => [] as CanonicalTrack[])).filter(unfamiliar);
-      const fresh = dedupePool([...nearby, ...chart]).slice(0, 12);
+      const fresh = dedupePool([...repick(nearby), ...chart]).slice(0, 12);
       if (fresh.length >= 4) {
         for (const t of fresh) seenIds.add(t.id);
         const isExploration = discovery >= 0.65;
@@ -961,9 +994,8 @@ export async function buildPersonalizedSections(
   }
 
   try {
-    const trending = (await deezer.chartTracks(20).catch(() => [] as CanonicalTrack[])).filter(
-      (t) => usable(t) && !seenIds.has(t.id)
-    );
+    const [chartSongs, chartArtists, playlists] = await charts;
+    const trending = chartSongs.filter((t) => usable(t) && !seenIds.has(t.id));
     if (trending.length > 0) {
       for (const t of trending) seenIds.add(t.id);
       sections.push({
@@ -972,13 +1004,10 @@ export async function buildPersonalizedSections(
         tracks: trending.slice(0, 12),
       });
     }
-    const artists = (await deezer.chartArtists(10).catch(() => [] as CanonicalArtist[])).filter(
-      (artist) => !hiddenLower.has(artist.name.toLowerCase())
-    );
+    const artists = chartArtists.filter((artist) => !hiddenLower.has(artist.name.toLowerCase()));
     if (artists.length > 0) {
       sections.push({ kind: 'artists', title: 'Trending artists', artists: artists.slice(0, 10) });
     }
-    const playlists = await deezer.chartPlaylists(8).catch(() => [] as CanonicalPlaylist[]);
     if (playlists.length > 0) {
       sections.push({
         kind: 'playlists',

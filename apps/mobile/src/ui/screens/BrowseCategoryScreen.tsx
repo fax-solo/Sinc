@@ -58,14 +58,13 @@ export function BrowseCategoryScreen({
 }: NativeStackScreenProps<RootStackParamList, 'BrowseCategory'>) {
   const { kind, title } = route.params;
   const { width } = usePageSides();
-  const { home, sections, personalized } = useHomeFeed();
+  const { home, sections, personalized, refresh } = useHomeFeed();
   const playlists = useLibraryStore((state) => state.playlists);
   const downloads = useDownloadsStore((state) => state.downloads);
   const currentTrack = useVisiblePlayer(selectCurrentTrack);
   const playing = useVisiblePlayer((state) => state.status === 'playing');
   const cardSize = recordGridSize(width);
-  const reload = () => Promise.all([home.refetch(), personalized.refetch()]);
-  const pull = usePullToRefresh(reload);
+  const pull = usePullToRefresh(refresh);
 
   const tileWidth = Math.floor((width - pageGutter * 2 - spacing.sm) / 2);
 
@@ -131,7 +130,7 @@ export function BrowseCategoryScreen({
         <ErrorState
           title={`${title} could not load`}
           message={errorMessage}
-          onRetry={() => void reload()}
+          onRetry={() => void refresh()}
         />
       </Screen>
     );

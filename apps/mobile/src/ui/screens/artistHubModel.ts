@@ -16,6 +16,8 @@ import type {
   CanonicalTrack,
 } from '@sinc/shared';
 import { formatCompactNumber, normalizeText } from '@sinc/shared';
+import type { ArtistProfile } from '../../services/local/artistInsights';
+import type { YouTubeArtist } from '../../services/providers/ytmusicArtist';
 
 export type DiscographyTab = 'all' | 'albums' | 'singles' | 'compilations';
 export type DiscographySort = 'newest' | 'oldest' | 'az';
@@ -100,9 +102,64 @@ export function buildStatTiles(statistics: ArtistStatistics | undefined): Artist
     });
 }
 
-export function hasAudienceMetrics(statistics: ArtistStatistics | undefined): boolean {
-  return (statistics?.metrics ?? []).length > 0;
+/**
+ * "4.5M fans on Deezer", for the sources that only report one number. Audius
+ * accounts are found by name alone and are often a fan's, so they only count
+ * for artists nobody else knows.
+ */
+export function otherAudience(statistics: ArtistStatistics | undefined): string {
+  const metrics = statistics?.metrics ?? [];
+  const known = metrics.filter((metric) => metric.source !== 'audius');
+  return buildStatTiles({ sourceProviders: [], metrics: known.length > 0 ? known : metrics })
+    .map((tile) => `${tile.value} ${tile.label.toLowerCase()} on ${tile.sourceLabel}`)
+    .join(' · ');
 }
+
+export interface AudiencePane {
+  source: 'Spotify' | 'YouTube Music';
+  url: string;
+  value: string;
+  label: string;
+  details: string[];
+}
+
+const counted = (value: number | undefined, unit: string): string[] =>
+  value ? [`${formatCompactNumber(value)} ${unit}`] : [];
+
+/** The first number known becomes the large one; the others stand below it. */
+function audiencePane(
+  source: AudiencePane['source'],
+  url: string,
+  numbers: [value: number | undefined, unit: string][]
+): AudiencePane | null {
+  const known = numbers.filter(([value]) => value);
+  if (known.length === 0) return null;
+  const [[value, label], ...rest] = known;
+  return {
+    source,
+    url,
+    value: formatCompactNumber(value!),
+    label,
+    details: rest.flatMap(([number, unit]) => counted(number, unit)),
+  };
+}
+
+export const spotifyPane = (artist: ArtistProfile['spotify']): AudiencePane | null =>
+  artist
+    ? audiencePane('Spotify', artist.url, [
+        [artist.monthlyListeners, 'monthly listeners'],
+        [artist.followers, 'followers'],
+      ])
+    : null;
+
+export const youtubePane = (artist: YouTubeArtist | null | undefined): AudiencePane | null =>
+  artist
+    ? audiencePane('YouTube Music', artist.url, [
+        [artist.monthlyAudience, 'monthly audience'],
+        [artist.subscribers, 'subscribers'],
+        [artist.views, 'total views'],
+      ])
+    : null;
 
 export function releaseCount(detail: ArtistDetail | undefined): number {
   if (!detail) return 0;
@@ -113,14 +170,116 @@ export function releaseCount(detail: ArtistDetail | undefined): number {
   return d.albums.length + d.singles.length + d.eps.length + d.compilations.length;
 }
 
-/** Hero meta line: country, genres and release count, omitting unknowns. */
-export function heroMetaParts(detail: ArtistDetail): string[] {
-  const parts: string[] = [];
-  if (detail.country) parts.push(detail.country);
-  const releases = releaseCount(detail);
-  if (releases > 0) parts.push(`${releases} release${releases === 1 ? '' : 's'}`);
-  return parts;
+const MONTHS = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+/** "February 16, 1990", or the year alone when the day is not known. */
+export function longDate(date: string | undefined): string | undefined {
+  const match = /^(\d{4})(?:-(\d{2})-(\d{2}))?/.exec(date ?? '');
+  if (!match) return undefined;
+  const [, year, month, day] = match;
+  // Catalogs write January 1 for "some time that year".
+  if (!month || (month === '01' && day === '01')) return year;
+  const name = MONTHS[Number(month) - 1];
+  return name ? `${name} ${Number(day)}, ${year}` : year;
 }
+
+function ageOn(born: string, at: Date): number | undefined {
+  const [year, month, day] = born.split('-').map(Number);
+  if (month === 1 && day === 1) return undefined;
+  const hadBirthday =
+    at.getMonth() + 1 > month || (at.getMonth() + 1 === month && at.getDate() >= day);
+  const age = at.getFullYear() - year - (hadBirthday ? 0 : 1);
+  return age > 0 && age < 120 ? age : undefined;
+}
+
+export interface ArtistFactRow {
+  label: string;
+  value: string;
+}
+
+const capitalized = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** What is known about the person or band. Unknown rows are left out. */
+export function artistFactRows(
+  detail: ArtistDetail,
+  facts: ArtistProfile['facts'],
+  now = new Date()
+): ArtistFactRow[] {
+  const rows: [string, string | undefined][] = [];
+  const age = facts?.born && !facts.died ? ageOn(facts.born, now) : undefined;
+  rows.push(['Born', [longDate(facts?.born), age && `age ${age}`].filter(Boolean).join(', ')]);
+  rows.push(['Died', longDate(facts?.died)]);
+  rows.push(['From', [facts?.hometown, facts?.country].filter(Boolean).join(', ')]);
+  rows.push(['Active since', facts?.activeSince?.slice(0, 4)]);
+  const genres = facts?.genres.length ? facts.genres : detail.artist.genres;
+  rows.push(['Genres', genres.slice(0, 4).map(capitalized).join(', ')]);
+  const releases = releaseCount(detail);
+  rows.push(['Releases', releases > 0 ? String(releases) : undefined]);
+  return rows.flatMap(([label, value]) => (value ? [{ label, value }] : []));
+}
+
+export interface ArtistStory {
+  text: string;
+  source: string;
+  url?: string;
+}
+
+/** The best description there is, together with who wrote it. */
+export function artistStory(
+  detail: ArtistDetail,
+  profile: ArtistProfile | undefined,
+  youtube: YouTubeArtist | null | undefined
+): ArtistStory | null {
+  if (youtube?.description && youtube.descriptionSource === 'Wikipedia') {
+    return {
+      text: youtube.description,
+      source: 'Wikipedia, CC BY-SA',
+      url: profile?.facts?.wikipediaUrl,
+    };
+  }
+  if (profile?.spotify?.biography) {
+    return { text: profile.spotify.biography, source: 'Spotify', url: profile.spotify.url };
+  }
+  if (youtube?.description) {
+    return { text: youtube.description, source: 'YouTube Music', url: youtube.url };
+  }
+  const text = detail.biography?.trim();
+  if (!text) return null;
+  return detail.externalLinks.lastfm
+    ? { text, source: 'Last.fm', url: detail.externalLinks.lastfm }
+    : { text, source: 'MusicBrainz', url: detail.externalLinks.musicbrainz };
+}
+
+/** The newest single, EP or album, for the top of the page. */
+export function latestRelease(
+  discography: ArtistDiscography,
+  now = new Date()
+): { album: CanonicalAlbum; isNew: boolean; date: string } | null {
+  const [album] = sortDiscography(
+    [...discography.albums, ...discography.singles, ...discography.eps],
+    'newest'
+  );
+  const date = longDate(album?.releaseDate) ?? (album && albumYear(album));
+  if (!album || !date) return null;
+  const age = now.getTime() - releaseTimestamp(album);
+  return { album, date, isNew: /^\d{4}-\d{2}/.test(album.releaseDate ?? '') && age < NEW_FOR_MS };
+}
+
+/** A release counts as new for a month. */
+const NEW_FOR_MS = 30 * 24 * 60 * 60 * 1000;
 
 export function isLongBiography(text: string | undefined, threshold = 220): boolean {
   return typeof text === 'string' && text.trim().length > threshold;
@@ -243,15 +402,15 @@ export function isArtistFollowed(
 
 /** Responsive hero title size, clamped for small phones and tablets. */
 export function heroNameSize(screenWidth: number): number {
-  if (screenWidth < 340) return 28;
-  if (screenWidth < 400) return 32;
-  if (screenWidth < 600) return 36;
-  return 42;
+  if (screenWidth < 340) return 36;
+  if (screenWidth < 400) return 44;
+  if (screenWidth < 600) return 48;
+  return 56;
 }
 
 /** Responsive hero height, clamped so the actions stay above the fold. */
 export function heroHeight(screenHeight: number): number {
-  return Math.round(Math.min(400, Math.max(260, screenHeight * 0.4)));
+  return Math.round(Math.min(480, Math.max(280, screenHeight * 0.5)));
 }
 
 /** Discography card width for phones vs. wide screens. */

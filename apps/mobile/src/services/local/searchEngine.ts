@@ -75,6 +75,11 @@ import {
 const DEFAULT_LIMIT = 25;
 const MIN_FETCH_LIMIT = 25;
 const PROVIDER_TIMEOUT_MS = 4500;
+/**
+ * Deezer alone knows how popular everything is, so it decides the order. Once
+ * it has answered, the other catalogs get this much longer to add their songs.
+ */
+const LATE_CATALOG_MS = 1200;
 /** Popularity assumed when nothing is known, as for albums and playlists. */
 const UNKNOWN_PROMINENCE = 0.2;
 
@@ -181,6 +186,30 @@ function pickRelevant<T extends { baseScore: number }>(
   if (strong.length > 0) return { rows: strong, weak: false };
   const weak = rows.filter(isRelevant).slice(0, maxWeak);
   return { rows: weak, weak: weak.length > 0 };
+}
+
+const CATEGORIES = ['tracks', 'artists', 'albums', 'playlists'] as const;
+type Rankings = Partial<
+  Record<(typeof CATEGORIES)[number], { rows: readonly unknown[]; weak: boolean }>
+>;
+
+/**
+ * Approximations are for a search that matches nothing at all. When the song
+ * "Shape of You" was found, artists like "Gang of Youths" are only noise.
+ */
+function settleGuesses(results: SearchResults, rankings: Rankings): void {
+  const found = Object.values(rankings);
+  if (!found.some(({ weak }) => weak)) return;
+  if (!found.some(({ rows, weak }) => rows.length > 0 && !weak)) {
+    results.lowConfidence = true;
+    return;
+  }
+  for (const category of CATEGORIES) {
+    const list = results[category];
+    if (!list || !rankings[category]?.weak) continue;
+    list.data = [];
+    list.meta.total = 0;
+  }
 }
 
 /** A real text match, not just the metadata completeness tie-breakers. */
@@ -308,6 +337,53 @@ function pickTop(
   return selectTopResult(topCandidates, intent);
 }
 
+type Slots<T> = Array<ProviderOutcome<T[]> | undefined>;
+
+function received<T>(slots: Slots<T>): ProviderOutcome<T[]>[] {
+  return slots.filter((outcome) => outcome !== undefined);
+}
+
+/**
+ * Waits for every catalog, or for the decisive ones and then a moment longer.
+ * The first decisive request is the one for the main category: when it failed
+ * or found nothing, the others are the only hope and get all their time.
+ */
+async function enoughAnswers(
+  everyone: Promise<unknown>,
+  decisive: Array<Promise<ProviderOutcome<unknown[]>>>
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const enough = Promise.all(decisive).then(async (outcomes) => {
+    const isAnswered =
+      (outcomes[0]?.data.length ?? 0) > 0 &&
+      outcomes.every(({ status }) => isSuccessStatus(status));
+    if (!isAnswered) return everyone;
+    return new Promise((resolve) => {
+      timer = setTimeout(resolve, LATE_CATALOG_MS);
+    });
+  });
+  await Promise.race([everyone, enough]);
+  clearTimeout(timer);
+}
+
+/** The answers of one round that came before the wait was over. */
+async function inTime<T>(
+  tasks: Array<Promise<ProviderOutcome<T[]>>>,
+  decisive: typeof tasks
+): Promise<ProviderOutcome<T[]>[]> {
+  const slots: Slots<T> = [];
+  let isOver = false;
+  const everyone = Promise.all(
+    tasks.map(async (task, index) => {
+      const outcome = await task;
+      if (!isOver) slots[index] = outcome;
+    })
+  );
+  await enoughAnswers(everyone, decisive);
+  isOver = true;
+  return received(slots);
+}
+
 export async function searchCatalog(
   query: string,
   type: SearchType = 'all',
@@ -354,13 +430,27 @@ export async function searchCatalog(
   const needPlaylists = type === 'playlists' || (full && type === 'all');
 
   // Deezer answers with popularity, so one extra list tells how big a song is.
-  const songsNamed = (name: string): Promise<ProviderOutcome<CanonicalTrack[]>> =>
+  const songsNamed = (name: string, wanted = signal): Promise<ProviderOutcome<CanonicalTrack[]>> =>
     callList(
       'deezer',
       `tracks:${normalizeText(name)}:1:${fetchLimit}`,
-      () => deezer.searchTracks(name, fetchLimit, { timeoutMs: PROVIDER_TIMEOUT_MS, offset: 0 }),
-      signal
+      (queue) =>
+        deezer.searchTracks(name, fetchLimit, {
+          timeoutMs: PROVIDER_TIMEOUT_MS,
+          offset: 0,
+          queue,
+        }),
+      wanted
     );
+  // Ends when the caller leaves, or when the first round has waited long enough.
+  const firstRound = new AbortController();
+  signal?.addEventListener('abort', () => firstRound.abort(), { once: true });
+  /** Deezer's answers, the main category first. */
+  const decisive: Array<Promise<ProviderOutcome<unknown[]>>> = [];
+  const decides = <T>(task: Promise<ProviderOutcome<T[]>>): typeof task => {
+    decisive.push(task);
+    return task;
+  };
   const trackTasks: Array<Promise<ProviderOutcome<CanonicalTrack[]>>> = [];
   const artistTasks: Array<Promise<ProviderOutcome<CanonicalArtist[]>>> = [];
   const albumTasks: Array<Promise<ProviderOutcome<CanonicalAlbum[]>>> = [];
@@ -371,27 +461,29 @@ export async function searchCatalog(
       callList(
         'itunes',
         `tracks:${suffix}`,
-        () => itunes.searchTracks(trimmed, fetchLimit, providerOptions),
-        signal
+        (queue) => itunes.searchTracks(trimmed, fetchLimit, { ...providerOptions, queue }),
+        firstRound.signal
       ),
-      callList(
-        'deezer',
-        `tracks:${suffix}`,
-        () => deezer.searchTracks(trimmed, fetchLimit, providerOptions),
-        signal
+      decides(
+        callList(
+          'deezer',
+          `tracks:${suffix}`,
+          (queue) => deezer.searchTracks(trimmed, fetchLimit, { ...providerOptions, queue }),
+          firstRound.signal
+        )
       ),
       callList(
         'audius',
         `tracks:${suffix}`,
-        () => audius.searchTracks(trimmed, fetchLimit, providerOptions),
-        signal
+        (queue) => audius.searchTracks(trimmed, fetchLimit, { ...providerOptions, queue }),
+        firstRound.signal
       )
     );
     // Asked for "savage remix", catalogs list songs with exactly that title and
     // leave out "Savage Remix (feat. Beyoncé)". Looking for the song itself
     // finds its versions, and shows which "Savage" is the famous one.
     const songOnly = page === 1 ? plannedQuery('version') : null;
-    if (songOnly) trackTasks.push(songsNamed(songOnly));
+    if (songOnly) trackTasks.push(decides(songsNamed(songOnly, firstRound.signal)));
   }
 
   if (needArtists) {
@@ -402,17 +494,19 @@ export async function searchCatalog(
         callList(
           'itunes',
           `artists:${suffix}`,
-          () => itunes.searchArtists(trimmed, fetchLimit, providerOptions),
-          signal
+          (queue) => itunes.searchArtists(trimmed, fetchLimit, { ...providerOptions, queue }),
+          firstRound.signal
         )
       );
     }
     artistTasks.push(
-      callList(
-        'deezer',
-        `artists:${suffix}`,
-        () => deezer.searchArtists(trimmed, fetchLimit, providerOptions),
-        signal
+      decides(
+        callList(
+          'deezer',
+          `artists:${suffix}`,
+          (queue) => deezer.searchArtists(trimmed, fetchLimit, { ...providerOptions, queue }),
+          firstRound.signal
+        )
       )
     );
     if (full || type === 'artists') {
@@ -420,8 +514,8 @@ export async function searchCatalog(
         callList(
           'audius',
           `artists:${suffix}`,
-          () => audius.searchArtists(trimmed, fetchLimit, providerOptions),
-          signal
+          (queue) => audius.searchArtists(trimmed, fetchLimit, { ...providerOptions, queue }),
+          firstRound.signal
         )
       );
     }
@@ -433,17 +527,19 @@ export async function searchCatalog(
         callList(
           'itunes',
           `albums:${suffix}`,
-          () => itunes.searchAlbums(trimmed, fetchLimit, providerOptions),
-          signal
+          (queue) => itunes.searchAlbums(trimmed, fetchLimit, { ...providerOptions, queue }),
+          firstRound.signal
         )
       );
     }
     albumTasks.push(
-      callList(
-        'deezer',
-        `albums:${suffix}`,
-        () => deezer.searchAlbums(trimmed, fetchLimit, providerOptions),
-        signal
+      decides(
+        callList(
+          'deezer',
+          `albums:${suffix}`,
+          (queue) => deezer.searchAlbums(trimmed, fetchLimit, { ...providerOptions, queue }),
+          firstRound.signal
+        )
       )
     );
   }
@@ -453,13 +549,13 @@ export async function searchCatalog(
       callList(
         'deezer',
         `playlists:${suffix}`,
-        () => deezer.searchPlaylists(trimmed, fetchLimit, providerOptions),
+        (queue) => deezer.searchPlaylists(trimmed, fetchLimit, { ...providerOptions, queue }),
         signal
       ),
       callList(
         'audius',
         `playlists:${suffix}`,
-        () => audius.searchPlaylists(trimmed, fetchLimit, providerOptions),
+        (queue) => audius.searchPlaylists(trimmed, fetchLimit, { ...providerOptions, queue }),
         signal
       )
     );
@@ -479,16 +575,24 @@ export async function searchCatalog(
       page === 1 ? artistCandidates(found, trimmed, songs, options?.taste?.artists ?? []) : found
     );
 
-  // Progressive results: every provider group that settles emits a ranked
-  // partial, so the UI can paint before the slowest provider answers.
-  const partialTracks: ProviderOutcome<CanonicalTrack[]>[] = [];
-  const partialArtists: ProviderOutcome<CanonicalArtist[]>[] = [];
-  const partialAlbums: ProviderOutcome<CanonicalAlbum[]>[] = [];
-  const partialPlaylists: ProviderOutcome<CanonicalPlaylist[]>[] = [];
+  // Progressive results: once Deezer has answered, every provider that settles
+  // emits a ranked partial, so the UI can paint before the slowest one answers.
+  let isRankable = false;
+  const trackSlots: Slots<CanonicalTrack> = [];
+  const artistSlots: Slots<CanonicalArtist> = [];
+  const albumSlots: Slots<CanonicalAlbum> = [];
+  const playlistSlots: Slots<CanonicalPlaylist> = [];
 
-  const emitPartial = (): void => {
+  /** `complete`: songs, artists and albums are in, only playlists are missing. */
+  const emitPartial = (complete = false): void => {
     const onPartial = options?.onPartial;
-    if (!onPartial || signal?.aborted) return;
+    // Before Deezer has answered, covers nobody knows would lead the list and
+    // the real song would replace them a moment later.
+    if (!onPartial || signal?.aborted || !isRankable) return;
+    const partialTracks = received(trackSlots);
+    const partialArtists = received(artistSlots);
+    const partialAlbums = received(albumSlots);
+    const partialPlaylists = received(playlistSlots);
     const settled = [...partialTracks, ...partialArtists, ...partialAlbums, ...partialPlaylists];
     const result: SearchResults = {
       providers: summarizeOutcomes(settled),
@@ -496,6 +600,7 @@ export async function searchCatalog(
       interim: true,
     };
     const leaders: Parameters<typeof pickTop>[3] = {};
+    const rankings: Rankings = {};
     if (needTracks) {
       const ranking = pickRelevant(
         rankTracks(
@@ -510,7 +615,7 @@ export async function searchCatalog(
         RELEVANCE_FLOOR.tracks,
         hasTextMatch
       );
-      if (ranking.weak) result.lowConfidence = true;
+      rankings.tracks = ranking;
       const ranked = ranking.rows.slice(0, limit);
       leaders.track = ranking.rows[0];
       result.tracks = {
@@ -525,7 +630,7 @@ export async function searchCatalog(
         rankArtistsForQuery(pool, trimmed, { songs, tasteOf }),
         RELEVANCE_FLOOR.artists
       );
-      if (ranking.weak) result.lowConfidence = true;
+      rankings.artists = ranking;
       const ranked = ranking.rows.map((entry) => entry.item).slice(0, limit);
       leaders.artist = ranking.rows[0];
       result.artists = {
@@ -542,7 +647,7 @@ export async function searchCatalog(
         }),
         RELEVANCE_FLOOR.albums
       );
-      if (ranking.weak) result.lowConfidence = true;
+      rankings.albums = ranking;
       const ranked = ranking.rows.map((entry) => entry.item).slice(0, limit);
       leaders.album = ranking.rows[0];
       result.albums = {
@@ -556,7 +661,7 @@ export async function searchCatalog(
         rankPlaylists(uniqueById(pool), trimmed),
         RELEVANCE_FLOOR.playlists
       );
-      if (ranking.weak) result.lowConfidence = true;
+      rankings.playlists = ranking;
       const ranked = ranking.rows.map((entry) => entry.item).slice(0, limit);
       leaders.playlist = ranking.rows[0];
       result.playlists = {
@@ -570,36 +675,57 @@ export async function searchCatalog(
       (result.albums?.data.length ?? 0) +
       (result.playlists?.data.length ?? 0);
     if (total === 0) return;
-    // Deezer knows how popular everything is. Before it has answered, any pick
-    // would be a guess that jumps away a moment later.
-    const deezerAnswered = (outcomes: ReadonlyArray<ProviderOutcome<unknown>>): boolean =>
-      outcomes.some((outcome) => outcome.provider === 'deezer');
-    if (
-      (!needTracks || deezerAnswered(partialTracks)) &&
-      (!needArtists || deezerAnswered(partialArtists))
-    ) {
-      const top = pickTop(plan.tokens, plan.intent, tasteOf, leaders);
-      if (top) result.topResult = top;
+    settleGuesses(result, rankings);
+    const top = pickTop(plan.tokens, plan.intent, tasteOf, leaders);
+    if (top) result.topResult = top;
+    if (complete) {
+      // A doubtful answer may still be corrected; only a sure one is final.
+      if (!top || result.lowConfidence) return;
+      delete result.interim;
     }
     onPartial(result);
   };
 
-  const withPartial = <T>(
-    task: Promise<ProviderOutcome<T[]>>,
-    bucket: ProviderOutcome<T[]>[]
-  ): Promise<ProviderOutcome<T[]>> =>
-    task.then((outcome) => {
-      bucket.push(outcome);
+  /** Puts every answer in its own place, so arriving first is no advantage. */
+  const collect = <T>(
+    tasks: Array<Promise<ProviderOutcome<T[]>>>,
+    slots: Slots<T>,
+    round?: AbortSignal
+  ): Promise<void>[] =>
+    tasks.map(async (task, index) => {
+      const outcome = await task;
+      if (round?.aborted) return;
+      slots[index] = outcome;
       emitPartial();
-      return outcome;
     });
 
-  const [trackOutcomes, artistOutcomes, albumOutcomes, playlistOutcomes] = await Promise.all([
-    Promise.all(trackTasks.map((task) => withPartial(task, partialTracks))),
-    Promise.all(artistTasks.map((task) => withPartial(task, partialArtists))),
-    Promise.all(albumTasks.map((task) => withPartial(task, partialAlbums))),
-    Promise.all(playlistTasks.map((task) => withPartial(task, partialPlaylists))),
+  let playlistsPending = playlistTasks.length > 0;
+  const playlistRound = Promise.all(collect(playlistTasks, playlistSlots)).then(() => {
+    playlistsPending = false;
+  });
+  const everyCatalog = Promise.all([
+    ...collect(trackTasks, trackSlots, firstRound.signal),
+    ...collect(artistTasks, artistSlots, firstRound.signal),
+    ...collect(albumTasks, albumSlots, firstRound.signal),
   ]);
+  void Promise.all(decisive).then(() => {
+    isRankable = true;
+    emitPartial();
+  });
+  await enoughAnswers(everyCatalog, decisive);
+  // Requests still in line are not sent; those on their way fill the cache.
+  firstRound.abort();
+  if (signal?.aborted) return {};
+
+  const trackOutcomes = received(trackSlots);
+  const artistOutcomes = received(artistSlots);
+  const albumOutcomes = received(albumSlots);
+  const isIncomplete =
+    trackOutcomes.length + artistOutcomes.length + albumOutcomes.length <
+    trackTasks.length + artistTasks.length + albumTasks.length;
+  if (playlistsPending) emitPartial(true);
+  await playlistRound;
+  const playlistOutcomes = received(playlistSlots);
   if (signal?.aborted) return {};
 
   // A failed provider may have had the only results; each category decides
@@ -699,11 +825,11 @@ export async function searchCatalog(
       const extra = await callList(
         'deezer',
         `albums:${suffix}`,
-        () => deezer.searchAlbums(trimmed, fetchLimit, providerOptions),
+        (queue) => deezer.searchAlbums(trimmed, fetchLimit, { ...providerOptions, queue }),
         signal
       );
       albumOutcomes.push(extra);
-      partialAlbums.push(extra);
+      albumSlots.push(extra);
       albumPool.push(...poolFromOutcomes([extra], nonLatin));
       emitPartial();
     }
@@ -873,19 +999,22 @@ export async function searchCatalog(
           callList(
             'itunes',
             `tracks:${tasksFor(fallbackTrackQuery)}`,
-            () => itunes.searchTracks(fallbackTrackQuery, fetchLimit, providerOptions),
+            (queue) =>
+              itunes.searchTracks(fallbackTrackQuery, fetchLimit, { ...providerOptions, queue }),
             signal
           ),
           callList(
             'deezer',
             `tracks:${tasksFor(fallbackTrackQuery)}`,
-            () => deezer.searchTracks(fallbackTrackQuery, fetchLimit, providerOptions),
+            (queue) =>
+              deezer.searchTracks(fallbackTrackQuery, fetchLimit, { ...providerOptions, queue }),
             signal
           ),
           callList(
             'audius',
             `tracks:${tasksFor(fallbackTrackQuery)}`,
-            () => audius.searchTracks(fallbackTrackQuery, fetchLimit, providerOptions),
+            (queue) =>
+              audius.searchTracks(fallbackTrackQuery, fetchLimit, { ...providerOptions, queue }),
             signal
           ),
         ]
@@ -897,7 +1026,11 @@ export async function searchCatalog(
                 callList(
                   'itunes',
                   `artists:${tasksFor(fallbackArtistQuery)}`,
-                  () => itunes.searchArtists(fallbackArtistQuery, fetchLimit, providerOptions),
+                  (queue) =>
+                    itunes.searchArtists(fallbackArtistQuery, fetchLimit, {
+                      ...providerOptions,
+                      queue,
+                    }),
                   signal
                 ),
               ]
@@ -905,7 +1038,8 @@ export async function searchCatalog(
           callList(
             'deezer',
             `artists:${tasksFor(fallbackArtistQuery)}`,
-            () => deezer.searchArtists(fallbackArtistQuery, fetchLimit, providerOptions),
+            (queue) =>
+              deezer.searchArtists(fallbackArtistQuery, fetchLimit, { ...providerOptions, queue }),
             signal
           ),
           ...(isTypingInAll
@@ -914,7 +1048,11 @@ export async function searchCatalog(
                 callList(
                   'audius',
                   `artists:${tasksFor(fallbackArtistQuery)}`,
-                  () => audius.searchArtists(fallbackArtistQuery, fetchLimit, providerOptions),
+                  (queue) =>
+                    audius.searchArtists(fallbackArtistQuery, fetchLimit, {
+                      ...providerOptions,
+                      queue,
+                    }),
                   signal
                 ),
               ]),
@@ -927,7 +1065,11 @@ export async function searchCatalog(
                 callList(
                   'itunes',
                   `albums:${tasksFor(fallbackAlbumQuery)}`,
-                  () => itunes.searchAlbums(fallbackAlbumQuery, fetchLimit, providerOptions),
+                  (queue) =>
+                    itunes.searchAlbums(fallbackAlbumQuery, fetchLimit, {
+                      ...providerOptions,
+                      queue,
+                    }),
                   signal
                 ),
               ]
@@ -935,7 +1077,8 @@ export async function searchCatalog(
           callList(
             'deezer',
             `albums:${tasksFor(fallbackAlbumQuery)}`,
-            () => deezer.searchAlbums(fallbackAlbumQuery, fetchLimit, providerOptions),
+            (queue) =>
+              deezer.searchAlbums(fallbackAlbumQuery, fetchLimit, { ...providerOptions, queue }),
             signal
           ),
         ]
@@ -945,20 +1088,28 @@ export async function searchCatalog(
           callList(
             'deezer',
             `playlists:${tasksFor(fallbackPlaylistQuery)}`,
-            () => deezer.searchPlaylists(fallbackPlaylistQuery, fetchLimit, providerOptions),
+            (queue) =>
+              deezer.searchPlaylists(fallbackPlaylistQuery, fetchLimit, {
+                ...providerOptions,
+                queue,
+              }),
             signal
           ),
           callList(
             'audius',
             `playlists:${tasksFor(fallbackPlaylistQuery)}`,
-            () => audius.searchPlaylists(fallbackPlaylistQuery, fetchLimit, providerOptions),
+            (queue) =>
+              audius.searchPlaylists(fallbackPlaylistQuery, fetchLimit, {
+                ...providerOptions,
+                queue,
+              }),
             signal
           ),
         ]
       : [];
 
     const [fallbackTracks, fallbackArtists, fallbackAlbums, fallbackPlaylists] = await Promise.all([
-      Promise.all(fallbackTrackTasks),
+      inTime(fallbackTrackTasks, fallbackTrackTasks.slice(1, 2)),
       Promise.all(fallbackArtistTasks),
       Promise.all(fallbackAlbumTasks),
       Promise.all(fallbackPlaylistTasks),
@@ -1045,13 +1196,10 @@ export async function searchCatalog(
 
   const results: SearchResults = {
     providers: summarizeOutcomes(allOutcomes),
-    partial: hasPartialFailure(allOutcomes),
+    partial: hasPartialFailure(allOutcomes) || isIncomplete,
     allProvidersFailed: allProvidersFailed(allOutcomes),
     intent: plan.intent,
   };
-  if (trackRanking.weak || artistRanking.weak || albumRanking.weak || playlistRanking.weak) {
-    results.lowConfidence = true;
-  }
 
   const appliedCorrection =
     trackCorrection ?? artistCorrection ?? albumCorrection ?? playlistCorrection;
@@ -1095,6 +1243,12 @@ export async function searchCatalog(
     };
   }
 
+  settleGuesses(results, {
+    tracks: trackRanking,
+    artists: artistRanking,
+    albums: albumRanking,
+    playlists: playlistRanking,
+  });
   return results;
 }
 

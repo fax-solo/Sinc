@@ -54,7 +54,6 @@ interface CollectionScaffoldProps {
   selectionEnabled?: boolean;
   selectionShowDownload?: boolean;
   onSelectionRemove?: (tracks: CanonicalTrack[]) => void;
-  selectionRemoveLabel?: string;
   onSelectionActiveChange?: (active: boolean) => void;
 }
 
@@ -92,7 +91,6 @@ export function CollectionScaffold({
   selectionEnabled = true,
   selectionShowDownload = true,
   onSelectionRemove,
-  selectionRemoveLabel,
   onSelectionActiveChange,
 }: CollectionScaffoldProps) {
   const insets = useSafeAreaInsets();
@@ -360,7 +358,6 @@ export function CollectionScaffold({
           tracks={tracks}
           showDownload={selectionShowDownload}
           onRemoveSelected={onSelectionRemove}
-          removeLabel={selectionRemoveLabel}
         />
       ) : null}
     </View>

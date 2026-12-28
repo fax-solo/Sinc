@@ -40,7 +40,8 @@ class SincHttpModule(reactContext: ReactApplicationContext) :
 
   override fun getName(): String = "SincHttp"
 
-  private val executor = Executors.newFixedThreadPool(4)
+  // Home may use six at once; the others are for what the listener waits for.
+  private val executor = Executors.newFixedThreadPool(8)
   private val watchdog: ScheduledExecutorService =
     Executors.newSingleThreadScheduledExecutor { r ->
       Thread(r, "sinc-http-timeout").apply { isDaemon = true }

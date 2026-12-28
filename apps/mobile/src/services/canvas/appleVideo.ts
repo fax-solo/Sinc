@@ -8,6 +8,7 @@ import { itunes } from '../providers/itunes';
 import { officialVideosAmong, type VideoPicture } from '../providers/ytmusic';
 
 const PREVIEW_SECONDS = 30;
+const OTHER_STORE = 'FR';
 
 export const isAppleVideo = (address: string): boolean => address.startsWith('https://');
 
@@ -20,7 +21,12 @@ export async function findAppleVideo(track: CanonicalTrack): Promise<string | nu
   const artist = track.artists[0]?.name ?? '';
   if (!artist) return null;
   const title = track.title.replace(/\s*[([].*$/, '') || track.title;
-  const videos = await itunes.searchVideos(`${artist} ${title}`);
+  const query = `${artist} ${title}`;
+  let videos = await itunes.searchVideos(query);
+  // Some videos play in other countries only, which their own stores know.
+  if (videos.length > 0 && videos.every((video) => !video.previewUrl)) {
+    videos = await itunes.searchVideos(query, 10, OTHER_STORE);
+  }
   const found = officialVideosAmong(
     track,
     videos

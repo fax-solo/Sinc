@@ -2,7 +2,8 @@
  * The song's own music video as its Canvas: a short, silent piece from the
  * middle, unless the user picked a video or a moment. This is not an authorized Canvas (see canvasSources.ts); it comes from
  * YouTube, like the audio, and only from a video on the artist's own channel, or
- * from Apple's catalog when YouTube has none or does not answer.
+ * from Apple's catalog when YouTube has none or does not answer. The moving cover
+ * of the album is the other kind of Canvas; the settings say which goes first.
  * The phone cuts out the piece once and then plays the file.
  */
 import type { CanonicalTrack } from '@sinc/shared';
@@ -17,6 +18,7 @@ import {
   PictureNotReadyError,
   type VideoPicture,
 } from '../providers/ytmusic';
+import { findMotionCover, isMotionCover, motionPicture } from './motionCover';
 import { applePicture, findAppleVideo, isAppleVideo } from './appleVideo';
 import { forgetAllCanvases, forgetCanvas, rememberCanvas } from './canvasMemory';
 import { canvasChoiceOf, useCanvasChoices, type CanvasChoice } from './canvasChoices';
@@ -28,7 +30,7 @@ export const LOOP_FROM = 0.35;
 /** Videos do appear later, so "there is none" is not forever. */
 const NONE_TTL_MS = 2 * 24 * 60 * 60 * 1000;
 /** Raise this when what was found before deserves another look. */
-const SEARCH_RULES = 4;
+const SEARCH_RULES = 5;
 const MAX_REMEMBERED = 500;
 /** Videos of one search tried before moving on. */
 const MAX_TRIED = 4;
@@ -38,7 +40,11 @@ export interface MusicVideoClip {
   sizeBytes?: number;
 }
 
-/** The video is a YouTube id or the address of an Apple preview. */
+const coverFirst = () => useDisplayPreferences.getState().canvasFirst === 'cover';
+/** What was found with the cover first says nothing about the other order. */
+const rulesNow = () => (coverFirst() ? -SEARCH_RULES : SEARCH_RULES);
+
+/** The video is a YouTube id or the address of something from Apple. */
 type Remembered = [trackId: string, videoId: string | null, at: number, rules?: number];
 
 function remembered(): Remembered[] {
@@ -50,7 +56,7 @@ function remember(trackId: string, videoId: string | null): void {
   const rest = remembered().filter(([id]) => id !== trackId);
   storage.setObject(
     STORAGE_KEYS.YT_CLIPS,
-    [...rest, [trackId, videoId, Date.now(), SEARCH_RULES]].slice(-MAX_REMEMBERED)
+    [...rest, [trackId, videoId, Date.now(), rulesNow()]].slice(-MAX_REMEMBERED)
   );
 }
 
@@ -62,6 +68,7 @@ async function pictureFor(track: CanonicalTrack): Promise<VideoPicture | null> {
   const chosen = canvasChoiceOf(track.id)?.video;
   if (chosen === null) return null;
   if (chosen) {
+    if (isMotionCover(chosen)) return motionPicture(chosen, lines());
     if (isAppleVideo(chosen)) return applePicture(chosen);
     const ask = () => pictureOf(chosen, undefined, { patient: true, lines: lines() });
     // Someone picked exactly this one: a new address is worth another wait.
@@ -71,16 +78,18 @@ async function pictureFor(track: CanonicalTrack): Promise<VideoPicture | null> {
     });
   }
   const saved = remembered().find(([id]) => id === track.id);
-  // Older versions also took live performances.
-  const known = saved?.[3] === SEARCH_RULES ? saved : undefined;
+  // Version 4 knew no moving covers, but the videos it found are still right.
+  const stillRight = saved?.[3] === 4 && saved[1] !== null && !coverFirst();
+  const known = saved?.[3] === rulesNow() || stillRight ? saved : undefined;
   if (known && known[1] === null) {
     if (Date.now() - known[2] < NONE_TTL_MS) return null;
   } else if (known?.[1]) {
-    if (isAppleVideo(known[1])) return applePicture(known[1]);
-    const picture = await pictureOf(known[1], undefined, {
-      patient: true,
-      lines: lines(),
-    }).catch(() => null);
+    if (isAppleVideo(known[1]) && !isMotionCover(known[1])) return applePicture(known[1]);
+    const picture = await (
+      isMotionCover(known[1])
+        ? motionPicture(known[1], lines())
+        : pictureOf(known[1], undefined, { patient: true, lines: lines() })
+    ).catch(() => null);
     if (picture) return picture;
   }
   const tried = new Set([known?.[1]]);
@@ -104,6 +113,10 @@ async function pictureFor(track: CanonicalTrack): Promise<VideoPicture | null> {
     const url = await findAppleVideo(track);
     return url ? { video: url, picture: applePicture(url) } : null;
   };
+  const onCover = async () => {
+    const cover = await findMotionCover(track);
+    return cover ? { video: cover, picture: await motionPicture(cover, lines()) } : null;
+  };
   const onceReady = async () => {
     if (!notReady) return null;
     const picture = await pictureOf(notReady, undefined, { patient: true, lines: lines() });
@@ -112,9 +125,11 @@ async function pictureFor(track: CanonicalTrack): Promise<VideoPicture | null> {
   let unanswered: unknown = null;
   // Official videos first; the artist's channel is mostly live performances.
   for (const look of [
+    ...(coverFirst() ? [onCover] : []),
     onYouTube(findOfficialVideos),
     // Quicker than waiting for a video that is not ready.
     onApple,
+    ...(coverFirst() ? [] : [onCover]),
     onceReady,
     onYouTube(findChannelVideos),
   ]) {
@@ -179,11 +194,13 @@ async function makeClip(track: CanonicalTrack, key: string): Promise<MusicVideoC
 
   const picture = await pictureFor(track);
   if (!picture) return null;
-  const { startMs, endMs } = loopWindow(
-    picture.durationSeconds,
-    useDisplayPreferences.getState().canvasLength,
-    canvasChoiceOf(track.id)?.start
-  );
+  const { startMs, endMs } = picture.whole
+    ? { startMs: 0, endMs: Math.round(picture.durationSeconds * 1000) }
+    : loopWindow(
+        picture.durationSeconds,
+        useDisplayPreferences.getState().canvasLength,
+        canvasChoiceOf(track.id)?.start
+      );
   if (onPhone) {
     const file = await canvas
       .clip(picture.url, picture.userAgent, key, startMs, endMs - startMs)
@@ -196,7 +213,8 @@ async function makeClip(track: CanonicalTrack, key: string): Promise<MusicVideoC
   const piece = await canvas
     .piece?.(picture.url, picture.userAgent, startMs / 1000, (endMs - startMs) / 1000)
     .catch(() => null);
-  const clip = piece ?? { uri: `${picture.url}#t=${startMs / 1000},${endMs / 1000}` };
+  const part = picture.whole ? '' : `#t=${startMs / 1000},${endMs / 1000}`;
+  const clip = piece ?? { uri: picture.url + part };
   streamed.set(key, clip);
   dropOldPieces();
   return clip;

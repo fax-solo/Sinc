@@ -234,6 +234,13 @@ object SincAudioFingerprint {
     }
   }
 
+  /** Gets the preview while the song is still downloading, so [verify] finds it here. */
+  fun prefetch(previewUrl: String?) {
+    val url = previewUrl?.trim().orEmpty()
+    val cache = previewDir
+    if (url.isNotEmpty() && cache != null) downloadPreview(url, cache)
+  }
+
   private fun downloadPreview(url: String, cache: File): PreviewFetch {
     val parsed = url.toHttpUrlOrNull()
       ?: return PreviewFetch(null, "invalid preview URL")

@@ -10,6 +10,8 @@ const here = (path) => normalizePath(fileURLToPath(new URL(path, import.meta.url
 const SRC = here('./src/');
 /** Local copy of the infra/links Worker for testing accounts. Unset = accounts are off. */
 const ONLINE_WORKER = process.env.SINC_ONLINE_WORKER ?? '';
+/** Local copy of the infra/telemetry Worker for the dashboard of an admin. */
+const ADMIN_WORKER = process.env.SINC_ADMIN_WORKER ?? '';
 const MAX_BODY_BYTES = 64 * 1024;
 
 /** Adapts Metro-flavoured source under src/ to browser ES modules. */
@@ -33,8 +35,13 @@ function sincSource() {
       if (file === `${SRC}app/config.ts`) {
         const endpoint = ONLINE_WORKER ? '/__online' : '';
         out = out.replace(/onlineEndpoint: '[^']*'/, `onlineEndpoint: '${endpoint}'`);
-        if (!out.includes(`onlineEndpoint: '${endpoint}'`)) {
-          this.error('Could not replace onlineEndpoint for the web build');
+        const admin = ADMIN_WORKER ? '/__admin' : '';
+        out = out.replace(/adminEndpoint: '[^']*'/, `adminEndpoint: '${admin}'`);
+        if (
+          !out.includes(`onlineEndpoint: '${endpoint}'`) ||
+          !out.includes(`adminEndpoint: '${admin}'`)
+        ) {
+          this.error('Could not replace the online endpoints for the web build');
         }
       }
 
@@ -146,14 +153,20 @@ export default defineConfig({
     strictPort: true,
     host: 'localhost',
     cors: false,
-    proxy: ONLINE_WORKER
-      ? {
-          '/__online': {
-            target: ONLINE_WORKER,
-            rewrite: (path) => path.replace('/__online', '/api'),
-          },
-        }
-      : undefined,
+    proxy: {
+      ...(ONLINE_WORKER && {
+        '/__online': {
+          target: ONLINE_WORKER,
+          rewrite: (path) => path.replace('/__online', '/api'),
+        },
+      }),
+      ...(ADMIN_WORKER && {
+        '/__admin': {
+          target: ADMIN_WORKER,
+          rewrite: (path) => path.replace('/__admin', '/admin'),
+        },
+      }),
+    },
     // An Android build writes HTML reports there, which would reload the page.
     watch: { ignored: ['**/android/**'] },
   },

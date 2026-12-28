@@ -17,11 +17,11 @@
 import type { CanonicalArtist, CanonicalPlaylist, CanonicalTrack } from '@sinc/shared';
 import { config } from '../../app/config';
 import { ProviderError, providerFetchJson } from './http';
-import { createRateLimiter } from './rateLimit';
+import { createRateLimiter, type QueueOptions } from './rateLimit';
 
 const BASE_URL = 'https://api.audius.co/v1';
 
-const limiter = createRateLimiter({ minIntervalMs: 200, maxWaitMs: 3000 });
+const limiter = createRateLimiter({ minIntervalMs: 200, maxConcurrent: 4 });
 
 interface AudiusArtwork {
   [size: string]: string | string[] | undefined;
@@ -88,6 +88,8 @@ export interface AudiusRequestOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
   offset?: number;
+  /** How the request stands in line. */
+  queue?: QueueOptions;
 }
 
 function artworkUrl(artwork: AudiusArtwork | undefined, size = '480x480'): string | undefined {
@@ -193,12 +195,14 @@ function toPlaylist(playlist: AudiusPlaylist): CanonicalPlaylist {
 async function request<T>(path: string, options?: AudiusRequestOptions): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (config.audiusApiKey) headers['X-API-Key'] = config.audiusApiKey;
-  return limiter.schedule(() =>
-    providerFetchJson<T>(
-      `${BASE_URL}${path}`,
-      { headers, ...(options?.signal ? { signal: options.signal } : {}) },
-      options?.timeoutMs
-    )
+  return limiter.schedule(
+    () =>
+      providerFetchJson<T>(
+        `${BASE_URL}${path}`,
+        { headers, ...(options?.signal ? { signal: options.signal } : {}) },
+        options?.timeoutMs
+      ),
+    options?.queue
   );
 }
 

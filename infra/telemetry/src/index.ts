@@ -19,8 +19,10 @@
  *   GET  /admin/link        songs of one shared playlist (session)
  *   POST /admin/account/block, /admin/account/delete, /admin/link/delete (session)
  *   GET  /health
+ *
+ * "session" is the cookie of the page, or the account of an admin's app.
  */
-import { hasSession, redeemTicket, signedOutCookie, signIn } from './adminSession';
+import { hasAppSession, hasSession, redeemTicket, signedOutCookie, signIn } from './adminSession';
 import type { D1Database, D1PreparedStatement } from './d1';
 import { DASHBOARD_HTML } from './dashboard';
 import {
@@ -116,13 +118,14 @@ function dashboard(): Response {
 async function handleAdmin(request: Request, url: URL, env: Env): Promise<Response> {
   const route = `${request.method} ${url.pathname}`;
   if (route === 'GET /admin') return dashboard();
-  if (request.method === 'POST' && !sameOrigin(request, url)) {
+  const fromApp = await hasAppSession(request, env.ONLINE);
+  if (request.method === 'POST' && !fromApp && !sameOrigin(request, url)) {
     return json({ error: 'Forbidden' }, 403);
   }
   if (route === 'POST /admin/login') return handleLogin(request, env);
   if (route === 'POST /admin/ticket') return handleTicket(request, env);
   if (route === 'POST /admin/logout') return handleLogout();
-  if (!(await hasSession(request, env.ADMIN_TOKEN, env.ONLINE)))
+  if (!fromApp && !(await hasSession(request, env.ADMIN_TOKEN, env.ONLINE)))
     return json({ error: 'Unauthorized' }, 401);
   if (route === 'GET /admin/installs') return json({ installs: await listInstalls(env.DB) });
   if (route === 'GET /admin/install') {

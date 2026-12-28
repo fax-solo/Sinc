@@ -19,6 +19,9 @@ export type CanvasFrame = 'wide' | 'full';
 /** Seconds before the clip starts over. */
 export type CanvasLength = 12 | 20 | 30;
 
+/** What a song shows when it has both. */
+export type CanvasFirst = 'video' | 'cover';
+
 /** An entry-level phone has a small screen, and little room for longer clips. */
 export function canvasLines(
   quality: CanvasQuality,
@@ -41,6 +44,8 @@ interface DisplayPreferencesState {
   setCanvasFrame: (value: CanvasFrame) => void;
   canvasLength: CanvasLength;
   setCanvasLength: (value: CanvasLength) => void;
+  canvasFirst: CanvasFirst;
+  setCanvasFirst: (value: CanvasFirst) => void;
 }
 
 export const useDisplayPreferences = create<DisplayPreferencesState>()(
@@ -61,6 +66,8 @@ export const useDisplayPreferences = create<DisplayPreferencesState>()(
       setCanvasFrame: (canvasFrame) => set({ canvasFrame }),
       canvasLength: 20,
       setCanvasLength: (canvasLength) => set({ canvasLength }),
+      canvasFirst: 'video',
+      setCanvasFirst: (canvasFirst) => set({ canvasFirst }),
     }),
     {
       name: STORAGE_KEYS.DISPLAY_PREFS,
@@ -76,6 +83,7 @@ export const useDisplayPreferences = create<DisplayPreferencesState>()(
         canvasQuality: state.canvasQuality,
         canvasFrame: state.canvasFrame,
         canvasLength: state.canvasLength,
+        canvasFirst: state.canvasFirst,
       }),
       onRehydrateStorage: () => (state) => {
         if (state) setArtworkQuality(state.artworkQuality);

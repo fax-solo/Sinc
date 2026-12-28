@@ -31,6 +31,16 @@ it('finds the video of the song, whoever else is credited', async () => {
   expect(search).toHaveBeenCalledWith('George Ezra Saviour');
 });
 
+it('asks another country when this one has the video without a preview', async () => {
+  search
+    .mockResolvedValueOnce([{ ...video('George Ezra', 'Saviour'), previewUrl: '' }])
+    .mockResolvedValueOnce([video('George Ezra', 'Saviour')]);
+  expect(await findAppleVideo(track)).toContain('Saviour');
+  search.mockResolvedValue([]);
+  expect(await findAppleVideo(track)).toBeNull();
+  expect(search).toHaveBeenCalledTimes(3);
+});
+
 it('takes no cover, other song, lyric video or trailer', async () => {
   search.mockResolvedValue([
     video('Prudence', 'Saviour (George Ezra Cover)'),

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CanonicalTrack } from '@sinc/shared';
 
-const { canvas, find, channel, picture, apple, NotReady } = vi.hoisted(() => ({
+const { canvas, find, channel, picture, apple, cover, moving, NotReady } = vi.hoisted(() => ({
   NotReady: class extends Error {},
   canvas: {
     available: vi.fn(),
@@ -15,6 +15,8 @@ const { canvas, find, channel, picture, apple, NotReady } = vi.hoisted(() => ({
   channel: vi.fn(),
   picture: vi.fn(),
   apple: vi.fn(),
+  cover: vi.fn(),
+  moving: vi.fn(),
 }));
 vi.mock('../native', () => ({ nativeBridge: { canvas } }));
 vi.mock('../display/devicePerformance', () => ({
@@ -30,6 +32,11 @@ vi.mock('../providers/ytmusic', () => ({
 vi.mock('./appleVideo', async (original) => ({
   ...(await original<object>()),
   findAppleVideo: apple,
+}));
+vi.mock('./motionCover', async (original) => ({
+  ...(await original<object>()),
+  findMotionCover: cover,
+  motionPicture: moving,
 }));
 
 import { storage, STORAGE_KEYS } from '../../utils/storage';
@@ -49,6 +56,13 @@ import {
 
 const track = { id: 'deezer:1', title: 'Song', artists: [] } as unknown as CanonicalTrack;
 const key = canvasStorageKey(track);
+const COVER = 'https://mvod.itunes.apple.com/a/loop.m3u8';
+const LOOP = {
+  url: 'https://mvod.itunes.apple.com/a/loop.mp4',
+  userAgent: 'UA',
+  durationSeconds: 23,
+  whole: true,
+};
 const file = { key, localUri: 'file:///recent/song.mp4', sizeBytes: 9 };
 
 beforeEach(() => {
@@ -64,6 +78,8 @@ beforeEach(() => {
   find.mockResolvedValue(['video']);
   channel.mockResolvedValue([]);
   apple.mockResolvedValue(null);
+  cover.mockResolvedValue(null);
+  moving.mockResolvedValue(LOOP);
   picture.mockResolvedValue({ url: 'https://v.test/1', userAgent: 'UA', durationSeconds: 200 });
 });
 
@@ -165,6 +181,40 @@ describe('music video Canvas', () => {
   it('looks again for songs an older version gave up on', async () => {
     storage.setObject(STORAGE_KEYS.YT_CLIPS, [[track.id, null, Date.now()]]);
     expect(await musicVideoClip(track)).not.toBeNull();
+  });
+
+  it('keeps a video that an older version found', async () => {
+    storage.setObject(STORAGE_KEYS.YT_CLIPS, [[track.id, 'older', Date.now(), 4]]);
+    await musicVideoClip(track);
+    expect(picture.mock.calls[0]?.[0]).toBe('older');
+    expect(find).not.toHaveBeenCalled();
+  });
+
+  it('shows the whole moving cover when there is no video, and remembers it', async () => {
+    find.mockResolvedValue([]);
+    cover.mockResolvedValue(COVER);
+    await musicVideoClip(track);
+    expect(canvas.clip.mock.calls[0]).toEqual([LOOP.url, 'UA', key, 0, 23_000]);
+    expect(channel).not.toHaveBeenCalled();
+    await musicVideoClip(track);
+    expect(cover).toHaveBeenCalledTimes(1);
+    expect(moving).toHaveBeenLastCalledWith(COVER, 480);
+    canvas.available.mockReturnValue(false);
+    expect((await musicVideoClip(track))?.uri).toBe(LOOP.url);
+  });
+
+  it('puts the moving cover before the video when the settings say so', async () => {
+    cover.mockResolvedValue(COVER);
+    await musicVideoClip(track);
+    expect(cover).not.toHaveBeenCalled();
+    useDisplayPreferences.getState().setCanvasFirst('cover');
+    await musicVideoClip(track);
+    expect(canvas.clip.mock.calls.map(([url]) => url)).toEqual(['https://v.test/1', LOOP.url]);
+    cover.mockResolvedValue(null);
+    storage.remove(STORAGE_KEYS.YT_CLIPS);
+    await musicVideoClip(track);
+    expect(canvas.clip.mock.calls.at(-1)?.[0]).toBe('https://v.test/1');
+    useDisplayPreferences.getState().setCanvasFirst('video');
   });
 
   it('saves the clip with a download', async () => {

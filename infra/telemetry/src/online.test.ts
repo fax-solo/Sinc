@@ -169,6 +169,43 @@ it.skipIf(!installs || !online)('lets an admin in with a ticket, once', async ()
   expect((await call('GET', '/admin/online', cookie)).status).toBe(401);
 });
 
+it.skipIf(!installs || !online)('serves the app of an admin, with its own session', async () => {
+  const installDb = open('../schema.sql')!;
+  const onlineDb = open('../../links/schema.sql')!;
+  const env = { DB: d1(installDb), ONLINE: d1(onlineDb), ADMIN_TOKEN: TOKEN };
+  const token = { boss: 'a'.repeat(64), guest: 'b'.repeat(64) };
+  for (const name of ['boss', 'guest'] as const) {
+    onlineDb.exec(`
+      INSERT INTO accounts (id, username, username_key, salt, verifier, recovery_hash, created_at, last_seen)
+      VALUES ('${name}', '${name}', '${name}', 's', 'v', 'r', 1, 1);
+      INSERT INTO sessions VALUES ('${hashOf(token[name])}', '${name}', NULL, 1, 1)`);
+  }
+  onlineDb.exec(`INSERT INTO admins VALUES ('boss', 1)`);
+  const call = async (method: string, path: string, bearer: string, body?: unknown) =>
+    (
+      await worker.fetch(
+        new Request(HOST + path, {
+          method,
+          headers: { authorization: `Bearer ${bearer}` },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        }),
+        env
+      )
+    ).status;
+  const block = { id: 'guest', blocked: true };
+
+  expect(await call('GET', '/admin/stats', token.guest)).toBe(401);
+  expect(await call('POST', '/admin/account/block', token.guest, block)).toBe(403);
+  expect(await call('GET', '/admin/stats', hashOf(token.boss))).toBe(401);
+  expect(await call('GET', '/admin/stats', token.boss)).toBe(200);
+  expect(await call('POST', '/admin/account/block', token.boss, block)).toBe(200);
+  expect(onlineDb.prepare(`SELECT blocked FROM accounts WHERE id = 'guest'`).get()).toEqual({
+    blocked: 1,
+  });
+  onlineDb.exec('DELETE FROM admins');
+  expect(await call('GET', '/admin/stats', token.boss)).toBe(401);
+});
+
 it('shows phones, days and songs to an admin only', async () => {
   const installDb = open('../schema.sql');
   const onlineDb = open('../../links/schema.sql');

@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   dedupeSections,
@@ -17,6 +17,7 @@ import { useAuthStore } from '../auth/authStore';
 import { useDownloadsStore } from '../../services/library/downloadsStore';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import { usePersonalizationStore } from '../../services/local/personalizationStore';
+import { pickHomeAgain } from '../../services/local/homePicks';
 import { useLocalDigest } from './localDigest';
 import { buildLibraryPayload } from './libraryPayload';
 
@@ -177,10 +178,6 @@ export function useHomeFeed() {
   // every render (Home re-renders on every download progress tick) was hot
   // jank. They only matter as cold-start seeds, so read them once per mount.
   const cachedHome = useMemo(() => getCachedHome(), []);
-  const cachedPersonalized = useMemo(
-    () => (userId ? getCachedPersonalizedHome(userId) : null),
-    [userId]
-  );
 
   const playlists = useLibraryStore((s) => s.playlists);
   const recentlyPlayedPlaylistIds = useLibraryStore((s) => s.recentlyPlayedPlaylistIds);
@@ -250,12 +247,24 @@ export function useHomeFeed() {
       if (userId) setCachedPersonalizedHome(userId, feed);
       return feed;
     },
-    initialData: cachedPersonalized?.data,
-    initialDataUpdatedAt: cachedPersonalized?.at,
+    // Read when the library changes, not when Home opened: a like must not
+    // bring back the page from before the last refresh.
+    initialData: () => (userId ? getCachedPersonalizedHome(userId)?.data : undefined),
+    initialDataUpdatedAt: () => (userId ? getCachedPersonalizedHome(userId)?.at : undefined),
     enabled: signedIn && Boolean(userId) && personalizationEnabled,
     staleTime: 5 * 60 * 1000,
     retry: 1,
   });
+
+  const refetchHome = home.refetch;
+  const refetchPersonalized = personalized.refetch;
+  /** The listener pulled the page down: load everything again, with other picks. */
+  const refresh = useCallback(async () => {
+    pickHomeAgain();
+    const loaded = await refetchHome();
+    // Without a connection the personal page would only lose its rails.
+    return loaded.isError ? loaded : [loaded, await refetchPersonalized()];
+  }, [refetchHome, refetchPersonalized]);
 
   /** Final ordered rail list, with local and global fallbacks composed in. */
   const blockedTrackIds = useMemo(() => {
@@ -280,5 +289,6 @@ export function useHomeFeed() {
     home,
     personalized,
     sections,
+    refresh,
   };
 }

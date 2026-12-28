@@ -14,7 +14,7 @@ const EDITOR_NAME = 'YouTube Music';
 const MAX_PAGES = 5;
 const ID_PREFIX = 'ytmusic:';
 
-interface TextRun {
+export interface TextRun {
   text?: string;
   navigationEndpoint?: { browseEndpoint?: { browseId?: string } };
 }
@@ -33,7 +33,7 @@ interface Row {
 }
 
 /** Every value stored under a key, anywhere in a response, in reading order. */
-function valuesOf<T>(node: unknown, key: string, found: T[] = []): T[] {
+export function valuesOf<T>(node: unknown, key: string, found: T[] = []): T[] {
   if (Array.isArray(node)) {
     for (const child of node) valuesOf(child, key, found);
   } else if (typeof node === 'object' && node !== null) {
@@ -45,7 +45,7 @@ function valuesOf<T>(node: unknown, key: string, found: T[] = []): T[] {
   return found;
 }
 
-const textOf = (runs: TextRun[] | undefined): string =>
+export const textOf = (runs: TextRun[] | undefined): string =>
   (runs ?? []).map((run) => run.text ?? '').join('');
 const columnRuns = (row: Row, index: number): TextRun[] =>
   row.flexColumns?.[index]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs ?? [];
@@ -104,7 +104,7 @@ export function parsePlaylists(response: unknown): CanonicalPlaylist[] {
 }
 
 /** "Not Like Us (Official Music Video)" is the song "Not Like Us". */
-function songTitle(title: string): string {
+export function songTitle(title: string): string {
   const clean = title
     .replace(
       /\s*[([](?:the\s+)?(?:official\s+)?(?:(?:music|lyrics?|hd|4k)\s+)?(?:video|audio|visuali[sz]er)(?:\s+(?:hd|4k))?[)\]]/gi,

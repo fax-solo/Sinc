@@ -234,6 +234,8 @@ export interface NativeYtStream {
 /** Result of a native yt-dlp download to app storage. */
 export interface NativeYtDownload {
   localUri: string;
+  /** Where the song came from, when that was not YouTube. */
+  provider?: 'soundcloud';
   sizeBytes?: number;
   durationMs: number;
   mimeType: string;

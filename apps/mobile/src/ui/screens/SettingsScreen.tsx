@@ -1,17 +1,16 @@
-import { useEffect, useState } from 'react';
-import { Linking, View } from 'react-native';
+import { useEffect } from 'react';
+import { View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation } from '@react-navigation/native';
 import { Text } from '../components/Text';
 import { Springy } from '../components/Motion';
-import { toast } from '../components/Overlays';
 import { SettingsGroup, SettingsPage, SettingsRow } from '../components/Settings';
 import { colors, spacing } from '../theme';
 import { useProfileStore } from '../../features/profile/profileStore';
 import { ProfileAvatar } from '../components/ProfileAvatar';
 import { APP_VERSION } from '../../services/updates/appUpdates';
-import { dashboardLink, refreshAccount } from '../../services/online/account';
+import { refreshAccount } from '../../services/online/account';
 import { useAccountStore } from '../../services/online/accountStore';
 import { isOnlineConfigured } from '../../services/online/onlineApi';
 import type { RootStackParamList } from '../../app/navigation/types';
@@ -21,23 +20,10 @@ export function SettingsScreen() {
   const profile = useProfileStore();
   const account = useAccountStore((state) => state.username);
   const admin = useAccountStore((state) => state.admin);
-  const [opening, setOpening] = useState(false);
 
   useEffect(() => {
     void refreshAccount();
   }, []);
-
-  const openDashboard = async () => {
-    setOpening(true);
-    try {
-      await Linking.openURL(await dashboardLink());
-    } catch (problem) {
-      toast(problem instanceof Error ? problem.message : 'Could not open the dashboard', 'error');
-      void refreshAccount();
-    } finally {
-      setOpening(false);
-    }
-  };
 
   return (
     <SettingsPage title="Settings" onBack={() => navigation.goBack()}>
@@ -140,8 +126,7 @@ export function SettingsScreen() {
             icon="stats-chart-outline"
             title="Dashboard"
             detail="Installs, accounts and shared playlists"
-            disabled={opening}
-            onPress={() => void openDashboard()}
+            onPress={() => navigation.navigate('Admin')}
           />
         </SettingsGroup>
       ) : null}

@@ -16,6 +16,7 @@ import { useAppActive } from '../../hooks/useAppActive';
 import { usePageSize } from '../../hooks/usePageSize';
 import { useCalmMotion } from '../../hooks/useReduceMotion';
 import { findAppleVideo, isAppleVideo } from '../../services/canvas/appleVideo';
+import { findMotionCover, isMotionCover } from '../../services/canvas/motionCover';
 import {
   EVERY_SONG,
   MAX_ZOOM,
@@ -47,11 +48,14 @@ import { SettingsGroup, SettingsPage, SettingsRow } from '../components/Settings
 import { Text } from '../components/Text';
 import { colors, spacing } from '../theme';
 
-type Candidate = Omit<VideoChoice, 'kind'> & { kind: VideoChoice['kind'] | 'apple' | 'own' };
+type Candidate = Omit<VideoChoice, 'kind'> & {
+  kind: VideoChoice['kind'] | 'cover' | 'apple' | 'own';
+};
 type Picked = Parameters<typeof chooseCanvas>[1];
 
 const KIND: Record<Candidate['kind'], string> = {
   official: 'Official video',
+  cover: 'Moving cover',
   apple: 'Preview from Apple',
   live: 'Live',
   other: 'Another upload',
@@ -64,21 +68,31 @@ const WIDE = { width: 1280, height: 720 };
 const clock = (seconds: number): string =>
   `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 
+function kindOfSaved(video: string): Candidate['kind'] {
+  if (isMotionCover(video)) return 'cover';
+  return isAppleVideo(video) ? 'apple' : 'own';
+}
+
 /** Null when nobody answered. */
 async function candidatesOf(
   track: CanonicalTrack,
   signal: AbortSignal
 ): Promise<Candidate[] | null> {
-  const [videos, apple] = await Promise.all([
+  const [videos, apple, cover] = await Promise.all([
     findVideoChoices(track, signal).catch(() => null),
     findAppleVideo(track).catch(() => null),
+    findMotionCover(track).catch(() => null),
   ]);
-  if (!videos && !apple) return null;
+  if (!videos && !apple && !cover) return null;
   const list: Candidate[] = [...(videos ?? [])];
   if (apple) {
     const officials = list.filter((entry) => entry.kind === 'official').length;
     const entry = { video: apple, title: track.title, seconds: APPLE_SECONDS };
     list.splice(officials, 0, { ...entry, kind: 'apple' });
+  }
+  if (cover) {
+    // It repeats as a whole, so its length is no choice.
+    list.unshift({ video: cover, title: track.title, seconds: 0, kind: 'cover' });
   }
   return list;
 }
@@ -149,7 +163,7 @@ export function CanvasChooserScreen() {
             video: chosen,
             title: choice?.title ?? 'Chosen video',
             seconds: choice?.seconds ?? 0,
-            kind: isAppleVideo(chosen) ? ('apple' as const) : ('own' as const),
+            kind: kindOfSaved(chosen),
           },
         ]
       : []),
@@ -158,7 +172,7 @@ export function CanvasChooserScreen() {
   const seconds =
     (chosen ? choice?.seconds : undefined) ??
     listed?.seconds ??
-    (shown && isAppleVideo(shown) ? APPLE_SECONDS : 0);
+    (shown && kindOfSaved(shown) === 'apple' ? APPLE_SECONDS : 0);
   const latest = seconds - length;
   const start = Math.min(choice?.start ?? seconds * LOOP_FROM, Math.max(0, latest));
 
@@ -194,7 +208,7 @@ export function CanvasChooserScreen() {
         <SettingsRow
           icon="sparkles-outline"
           title="Automatic"
-          detail="The official video, when there is one"
+          detail="The official video or the moving cover, when there is one"
           role="radio"
           selected={chosen === undefined}
           disabled={busy !== null}
@@ -318,7 +332,11 @@ function CandidateRow({
     >
       <View style={styles.thumb}>
         {isAppleVideo(entry.video) ? (
-          <Ionicons name="logo-apple" size={22} color={colors.textSecondary} />
+          <Ionicons
+            name={entry.kind === 'cover' ? 'albums-outline' : 'logo-apple'}
+            size={22}
+            color={colors.textSecondary}
+          />
         ) : (
           <Image
             source={{ uri: `https://i.ytimg.com/vi/${entry.video}/mqdefault.jpg` }}

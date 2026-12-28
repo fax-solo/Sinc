@@ -48,7 +48,12 @@ describe('download assets', () => {
 
   it('snapshots the requested assets from preferences', () => {
     expect(
-      requestedAssetsFor({ audioQuality: 'high', downloadLyrics: true, downloadCanvas: false })
+      requestedAssetsFor({
+        audioQuality: 'high',
+        downloadLyrics: true,
+        downloadCanvas: false,
+        atOnce: 'auto',
+      })
     ).toEqual({ lyrics: true, canvas: false });
   });
 

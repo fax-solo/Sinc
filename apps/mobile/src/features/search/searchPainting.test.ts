@@ -4,6 +4,7 @@ import { createEarlyPaint, EARLY_PAINT_MS, resultsToKeep } from './searchPaintin
 
 const answer = (...ids: string[]): SearchResults =>
   ({
+    interim: true,
     artists: { data: ids.map((id) => ({ id, name: id })), meta: {} },
   }) as unknown as SearchResults;
 
@@ -37,6 +38,18 @@ describe('createEarlyPaint', () => {
     vi.advanceTimersByTime(EARLY_PAINT_MS);
     expect(paint).not.toHaveBeenCalled();
     early.offer(answer('a'));
+    expect(paint).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('an answer that only lacks playlists', () => {
+  it('is shown at once, also after an unfinished one, but not after the end', () => {
+    const paint = vi.fn();
+    const early = createEarlyPaint(paint, 0);
+    early.offer({ ...answer('a'), interim: undefined });
+    expect(paint).toHaveBeenCalledTimes(1);
+    early.stop();
+    early.offer({ ...answer('b'), interim: undefined });
     expect(paint).toHaveBeenCalledTimes(1);
   });
 });

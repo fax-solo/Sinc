@@ -36,6 +36,8 @@ export type RootStackParamList = {
   Downloads: undefined;
   Settings: undefined;
   Account: undefined;
+  /** The dashboard. Only offered to admins; the server decides. */
+  Admin: undefined;
   Security: undefined;
   About: undefined;
   SpotifyImport: { initialUrl?: string } | undefined;

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { settledWithin } from './settledWithin';
+import { hasFailed, settledWithin } from './settledWithin';
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -17,4 +17,11 @@ it('does not wait forever', async () => {
   expect(done).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
   expect(done).toHaveBeenCalled();
+});
+
+it('sees a failure in a result as well as a thrown one', async () => {
+  expect(await hasFailed(Promise.reject(new Error('offline')))).toBe(true);
+  expect(await hasFailed(Promise.resolve({ isError: true }))).toBe(true);
+  expect(await hasFailed(Promise.resolve([{ isError: false }, { isError: true }]))).toBe(true);
+  expect(await hasFailed(Promise.resolve([{ isError: false }, undefined]))).toBe(false);
 });

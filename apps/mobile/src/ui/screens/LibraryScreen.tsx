@@ -508,6 +508,17 @@ export function LibraryScreen() {
           selection={selection}
           tracks={visibleTracks}
           showDownload={category !== 'Downloads'}
+          removeFrom="Liked Songs"
+          onRemoveSelected={
+            category === 'Liked'
+              ? (selected) => {
+                  const { favoriteIds, toggleFavorite } = useLibraryStore.getState();
+                  for (const track of selected) {
+                    if (favoriteIds.has(track.id)) toggleFavorite(track);
+                  }
+                }
+              : undefined
+          }
           bottomInset={spacing.sm}
         />
       ) : null}

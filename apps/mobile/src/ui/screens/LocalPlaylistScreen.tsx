@@ -164,7 +164,6 @@ export function LocalPlaylistScreen({
         onSelectionRemove={(selected) => {
           for (const track of selected) removeFromPlaylist(playlist.id, track.id);
         }}
-        selectionRemoveLabel="Remove"
         headerRight={
           <View style={{ flexDirection: 'row', gap: spacing.xs }}>
             {isOnlineConfigured() && tracks.length > 0 ? (

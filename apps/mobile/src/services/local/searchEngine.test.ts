@@ -255,27 +255,63 @@ describe('searchEngine', () => {
     expect(audiusMock).toHaveBeenCalledTimes(1);
   });
 
-  it('emits ranked partials as provider groups settle', async () => {
+  it('shows nothing before Deezer has said which song is the known one', async () => {
     vi.spyOn(itunes, 'searchTracks').mockResolvedValue([track('1', 'itunes')]);
     let releaseDeezer!: (value: CanonicalTrack[]) => void;
     const deezerGate = new Promise<CanonicalTrack[]>((resolve) => {
       releaseDeezer = resolve;
     });
     vi.spyOn(deezer, 'searchTracks').mockImplementation(() => deezerGate);
-    vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+    vi.spyOn(audius, 'searchTracks').mockImplementation(
+      () => new Promise((resolve) => setTimeout(() => resolve([]), 60))
+    );
 
     const partials: SearchResults[] = [];
     const pending = searchCatalog('After Dark', 'tracks', undefined, {
       onPartial: (partial) => partials.push(partial),
     });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(partials).toEqual([]);
 
+    releaseDeezer([track('2', 'deezer')]);
     await vi.waitFor(() => expect(partials.length).toBeGreaterThan(0));
-    expect(
-      partials.some((partial) => partial.tracks?.data.some((row) => row.track.id === 'itunes:1'))
-    ).toBe(true);
-
-    releaseDeezer([]);
+    expect(partials[0]?.providers).toHaveProperty('deezer');
+    expect(partials[0]?.topResult).toBeDefined();
     await pending;
+  });
+
+  it('does not wait for a slow catalog once Deezer has the song', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(itunes, 'searchTracks').mockImplementation(() => new Promise(() => undefined));
+      vi.spyOn(deezer, 'searchTracks').mockResolvedValue([track('2', 'deezer')]);
+      vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+      const pending = searchCatalog('After Dark', 'tracks');
+      await vi.advanceTimersByTimeAsync(1_500);
+      const results = await pending;
+      expect(results.tracks?.data.map((row) => row.track.id)).toEqual(['deezer:2']);
+      // Left out, not failed: no warning, but the next visit looks again.
+      expect(results.providers).not.toHaveProperty('itunes');
+      expect(results.partial).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives the other catalogs all their time when Deezer has nothing', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(itunes, 'searchTracks').mockImplementation(
+        () => new Promise((resolve) => setTimeout(() => resolve([track('1', 'itunes')]), 4_000))
+      );
+      vi.spyOn(deezer, 'searchTracks').mockResolvedValue([]);
+      vi.spyOn(audius, 'searchTracks').mockResolvedValue([]);
+      const pending = searchCatalog('After Dark', 'tracks');
+      await vi.advanceTimersByTimeAsync(4_100);
+      expect((await pending).tracks?.data.map((row) => row.track.id)).toEqual(['itunes:1']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('expires cached provider results after their TTL', async () => {

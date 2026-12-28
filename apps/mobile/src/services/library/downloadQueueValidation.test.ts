@@ -9,9 +9,9 @@ import {
   durationToleranceMs,
   resetDirectSourceMissCache,
   resetDownloadQueueForTests,
-  MAX_CONCURRENT_DOWNLOADS,
 } from './downloadsStore';
-import { queueTracksForDownload } from './downloadQueue';
+import { deleteDownloads, queueTracksForDownload } from './downloadQueue';
+import { useDownloadPreferences } from './downloadPreferences';
 
 type MockSource = {
   url: string;
@@ -190,6 +190,7 @@ function resetStore() {
 }
 
 beforeEach(() => {
+  useDownloadPreferences.setState({ atOnce: 2 });
   resetDownloadQueueForTests();
   resetStore();
   resetDirectSourceMissCache();
@@ -262,6 +263,24 @@ describe('Test A: Three-song queue reliability', () => {
     expect(all.every((d) => d.phase === 'completed')).toBe(true);
   });
 
+  it('deletes the downloads of the picked songs and no others', async () => {
+    findArchive.mockImplementation(async (candidate: CanonicalTrack) => ({
+      url: `https://archive.org/download/${candidate.id}.mp3`,
+      provider: 'archive',
+      mimeType: 'audio/mpeg',
+      expectedDurationMs: candidate.durationMs,
+    }));
+    const ids = ['keep', 'drop-1', 'drop-2'];
+    await Promise.all(ids.map((id) => useDownloadsStore.getState().downloadTrack(makeTrack(id))));
+    expect(await deleteDownloads(['drop-1', 'drop-2', 'drop-2', 'never-saved'])).toEqual({
+      deleted: 2,
+      failed: 0,
+    });
+    const left = useDownloadsStore.getState();
+    expect(left.downloads.map((record) => record.track.id)).toEqual(['keep']);
+    expect([...left.downloadedIds]).toEqual(['keep']);
+  });
+
   it('processes three songs via batch queueTracksForDownload without the engine', async () => {
     findArchive.mockImplementation(async (candidate: CanonicalTrack) => ({
       url: `https://archive.org/download/${candidate.id}.mp3`,
@@ -325,13 +344,7 @@ describe('Test B: Larger queues with concurrency limit enforcement', () => {
 
     await Promise.all(pending);
 
-    // Verify peak concurrency never exceeded MAX_CONCURRENT_DOWNLOADS (2)
-    expect(peakConcurrency).toBeLessThanOrEqual(MAX_CONCURRENT_DOWNLOADS);
-    if (count >= 2) {
-      expect(peakConcurrency).toBe(2);
-    } else {
-      expect(peakConcurrency).toBe(1);
-    }
+    expect(peakConcurrency).toBe(Math.min(count, 2));
 
     // Verify every song completed successfully
     const downloads = useDownloadsStore.getState().downloads;

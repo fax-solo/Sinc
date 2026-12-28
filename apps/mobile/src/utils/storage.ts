@@ -87,6 +87,8 @@ export const STORAGE_KEYS = {
   SEARCH_CACHE: 'sinc.cache.search',
   HOME_CACHE: 'sinc.cache.home',
   PERSONALIZED_HOME_CACHE: 'sinc.cache.homePersonalized',
+  /** How often the listener asked Home for other picks today. */
+  HOME_PICKS: 'sinc.homePicks',
   LOCK: 'sinc.lock',
   ANALYTICS: 'sinc.analytics',
   UPDATES: 'sinc.updates',

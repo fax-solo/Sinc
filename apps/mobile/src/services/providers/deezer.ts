@@ -11,7 +11,7 @@ import type {
 } from '@sinc/shared';
 import { normalizeText, scoreEntityName } from '@sinc/shared';
 import { ProviderError, providerFetchJson } from './http';
-import { createRateLimiter } from './rateLimit';
+import { createRateLimiter, type QueueOptions } from './rateLimit';
 
 const BASE_URL = 'https://api.deezer.com';
 /** Longer playlists are cut here; the phone has to hold the whole queue. */
@@ -19,7 +19,9 @@ const MAX_PLAYLIST_TRACKS = 1000;
 
 const limiter = createRateLimiter({
   maxPerWindow: { count: 50, windowMs: 5000 },
-  maxWaitMs: 5000,
+  maxConcurrent: 6,
+  // All of Home fits into the other 42, a search needs four.
+  urgentReserve: 8,
 });
 
 /**
@@ -30,16 +32,26 @@ const limiter = createRateLimiter({
 const LANGUAGE_HEADERS = { 'Accept-Language': 'en-US,en;q=0.9' };
 
 /** Every Deezer request goes through the shared 50 req / 5 s window. */
-function deezerFetchJson<T>(url: string, init?: RequestInit, timeoutMs?: number): Promise<T> {
-  return limiter.schedule(() =>
-    providerFetchJson<T>(
-      url,
-      {
-        ...init,
-        headers: { ...LANGUAGE_HEADERS, ...(init?.headers as Record<string, string> | undefined) },
-      },
-      timeoutMs
-    )
+function deezerFetchJson<T>(
+  url: string,
+  init?: RequestInit,
+  timeoutMs?: number,
+  queue?: QueueOptions
+): Promise<T> {
+  return limiter.schedule(
+    () =>
+      providerFetchJson<T>(
+        url,
+        {
+          ...init,
+          headers: {
+            ...LANGUAGE_HEADERS,
+            ...(init?.headers as Record<string, string> | undefined),
+          },
+        },
+        timeoutMs
+      ),
+    queue
   );
 }
 
@@ -215,17 +227,17 @@ export interface ProviderSearchOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
   offset?: number;
+  /** How the request stands in line. */
+  queue?: QueueOptions;
 }
 
 /** Fetch a Deezer collection endpoint, throwing on provider-reported errors. */
-async function fetchPaged<T>(
-  path: string,
-  options?: { signal?: AbortSignal; timeoutMs?: number }
-): Promise<T[]> {
+async function fetchPaged<T>(path: string, options?: ProviderSearchOptions): Promise<T[]> {
   const json = await deezerFetchJson<Paged<T> & ErrorPayload>(
     `${BASE_URL}${path}`,
     options?.signal ? { signal: options.signal } : undefined,
-    options?.timeoutMs
+    options?.timeoutMs,
+    options?.queue
   );
   if (json.error) {
     throw deezerError(json.error);
@@ -238,7 +250,8 @@ async function fetchDeezerTop(artistId: string): Promise<DeezerTrack[]> {
 }
 
 async function fetchDeezerAlbums(artistId: string): Promise<DeezerAlbum[]> {
-  return fetchPaged<DeezerAlbum>(`/artist/${encodeURIComponent(artistId)}/albums?limit=25`);
+  // In no useful order: with fewer, the newest release can be missing.
+  return fetchPaged<DeezerAlbum>(`/artist/${encodeURIComponent(artistId)}/albums?limit=100`);
 }
 
 /** The same name, give or take spelling, a leading "The" or a known alias. */

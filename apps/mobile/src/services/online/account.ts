@@ -134,12 +134,6 @@ export async function changePassword(current: string, next: string): Promise<voi
   setSession({ ...active, token });
 }
 
-/** For an admin: a link into the dashboard that works once, for a minute. */
-export async function dashboardLink(): Promise<string> {
-  const { token } = session();
-  return (await onlineJson<{ url: string }>('dashboard', { method: 'POST', token })).url;
-}
-
 /** Saves the last changes first. The library stays on this phone. */
 export async function signOut(): Promise<void> {
   const { token } = session();

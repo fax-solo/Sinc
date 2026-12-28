@@ -63,8 +63,10 @@ export function useSearch(
             });
           })
         : null;
-      const existingFirstPage =
-        queryClient.getQueryData<InfiniteData<SearchResults>>(queryKey)?.pages[0];
+      // Rows this very search painted early are no reason to refuse its answer.
+      const existingFirstPage = streamPartials
+        ? undefined
+        : queryClient.getQueryData<InfiniteData<SearchResults>>(queryKey)?.pages[0];
       const fetched = await musicApi
         .search(trimmed, type, signal, { page, mode, ...(early ? { onPartial: early.offer } : {}) })
         .finally(() => early?.stop());

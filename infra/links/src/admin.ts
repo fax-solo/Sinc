@@ -1,5 +1,6 @@
 /**
- * The way from an admin's app into the dashboard (infra/telemetry).
+ * The way from an admin's app into the dashboard page (infra/telemetry), for apps up
+ * to 0.5.9. Later ones show the dashboard themselves.
  *
  * Admins are listed in their own table, which no request can change. To anyone
  * else this route answers like one that does not exist.

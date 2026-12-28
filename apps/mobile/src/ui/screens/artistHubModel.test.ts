@@ -7,23 +7,30 @@ import type {
   CanonicalArtist,
   CanonicalTrack,
 } from '@sinc/shared';
+import type { SpotifyArtist } from '../../services/providers/spotifyArtist';
+import type { YouTubeArtist } from '../../services/providers/ytmusicArtist';
 import {
   albumSubtitle,
   albumYear,
+  artistFactRows,
+  artistStory,
   buildStatTiles,
   collectDiscography,
   discographyCounts,
-  hasAudienceMetrics,
   heroHeight,
-  heroMetaParts,
   heroNameSize,
   isArtistFollowed,
   isLongBiography,
+  latestRelease,
+  longDate,
   metricLabel,
+  otherAudience,
   releaseCount,
   sortDiscography,
+  spotifyPane,
   trackPlayCount,
   trackPlayCountLabel,
+  youtubePane,
 } from './artistHubModel';
 
 const artist: CanonicalArtist = {
@@ -102,7 +109,6 @@ describe('buildStatTiles', () => {
         ])
       )
     ).toEqual([]);
-    expect(hasAudienceMetrics(undefined)).toBe(false);
   });
 
   it('keeps the same metric type from different providers distinct', () => {
@@ -143,21 +149,155 @@ describe('biography and hero', () => {
   });
 
   it('computes responsive hero dimensions with clamps', () => {
-    expect(heroNameSize(320)).toBe(28);
-    expect(heroNameSize(390)).toBe(32);
-    expect(heroNameSize(800)).toBe(42);
-    expect(heroHeight(600)).toBeGreaterThanOrEqual(260);
-    expect(heroHeight(2000)).toBeLessThanOrEqual(400);
+    expect(heroNameSize(320)).toBe(36);
+    expect(heroNameSize(390)).toBe(44);
+    expect(heroNameSize(800)).toBe(56);
+    expect(heroHeight(360)).toBe(280);
+    expect(heroHeight(800)).toBe(400);
+    expect(heroHeight(2000)).toBe(480);
   });
 
-  it('builds meta parts without inventing missing values', () => {
+  it('counts the releases', () => {
     const detail = {
       artist,
       statistics: stats([]),
       discography: { albums: [album('1', 'One')], singles: [], eps: [], compilations: [] },
     } as unknown as ArtistDetail;
-    expect(heroMetaParts(detail)).toEqual(['1 release']);
     expect(releaseCount(detail)).toBe(1);
+  });
+});
+
+describe('audience', () => {
+  const youtube = {
+    url: 'https://music.youtube.com/channel/UC1',
+    monthlyAudience: 273_000_000,
+    subscribers: 40_500_000,
+    views: 39_346_221_342,
+  } as YouTubeArtist;
+
+  it('shows the numbers of each source on their own', () => {
+    const spotify = { url: 'https://open.spotify.com/artist/x', monthlyListeners: 121_485_646 };
+    expect(spotifyPane(spotify as SpotifyArtist)).toMatchObject({
+      source: 'Spotify',
+      value: '121.5M',
+      label: 'monthly listeners',
+      details: [],
+    });
+    expect(youtubePane(youtube)).toMatchObject({
+      source: 'YouTube Music',
+      value: '273M',
+      label: 'monthly audience',
+      details: ['40.5M subscribers', '39.3B total views'],
+    });
+  });
+
+  it('puts the next number first when one is missing, and shows nothing without any', () => {
+    expect(youtubePane({ ...youtube, monthlyAudience: undefined })).toMatchObject({
+      value: '40.5M',
+      label: 'subscribers',
+    });
+    expect(spotifyPane({ url: 'https://open.spotify.com/artist/x' } as SpotifyArtist)).toBeNull();
+    expect(youtubePane(null)).toBeNull();
+  });
+
+  it('only counts an Audius account when no other source knows the artist', () => {
+    const audius = { type: 'followers', value: 451, source: 'audius', fetchedAt: '' } as const;
+    const deezer = { type: 'fans', value: 14_900_000, source: 'deezer', fetchedAt: '' } as const;
+    expect(otherAudience(stats([audius, deezer]))).toBe('14.9M fans on Deezer');
+    expect(otherAudience(stats([audius]))).toBe('451 followers on Audius');
+    expect(otherAudience(undefined)).toBe('');
+  });
+});
+
+describe('facts and story', () => {
+  const detail = {
+    artist,
+    biography: 'Canadian singer',
+    statistics: stats([]),
+    externalLinks: { musicbrainz: 'https://musicbrainz.org/artist/1' },
+    discography: { albums: [album('1', 'One')], singles: [], eps: [], compilations: [] },
+  } as unknown as ArtistDetail;
+  const facts = {
+    certain: true,
+    born: '1990-02-16',
+    activeSince: '2009-01-01',
+    hometown: 'Toronto',
+    country: 'Canada',
+    genres: ['pop music'],
+  };
+
+  it('writes dates out, and the year alone when the day is not known', () => {
+    expect(longDate('1990-02-16')).toBe('February 16, 1990');
+    expect(longDate('1990-01-01')).toBe('1990');
+    expect(longDate('1990')).toBe('1990');
+    expect(longDate(undefined)).toBeUndefined();
+  });
+
+  it('lists what is known and leaves the rest out', () => {
+    expect(artistFactRows(detail, facts, new Date(2026, 1, 15))).toEqual([
+      { label: 'Born', value: 'February 16, 1990, age 35' },
+      { label: 'From', value: 'Toronto, Canada' },
+      { label: 'Active since', value: '2009' },
+      { label: 'Genres', value: 'Pop music' },
+      { label: 'Releases', value: '1' },
+    ]);
+    expect(artistFactRows(detail, facts, new Date(2026, 1, 16))[0].value).toContain('age 36');
+    expect(artistFactRows(detail, undefined).map((row) => row.label)).toEqual([
+      'Genres',
+      'Releases',
+    ]);
+  });
+
+  it('gives no age to somebody who died', () => {
+    const rows = artistFactRows(detail, { ...facts, died: '2020-03-04' });
+    expect(rows.slice(0, 2).map((row) => row.value)).toEqual([
+      'February 16, 1990',
+      'March 4, 2020',
+    ]);
+  });
+
+  it('names the author of the story', () => {
+    const spotify = { biography: 'My own words.', url: 'spotify' } as SpotifyArtist;
+    const wikipedia = {
+      description: 'An article.',
+      descriptionSource: 'Wikipedia',
+      url: 'youtube',
+    } as YouTubeArtist;
+    const own = { description: 'A channel.', url: 'youtube' } as YouTubeArtist;
+    expect(artistStory(detail, { spotify }, wikipedia)?.source).toBe('Wikipedia, CC BY-SA');
+    expect(artistStory(detail, { spotify }, own)?.text).toBe('My own words.');
+    expect(artistStory(detail, {}, own)?.source).toBe('YouTube Music');
+    expect(artistStory(detail, undefined, null)).toEqual({
+      text: 'Canadian singer',
+      source: 'MusicBrainz',
+      url: 'https://musicbrainz.org/artist/1',
+    });
+    expect(artistStory({ ...detail, biography: undefined }, undefined, null)).toBeNull();
+  });
+});
+
+describe('latest release', () => {
+  const empty = { albums: [], singles: [], eps: [], compilations: [] };
+  const now = new Date('2026-12-28');
+
+  it('is the newest one that is not a compilation', () => {
+    const found = latestRelease(
+      {
+        ...empty,
+        albums: [album('a', 'Album', '2025-01-31')],
+        singles: [album('s', 'Single', '2026-12-10')],
+        compilations: [album('c', 'Best Of', '2026-12-20')],
+      },
+      now
+    );
+    expect(found).toMatchObject({ album: { id: 's' }, date: 'December 10, 2026', isNew: true });
+  });
+
+  it('is not called new after a month, and needs a date', () => {
+    const old = { ...empty, albums: [album('a', 'Album', '2026-10-01')] };
+    expect(latestRelease(old, now)?.isNew).toBe(false);
+    expect(latestRelease({ ...empty, albums: [album('a', 'Album')] }, now)).toBeNull();
+    expect(latestRelease(empty, now)).toBeNull();
   });
 });
 

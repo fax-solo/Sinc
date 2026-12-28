@@ -1,4 +1,5 @@
 import type { ComponentProps } from 'react';
+import { View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import { colors } from '../theme';
 import { Springy } from './Motion';
@@ -60,6 +61,52 @@ export function QuickTile({
       >
         {label}
       </Text>
+    </Springy>
+  );
+}
+
+/** Takes something away. Says from where, so nobody has to guess. */
+export function RemoveTile({
+  icon,
+  label,
+  detail,
+  disabled,
+  onPress,
+}: {
+  icon: ComponentProps<typeof Ionicons>['name'];
+  label: string;
+  detail: string;
+  disabled?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Springy
+      onPress={onPress}
+      label={`${label} ${detail}`}
+      disabled={disabled}
+      state={{ disabled: Boolean(disabled) }}
+      give={0.95}
+      outerStyle={{ flex: 1 }}
+      style={{
+        height: 58,
+        borderRadius: 22,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 10,
+        paddingHorizontal: 14,
+        backgroundColor: 'rgba(255,91,101,0.12)',
+        opacity: disabled ? 0.4 : 1,
+      }}
+    >
+      <Ionicons name={icon} size={21} color={colors.error} />
+      <View style={{ flex: 1 }}>
+        <Text numberOfLines={1} variant="bodyStrong" style={{ color: colors.error }}>
+          {label}
+        </Text>
+        <Text numberOfLines={1} variant="small" style={{ lineHeight: 15 }}>
+          {detail}
+        </Text>
+      </View>
     </Springy>
   );
 }

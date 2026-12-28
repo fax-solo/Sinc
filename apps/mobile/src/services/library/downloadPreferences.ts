@@ -60,6 +60,22 @@ export function audioQualityOption(tier: AudioQualityTier): AudioQualityOption {
   return AUDIO_QUALITY_OPTIONS.find((option) => option.id === tier) ?? AUDIO_QUALITY_OPTIONS[2]!;
 }
 
+/** Songs that download at the same time. */
+export type DownloadsAtOnce = 'auto' | 2 | 4 | 6;
+
+export const AT_ONCE_OPTIONS: readonly DownloadsAtOnce[] = ['auto', 2, 4, 6];
+
+/** Six is as many as the native side runs; a hot or saving phone does less. */
+export function automaticAtOnce(device: {
+  lowRamDevice: boolean;
+  modestDevice: boolean;
+  powerSaveMode: boolean;
+  thermalStatus: number;
+}): number {
+  if (device.lowRamDevice || device.powerSaveMode || device.thermalStatus >= 2) return 2;
+  return device.modestDevice ? 4 : 5;
+}
+
 /** Target bitrate in kbps for the selected tier. */
 export function targetKbpsFor(tier: AudioQualityTier): number {
   return audioQualityOption(tier).targetKbps;
@@ -115,12 +131,14 @@ export interface DownloadPreferencesData {
   downloadLyrics: boolean;
   /** Save an authorized Canvas video next to downloaded audio. */
   downloadCanvas: boolean;
+  atOnce: DownloadsAtOnce;
 }
 
 interface DownloadPreferencesState extends DownloadPreferencesData {
   setAudioQuality: (value: AudioQualityTier) => void;
   setDownloadLyrics: (value: boolean) => void;
   setDownloadCanvas: (value: boolean) => void;
+  setAtOnce: (value: DownloadsAtOnce) => void;
   reset: () => void;
 }
 
@@ -128,6 +146,7 @@ export const DOWNLOAD_PREFERENCES_DEFAULTS: DownloadPreferencesData = {
   audioQuality: 'high',
   downloadLyrics: true,
   downloadCanvas: true,
+  atOnce: 'auto',
 };
 
 /**
@@ -159,6 +178,7 @@ export function normalizeDownloadPreferences(
       typeof raw.downloadCanvas === 'boolean'
         ? raw.downloadCanvas
         : DOWNLOAD_PREFERENCES_DEFAULTS.downloadCanvas,
+    atOnce: AT_ONCE_OPTIONS.find((option) => option === raw.atOnce) ?? 'auto',
   };
 }
 
@@ -169,6 +189,7 @@ export const useDownloadPreferences = create<DownloadPreferencesState>()(
       setAudioQuality: (audioQuality) => set({ audioQuality }),
       setDownloadLyrics: (downloadLyrics) => set({ downloadLyrics }),
       setDownloadCanvas: (downloadCanvas) => set({ downloadCanvas }),
+      setAtOnce: (atOnce) => set({ atOnce }),
       reset: () => set({ ...DOWNLOAD_PREFERENCES_DEFAULTS }),
     }),
     {
@@ -182,6 +203,7 @@ export const useDownloadPreferences = create<DownloadPreferencesState>()(
         audioQuality: state.audioQuality,
         downloadLyrics: state.downloadLyrics,
         downloadCanvas: state.downloadCanvas,
+        atOnce: state.atOnce,
       }),
       merge: (persisted, current) => {
         const saved = persisted as Partial<DownloadPreferencesData> | undefined;

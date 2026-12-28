@@ -50,6 +50,11 @@ const CANVAS_FRAMES: Array<{ value: CanvasFrame; label: string }> = [
   { value: 'full', label: 'Full screen' },
 ];
 
+const CANVAS_FIRST = [
+  { value: 'video', label: 'Music video' },
+  { value: 'cover', label: 'Moving cover' },
+] as const;
+
 export function AppearanceScreen() {
   const navigation = useNavigation();
   const profile = useProfileStore();
@@ -64,6 +69,8 @@ export function AppearanceScreen() {
   const canvasFrame = useDisplayPreferences((state) => state.canvasFrame);
   const setCanvasFrame = useDisplayPreferences((state) => state.setCanvasFrame);
   const canvasLength = useDisplayPreferences((state) => state.canvasLength);
+  const canvasFirst = useDisplayPreferences((state) => state.canvasFirst);
+  const setCanvasFirst = useDisplayPreferences((state) => state.setCanvasFirst);
   const setCanvasLength = useDisplayPreferences((state) => state.setCanvasLength);
   const chooseCanvasQuality = (value: CanvasQuality) => {
     if (value === canvasQuality) return;
@@ -240,6 +247,28 @@ export function AppearanceScreen() {
               label={option.label}
               active={canvasQuality === option.value}
               onPress={() => chooseCanvasQuality(option.value)}
+            />
+          ))}
+        </View>
+      </SettingsGroup>
+
+      <SettingsGroup
+        title="Canvas shows first"
+        order={5}
+        plain
+        note="Some albums have a moving cover, made by the artist to repeat without a cut. Whatever a song does not have is replaced by the other one. Downloaded songs keep the Canvas they were saved with."
+      >
+        <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', gap: spacing.xs }}>
+          {CANVAS_FIRST.map((option) => (
+            <FilterChip
+              key={option.value}
+              label={option.label}
+              active={canvasFirst === option.value}
+              onPress={() => {
+                if (option.value === canvasFirst) return;
+                setCanvasFirst(option.value);
+                void renewClips();
+              }}
             />
           ))}
         </View>

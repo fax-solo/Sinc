@@ -19,8 +19,8 @@ const MAX_TALL = 1.36;
 /** The height of the picture on an upright page, or null when it fills it. */
 export function uprightHeight(page: Size, video: Size | null, choice: CanvasFrame): number | null {
   if (choice === 'full' || page.width >= page.height) return null;
-  // A video made for phones is upright itself.
-  if (video && video.height >= video.width) return null;
+  // A video made for phones fills one. A moving cover (3:4) would lose its sides.
+  if (video && video.height >= video.width * 1.5) return null;
   return Math.round(Math.min(page.height * UPRIGHT_SHARE, page.width * MAX_TALL));
 }
 

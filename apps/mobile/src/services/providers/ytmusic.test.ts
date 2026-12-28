@@ -470,6 +470,14 @@ describe('resolveDirect', () => {
 });
 
 describe('officialVideosAmong', () => {
+  it('puts the filmed video before one that is exactly as long as the song', () => {
+    const song = { ...levitating, durationMs: 201_000 };
+    const text = { ...video('Dua Lipa', 'Levitating'), videoId: 'text', durationSeconds: 202 };
+    const film = { ...text, videoId: 'film', durationSeconds: 281 };
+    expect(officialVideosAmong(song, [text, film])).toEqual(['film', 'text']);
+    expect(officialVideosAmong(song, [text])).toEqual(['text']);
+  });
+
   const video = (artists: string, title: string, seconds = 231, extra = {}) =>
     song(artists, title, seconds, { official: true, album: '1.1B views', ...extra });
   const levitating = track('Dua Lipa', 'Levitating', 203);

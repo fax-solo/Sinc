@@ -7,12 +7,18 @@
  * snapshotted per download, so changing them never mutates a running job.
  */
 import { useState } from 'react';
+import { View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { BottomSheet, SheetRow, toast } from '../components/Overlays';
 import { SettingsGroup, SettingsPage, SettingsRow, ToggleRow } from '../components/Settings';
+import { FilterChip } from '../components/Fields';
+import { spacing } from '../theme';
+import { useDevicePerformance } from '../../services/display/devicePerformance';
 import { useProfileStore } from '../../features/profile/profileStore';
 import {
+  AT_ONCE_OPTIONS,
   AUDIO_QUALITY_OPTIONS,
+  automaticAtOnce,
   useDownloadPreferences,
 } from '../../services/library/downloadPreferences';
 
@@ -23,6 +29,7 @@ export function DownloadSettingsScreen() {
   const navigation = useNavigation();
   const profile = useProfileStore();
   const downloadPrefs = useDownloadPreferences();
+  const device = useDevicePerformance();
   const [folderPickerVisible, setFolderPickerVisible] = useState(false);
 
   return (
@@ -59,13 +66,31 @@ export function DownloadSettingsScreen() {
         <ToggleRow
           icon="videocam-outline"
           title="Canvas"
-          detail="A short loop from the music video, when there is one"
+          detail="A short loop from the video or the moving cover, when there is one"
           value={downloadPrefs.downloadCanvas}
           onChange={downloadPrefs.setDownloadCanvas}
         />
       </SettingsGroup>
 
-      <SettingsGroup title="Connection and place" order={2}>
+      <SettingsGroup
+        title="Songs at once"
+        order={2}
+        plain
+        note={`Automatic is ${automaticAtOnce(device)} on this phone right now, and fewer when it is hot or saving battery. More is faster on good Wi-Fi. On a slow connection it makes little difference.`}
+      >
+        <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', gap: spacing.xs }}>
+          {AT_ONCE_OPTIONS.map((option) => (
+            <FilterChip
+              key={option}
+              label={option === 'auto' ? 'Automatic' : String(option)}
+              active={downloadPrefs.atOnce === option}
+              onPress={() => downloadPrefs.setAtOnce(option)}
+            />
+          ))}
+        </View>
+      </SettingsGroup>
+
+      <SettingsGroup title="Connection and place" order={3}>
         <ToggleRow
           icon="wifi-outline"
           title="Wi-Fi only"

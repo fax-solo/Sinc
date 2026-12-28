@@ -68,8 +68,10 @@ You get:
   **Block**, **Delete** and **Remove**. Blocking an account also blocks the phones signed in to it. What an
   account saved is never shown.
 
-An admin account (see `infra/links/README.md`) opens this page from the app without
-the token, and cannot be blocked or deleted here.
+An admin account (see `infra/links/README.md`) has the same in the app, under
+Settings, Dashboard, without the token: the app sends the session of the account
+(`Authorization: Bearer`) with every request. Apps up to 0.5.9 open this page with a
+one-time ticket instead. Admins cannot be blocked or deleted here.
 
 ## API
 
@@ -90,6 +92,8 @@ the token, and cannot be blocked or deleted here.
 | POST   | `/admin/account/*`   | session           | `block` or `delete`, `{ id }`    |
 | POST   | `/admin/link/delete` | session           | `{ id }`                         |
 | GET    | `/health`            | none              | Health check                     |
+
+"session" is the cookie of the page, or the account of an admin's app.
 
 ## Free-tier notes
 

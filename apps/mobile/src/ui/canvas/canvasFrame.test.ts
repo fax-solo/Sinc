@@ -9,6 +9,8 @@ describe('uprightHeight', () => {
   it('gives a wide video the upper part of an upright page', () => {
     expect(uprightHeight(phone, wide, 'wide')).toBe(530);
     expect(uprightHeight(phone, null, 'wide')).toBe(530);
+    // A moving cover is three to four.
+    expect(uprightHeight(phone, { width: 664, height: 886 }, 'wide')).toBe(530);
   });
 
   it('fills the page sideways, by choice, and for an upright video', () => {

@@ -84,6 +84,8 @@ class SincYtModule(reactContext: ReactApplicationContext) :
   private companion object {
     const val LOG_TAG = "SincYt"
     private const val QUICK_SOURCE_MARK = "#source="
+    /** As many as the settings offer (downloadPreferences.ts). */
+    private const val MAX_DOWNLOADS = 6
     /**
      * Bump to force existing installs to rebuild their extracted engine tree
      * on next use (e.g. after the bundled lib set shrinks, so stale files
@@ -329,7 +331,11 @@ class SincYtModule(reactContext: ReactApplicationContext) :
    * take tens of minutes) occupied both threads and starved every playback
    * lookup queued behind them for the whole duration.
    */
-  private val downloadExecutor: ExecutorService = Executors.newFixedThreadPool(2)
+  private val downloadExecutor: ExecutorService = Executors.newFixedThreadPool(MAX_DOWNLOADS)
+  /** Covers and previews, fetched while the song itself is on its way. */
+  private val extrasExecutor: ExecutorService = Executors.newFixedThreadPool(4) { r ->
+    Thread(r, "sinc-download-extras").apply { isDaemon = true }
+  }
   /**
    * Dedicated pool for racing client attempts. Twelve threads: each lookup
    * race submits up to six client attempts that BLOCK inside run()'s
@@ -341,7 +347,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
   private val raceExecutor: ExecutorService = Executors.newFixedThreadPool(12)
   /**
    * Audius probes run out-of-band so yt searches never trail behind them.
-   * Three threads: playback + two download resolves can all probe at once.
+   * Three threads: playback + two download resolves (see [searchGate]) at once.
    * Tasks do plain HTTPS (no lookup gate), so no nested-gate deadlock risk.
    */
   private val audiusExecutor: ExecutorService = Executors.newFixedThreadPool(3) { r ->
@@ -349,7 +355,12 @@ class SincYtModule(reactContext: ReactApplicationContext) :
   }
 
   private val lookupGate = Semaphore(5)
-  private val downloadGate = Semaphore(2)
+  /** Transfers by the tool: each one is a Python process of its own. */
+  private val downloadGate = Semaphore(3)
+  /** Work on finished files. It keeps the processor busy, not the network. */
+  private val convertGate = Semaphore(2)
+  /** Searches of downloads. Without a limit they would hold up a song someone taps. */
+  private val searchGate = Semaphore(2, true)
   private val ready = AtomicBoolean(false)
   /** When unpacking last failed; 0 = never. Retried after a pause, not only on restart. */
   @Volatile private var extractionFailedAtMs = 0L
@@ -719,9 +730,11 @@ class SincYtModule(reactContext: ReactApplicationContext) :
         // Tell the JS store the transfer began — the row flips from
         // "resolving" to a ticking bar NOW, not at the first stderr % line.
         SincDownloads.postTransferStarted(jobId)
+        val previewReady = extrasExecutor.submit { SincAudioFingerprint.prefetch(previewUrl) }
         var resume = resumePart
         var recoveries = 0
         val refusedSources = mutableSetOf<String>()
+        var youTubeRefused = false
         var downloaded: DownloadResult? = null
         while (downloaded == null) {
           try {
@@ -741,12 +754,13 @@ class SincYtModule(reactContext: ReactApplicationContext) :
               target.uri.contains("youtube.com") || target.uri.contains("youtu.be")
             val refused = fromYouTube && SincYtdlpError.isRefused(failed.message)
             if (refused) {
+              youTubeRefused = true
               // The caches still hold this address: without dropping it, the
               // next lookup would hand back the one that was just refused.
               resolvedJobTargets.remove(jobId)
               streamCache.remove(target.uri)
               forgetStrictResolution(query, expectedMs, audioFormat)
-              // A second refusal is about the upload: take the next match.
+              // A second refusal is about the upload: take another one.
               if (recoveries > 0 && target.source.isNotBlank()) refusedSources += target.source
             }
             // A resolved-stream URL (googlevideo) lives only a few hours; a
@@ -759,18 +773,25 @@ class SincYtModule(reactContext: ReactApplicationContext) :
               recoveries < (if (refused) 2 else 1) &&
               (staleUrl || failed.message?.contains("403") == true ||
                 failed.message?.contains("404") == true)
-            val next = if (!canRecover) null else try {
+            fun lookAgain(withoutYouTube: Boolean): StreamInfo? = try {
               resolveForDownload(
                 "$artist - ${searchTitle(title.orEmpty())}",
                 expectedMs,
                 format = audioFormat,
                 excluded = rejectedSources(jobId) + refusedSources,
+                withoutYouTube = withoutYouTube,
               )
             } catch (_: Exception) {
               null
             }
+            val next = when {
+              !canRecover -> null
+              // YouTube said no twice: SoundCloud or Audius may have the same recording.
+              refused && recoveries > 0 -> lookAgain(true) ?: lookAgain(false)
+              else -> lookAgain(false)
+            }
             if (next == null || next.uri == target.uri) {
-              throw if (refused) SourceRefusedException(failed.message) else failed
+              throw if (youTubeRefused) SourceRefusedException(failed.message) else failed
             }
             Log.w(LOG_TAG, "download re-redirected after ($failed): ${next.source}")
             recoveries += 1
@@ -841,6 +862,11 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           else -> null
         }
         if (!previewUrl.isNullOrBlank()) {
+          try {
+            previewReady.get()
+          } catch (_: java.util.concurrent.ExecutionException) {
+            // Checking the song asks for it once more.
+          }
           val fingerprint = SincAudioFingerprint.verify(result.file, previewUrl)
           when (fingerprint.status) {
             SincAudioFingerprint.Status.AUDIO_MATCHED -> {
@@ -1005,6 +1031,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
               else 0.0
             )
             putString("mimeType", outcome.format.mimeType ?: result.mimeType)
+            if (target.source.contains("soundcloud.com")) putString("provider", "soundcloud")
             putString("verificationStatus", verificationStatus)
             putString("verificationReason", verificationReason)
             // The published Music/Sinc copy may carry a different extension
@@ -2327,6 +2354,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     allowDeep: Boolean = true,
     format: String = SincDownloadRules.DEFAULT_AUDIO_FORMAT,
     excluded: Set<String> = emptySet(),
+    withoutYouTube: Boolean = false,
   ): StreamInfo? {
     // Mirrors the server: the *search query* is variant-stripped for recall,
     // while the *match* uses the raw title so bestMatch can see live/remix tags.
@@ -2352,7 +2380,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     // strict download as THE answer, but kept so the resolve can still return
     // it if nothing audio-only exists anywhere.
     var muxedFallback: StreamInfo? = null
-    queryCache[cacheKey]?.let { entry ->
+    if (!withoutYouTube) queryCache[cacheKey]?.let { entry ->
       val now = System.currentTimeMillis()
       val ageMs = now - entry.createdAtMs
       when {
@@ -2385,7 +2413,8 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     )
     val searchFuture = raceExecutor.submit<OneShotOutcome>(
       java.util.concurrent.Callable {
-        resolveSearchOneShot(query, artist, title, durationMs, strict, format, excluded)
+        if (withoutYouTube) OneShotOutcome.NoFormats
+        else resolveSearchOneShot(query, artist, title, durationMs, strict, format, excluded)
       }
     )
     val raceStarted = System.currentTimeMillis()
@@ -2517,7 +2546,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       collectOutcomes(
         "candidates",
         query,
-        listOf("soundcloud", "youtube"),
+        if (withoutYouTube) listOf("soundcloud") else listOf("soundcloud", "youtube"),
         75_000,
       ) { site -> searchCandidates(query, site) }
         .sortedBy { (site, _) -> if (site == "soundcloud") 0 else 1 }
@@ -2585,11 +2614,27 @@ class SincYtModule(reactContext: ReactApplicationContext) :
     durationMs: Long?,
     format: String,
     excluded: Set<String>,
+    withoutYouTube: Boolean = false,
   ): StreamInfo {
-    val startedAtMs = System.currentTimeMillis()
     val trimmed = query.trim()
     if (trimmed.isEmpty()) throw IllegalStateException("No source to download")
     if (trimmed.contains("://")) return StreamInfo(trimmed, "", 0L)
+    searchGate.acquire()
+    try {
+      return searchForDownload(trimmed, durationMs, format, excluded, withoutYouTube)
+    } finally {
+      searchGate.release()
+    }
+  }
+
+  private fun searchForDownload(
+    trimmed: String,
+    durationMs: Long?,
+    format: String,
+    excluded: Set<String>,
+    withoutYouTube: Boolean,
+  ): StreamInfo {
+    val startedAtMs = System.currentTimeMillis()
     val parts = trimmed.split(" - ", limit = 2).map { it.trim() }
     val artist = parts.getOrNull(0) ?: ""
     val title = parts.getOrNull(1) ?: ""
@@ -2600,6 +2645,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       strict = true,
       format = format,
       excluded = excluded,
+      withoutYouTube = withoutYouTube,
     )
       ?: throw IllegalStateException(
         if (lastNetworkDeadAtMs >= startedAtMs) {
@@ -2879,26 +2925,35 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       return downloadDirectResult(urlOrQuery, template, jobId, title, artist, album, artworkUrl)
     }
     val pieces = SincPieceDownload.sourceOf(urlOrQuery)
-    if (pieces != null) {
-      var lastBytes = 0L
-      var lastTime = System.currentTimeMillis()
-      SincPieceDownload.download(
-        pieces,
-        template,
-        stopped = { jobId != null && isStopped(jobId) },
-      ) { written ->
-        val now = System.currentTimeMillis()
-        if (jobId != null && now > lastTime) {
-          val speed = (written - lastBytes).coerceAtLeast(0) * 1000.0 / (now - lastTime)
-          lastBytes = written
-          lastTime = now
-          val percent = (written * 100 / pieces.length).toInt().coerceIn(0, 99)
-          SincDownloads.updateBytes(jobId, percent, written, pieces.length)
-          SincDownloads.emitYtProgress(jobId, percent, formatSpeedText(speed))
+    val coverReady = extrasExecutor.submit(
+      java.util.concurrent.Callable { template.parentFile?.let { downloadCover(artworkUrl, it) } }
+    )
+    try {
+      if (pieces != null) {
+        var lastBytes = 0L
+        var lastTime = System.currentTimeMillis()
+        SincPieceDownload.download(
+          pieces,
+          template,
+          stopped = { jobId != null && isStopped(jobId) },
+        ) { written ->
+          val now = System.currentTimeMillis()
+          if (jobId != null && now > lastTime) {
+            val speed = (written - lastBytes).coerceAtLeast(0) * 1000.0 / (now - lastTime)
+            lastBytes = written
+            lastTime = now
+            val percent = (written * 100 / pieces.length).toInt().coerceIn(0, 99)
+            SincDownloads.updateBytes(jobId, percent, written, pieces.length)
+            SincDownloads.emitYtProgress(jobId, percent, formatSpeedText(speed))
+          }
         }
+      } else {
+        downloadWithTool(urlOrQuery, template, jobId, quality)
       }
-    } else {
-      downloadWithTool(urlOrQuery, template, jobId, quality)
+    } catch (failed: Exception) {
+      // Nobody is left to use the cover, or to delete it.
+      extrasExecutor.execute { runCatching { coverReady.get()?.delete() } }
+      throw failed
     }
       val raw = producedFile(template)
       if (raw == null || raw.length() == 0L) {
@@ -2923,7 +2978,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       //                  artist names.)
       jobId?.let { SincDownloads.postStage(it, "processing") }
       val stem = template.name.removeSuffix(".mp3")
-      val cover = template.parentFile?.let { downloadCover(artworkUrl, it) }
+      val cover = coverReady.get()
       val mp3Target = File(raw.parentFile, "$stem.mp3")
       val m4aTarget = File(raw.parentFile, "$stem.m4a")
       jobId?.let { SincDownloads.postStage(it, "tagging") }
@@ -3120,7 +3175,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
       val res = runFfmpeg(
         withCover + metaArgs(title, artist, album) + listOf(target.absolutePath),
         120_000,
-        downloadGate,
+        convertGate,
       )
       if (target.isFile && target.length() > 0L) {
         true
@@ -3168,7 +3223,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           metaArgs(title, artist, album) +
           listOf(target.absolutePath),
         300_000,
-        downloadGate,
+        convertGate,
       )
       if (target.isFile && target.length() > 0L) {
         true
@@ -3211,7 +3266,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           metaArgs(title, artist, album) +
           listOf(target.absolutePath),
         300_000,
-        downloadGate,
+        convertGate,
       )
       if (target.isFile && target.length() > 0L) {
         true
@@ -3245,7 +3300,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           metaArgs(title, artist, album) +
           listOf(tmp.absolutePath),
         120_000,
-        downloadGate,
+        convertGate,
       )
       if (tmp.isFile && tmp.length() > 0L) {
         tmp.copyTo(file, overwrite = true)

@@ -128,7 +128,16 @@ export function RecentlyPlayedScreen() {
         )}
       />
 
-      {selection.active ? <TrackSelectionFooter selection={selection} tracks={tracks} /> : null}
+      {selection.active ? (
+        <TrackSelectionFooter
+          selection={selection}
+          tracks={tracks}
+          removeFrom="your history"
+          onRemoveSelected={(selected) => {
+            for (const track of selected) removeFromHistory(track.id);
+          }}
+        />
+      ) : null}
 
       <ConfirmDialog
         visible={clearOpen}

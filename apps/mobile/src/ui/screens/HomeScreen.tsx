@@ -113,7 +113,7 @@ export function HomeScreen() {
   const displayName = useProfileStore((state) => state.displayName);
   const greetingName = displayName.trim() || username.trim();
   const unread = useNotificationStore(selectUnreadCount);
-  const { home, personalized, sections } = useHomeFeed();
+  const { home, personalized, sections, refresh } = useHomeFeed();
   const recentlyPlayed = useLibraryStore((state) => state.recentlyPlayed);
   const favoriteTracks = useLibraryStore((state) => state.favoriteTracks);
   const thumbsDown = useLibraryStore((state) => state.thumbsDown);
@@ -228,13 +228,7 @@ export function HomeScreen() {
     recentlyPlayed.length === 0;
   const errored = sections.length === 0 && recentlyPlayed.length === 0 && home.isError;
 
-  const refetchHome = home.refetch;
-  const refetchPersonalized = personalized.refetch;
-  const reload = useCallback(
-    () => Promise.all([refetchHome(), refetchPersonalized()]),
-    [refetchHome, refetchPersonalized]
-  );
-  const pull = usePullToRefresh(reload);
+  const pull = usePullToRefresh(refresh);
 
   const playTracks = useCallback((tracks: CanonicalTrack[], index = 0) => {
     if (tracks.length === 0) return;
@@ -299,7 +293,7 @@ export function HomeScreen() {
               ? home.error.message
               : 'Check your connection and try again.'
           }
-          onRetry={() => void reload()}
+          onRetry={() => void refresh()}
         />
       </Screen>
     );

@@ -1,16 +1,18 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Pressable, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import { colors, radii, spacing } from '../theme';
 import { Text } from '../components/Text';
 import { Artwork } from '../components/Artwork';
 import { PrimaryButton } from '../components/Buttons';
-import { QuickTile } from '../components/QuickTile';
+import { QuickTile, RemoveTile } from '../components/QuickTile';
+import { SettingsRow } from '../components/Settings';
 import { BottomSheet, ConfirmDialog, SheetRow, toast } from '../components/Overlays';
 import { useSongMenuStore } from './songMenuStore';
 import { playerService } from '../../services/player/PlayerService';
 import { useLibraryStore } from '../../services/library/libraryStore';
 import { isDownloadInProgress, useDownloadsStore } from '../../services/library/downloadsStore';
+import { deleteDownloads } from '../../services/library/downloadQueue';
 import { useDownloadProgressStore } from '../../services/library/downloadProgressStore';
 import { useLockStore } from '../../features/lock/lockStore';
 import { navigateTo } from '../navigation/navigation';
@@ -19,6 +21,36 @@ import { formatDuration } from '../../utils/format';
 import { nextPlaylistName } from '../../services/library/playlistNames';
 
 type Mode = 'main' | 'playlists' | 'details';
+
+const TILES = {
+  flexDirection: 'row',
+  gap: spacing.xs,
+  paddingHorizontal: spacing.lg,
+  marginBottom: spacing.xs,
+} as const;
+
+/** Rows that belong together, on one pane of glass. */
+function Group({ title, children }: { title?: string; children: ReactNode }) {
+  return (
+    <View style={{ paddingHorizontal: spacing.lg, marginTop: spacing.sm }}>
+      {title ? (
+        <Text variant="bodyStrong" color="textSecondary" style={{ marginVertical: spacing.xs }}>
+          {title}
+        </Text>
+      ) : null}
+      <View
+        style={{
+          borderRadius: 22,
+          backgroundColor: colors.glass,
+          paddingVertical: 4,
+          overflow: 'hidden',
+        }}
+      >
+        {children}
+      </View>
+    </View>
+  );
+}
 
 export function SongMenuHost() {
   const track = useSongMenuStore((state) => state.track);
@@ -40,7 +72,6 @@ export function SongMenuHost() {
   const unhideArtist = useLibraryStore((state) => state.unhideArtist);
   const downloads = useDownloadsStore((state) => state.downloads);
   const downloadTrack = useDownloadsStore((state) => state.downloadTrack);
-  const removeDownload = useDownloadsStore((state) => state.removeDownload);
   const retryDownload = useDownloadsStore((state) => state.retryDownload);
   const liveProgress = useDownloadProgressStore((state) => state.progress);
   const locked = useLockStore((state) => state.enabled && !state.unlocked);
@@ -74,6 +105,15 @@ export function SongMenuHost() {
   const thumb = thumbsUp[track.id] ? 'up' : thumbsDown[track.id] ? 'down' : undefined;
   const trackHidden = hiddenTrackIds.includes(track.id);
   const artistHidden = Boolean(artist && hiddenArtistNames.includes(artist.name));
+
+  // What this list lets go of, if the song was opened from one that can.
+  const leave = context.onRemoveFromPlaylist
+    ? { detail: 'from this playlist', run: context.onRemoveFromPlaylist }
+    : context.onRemoveFromQueue
+      ? { detail: 'from the queue', run: context.onRemoveFromQueue }
+      : context.onRemoveFromHistory
+        ? { detail: 'from your history', run: context.onRemoveFromHistory }
+        : null;
 
   // Downloads resolve only when the whole transfer finishes. Starting one is
   // synchronous, so acknowledge the queue immediately instead of leaving the
@@ -141,15 +181,7 @@ export function SongMenuHost() {
               </View>
             </View>
 
-            <View
-              style={{
-                flexDirection: 'row',
-                gap: spacing.xs,
-                paddingHorizontal: spacing.lg,
-                marginTop: spacing.lg,
-                marginBottom: spacing.sm,
-              }}
-            >
+            <View style={[TILES, { marginTop: spacing.lg }]}>
               <QuickTile
                 icon="play"
                 label="Play now"
@@ -198,213 +230,214 @@ export function SongMenuHost() {
                 }}
               />
             </View>
-            <SheetRow
-              icon="add-circle-outline"
-              label="Add to playlist"
-              onPress={() => setMode('playlists')}
-            />
-            <SheetRow
-              icon={thumb === 'up' ? 'thumbs-up' : 'thumbs-up-outline'}
-              label="More like this"
-              tone={thumb === 'up' ? 'accent' : 'default'}
-              onPress={() => {
-                setThumb(track.id, thumb === 'up' ? 'none' : 'up');
-                toast(
-                  thumb === 'up'
-                    ? 'Recommendation feedback removed'
-                    : 'Sinc will recommend more like this',
-                  'success'
-                );
-                close();
-              }}
-            />
-            <SheetRow
-              icon={thumb === 'down' ? 'thumbs-down' : 'thumbs-down-outline'}
-              label="Less like this"
-              tone={thumb === 'down' ? 'accent' : 'default'}
-              onPress={() => {
-                setThumb(track.id, thumb === 'down' ? 'none' : 'down');
-                toast(
-                  thumb === 'down'
-                    ? 'Recommendation feedback removed'
-                    : 'Sinc will recommend less like this',
-                  'success'
-                );
-                close();
-              }}
-            />
-            {trackHidden ? (
-              <SheetRow
-                icon="eye-outline"
-                label="Show this song in recommendations"
-                onPress={() => {
-                  unhideTrack(track.id);
-                  toast('Song will be recommended again', 'success');
-                  close();
-                }}
+            <View style={TILES}>
+              <QuickTile
+                icon="add"
+                label="Playlist"
+                accessibilityLabel="Add to playlist"
+                onPress={() => setMode('playlists')}
               />
-            ) : (
-              <SheetRow
-                icon="eye-off-outline"
-                label="Don’t recommend this song"
-                onPress={() => {
-                  hideTrack(track.id);
-                  toast('Sinc will avoid recommending this song', 'success');
-                  close();
-                }}
-              />
-            )}
-            {artist ? (
-              artistHidden ? (
-                <SheetRow
-                  icon="person-add-outline"
-                  label={`Show ${artist.name} in recommendations`}
+              {isDownloading ? (
+                <QuickTile
+                  icon="cloud-download-outline"
+                  label={`${Math.round(downloadPercent)}%`}
+                  accessibilityLabel={`Downloading, ${Math.round(downloadPercent)}% complete`}
+                  active
                   onPress={() => {
-                    unhideArtist(artist.name);
-                    toast(`${artist.name} will be recommended again`, 'success');
                     close();
+                    navigateTo('Downloads');
                   }}
+                />
+              ) : isDownloaded ? (
+                <QuickTile
+                  icon="checkmark-circle"
+                  label="Saved"
+                  accessibilityLabel="Downloaded. Open Downloads"
+                  active
+                  onPress={() => {
+                    close();
+                    navigateTo('Downloads');
+                  }}
+                />
+              ) : download?.phase === 'failed' ? (
+                <QuickTile
+                  icon="refresh"
+                  label="Retry"
+                  accessibilityLabel="Retry download"
+                  onPress={retry}
                 />
               ) : (
-                <SheetRow
-                  icon="person-remove-outline"
-                  label={`Don’t recommend ${artist.name}`}
+                <QuickTile icon="arrow-down" label="Download" onPress={startDownload} />
+              )}
+              <QuickTile
+                icon="film-outline"
+                label="Canvas"
+                accessibilityLabel="Choose Canvas"
+                onPress={() => {
+                  close();
+                  navigateTo('CanvasChooser', { track });
+                }}
+              />
+              <QuickTile
+                icon="share-social-outline"
+                label="Share"
+                onPress={() => {
+                  close();
+                  void shareEntity({
+                    type: 'song',
+                    id: track.id,
+                    title: track.title,
+                    subtitle: track.artists.map((item) => item.name).join(', '),
+                  });
+                }}
+              />
+            </View>
+
+            {leave || download ? (
+              <View style={TILES}>
+                {leave ? (
+                  <RemoveTile
+                    icon="remove-circle-outline"
+                    label="Remove"
+                    detail={leave.detail}
+                    onPress={() => {
+                      close();
+                      leave.run();
+                    }}
+                  />
+                ) : null}
+                {download ? (
+                  <RemoveTile
+                    icon="trash-outline"
+                    label={isDownloaded ? 'Delete' : 'Cancel'}
+                    detail={isDownloaded ? 'from this phone' : 'the download'}
+                    onPress={() => setConfirmRemoveDownload(true)}
+                  />
+                ) : null}
+              </View>
+            ) : null}
+
+            {context.onMoveUp || context.onMoveDown ? (
+              <Group>
+                {context.onMoveUp ? (
+                  <SettingsRow
+                    icon="arrow-up"
+                    title="Move up"
+                    onPress={() => {
+                      context.onMoveUp?.();
+                      close();
+                    }}
+                  />
+                ) : null}
+                {context.onMoveDown ? (
+                  <SettingsRow
+                    icon="arrow-down"
+                    title="Move down"
+                    onPress={() => {
+                      context.onMoveDown?.();
+                      close();
+                    }}
+                  />
+                ) : null}
+              </Group>
+            ) : null}
+
+            <Group>
+              {artist ? (
+                <SettingsRow
+                  icon="person-outline"
+                  title="Go to artist"
+                  detail={artist.name}
                   onPress={() => {
-                    hideArtist(artist.name);
-                    toast(`Sinc will avoid recommending ${artist.name}`, 'success');
+                    close();
+                    navigateTo('Artist', { id: artist.id, name: artist.name });
+                  }}
+                />
+              ) : null}
+              {track.album?.id ? (
+                <SettingsRow
+                  icon="disc-outline"
+                  title="Go to album"
+                  detail={track.album.title}
+                  onPress={() => {
+                    close();
+                    navigateTo('Album', { id: track.album?.id ?? '', title: track.album?.title });
+                  }}
+                />
+              ) : null}
+              <SettingsRow
+                icon="information-circle-outline"
+                title="Song details"
+                onPress={() => setMode('details')}
+              />
+            </Group>
+
+            <Group title="Your recommendations">
+              <SettingsRow
+                icon={thumb === 'up' ? 'thumbs-up' : 'thumbs-up-outline'}
+                title="More like this"
+                selected={thumb === 'up'}
+                onPress={() => {
+                  setThumb(track.id, thumb === 'up' ? 'none' : 'up');
+                  toast(
+                    thumb === 'up'
+                      ? 'Recommendation feedback removed'
+                      : 'Sinc will recommend more like this',
+                    'success'
+                  );
+                  close();
+                }}
+              />
+              <SettingsRow
+                icon={thumb === 'down' ? 'thumbs-down' : 'thumbs-down-outline'}
+                title="Less like this"
+                selected={thumb === 'down'}
+                onPress={() => {
+                  setThumb(track.id, thumb === 'down' ? 'none' : 'down');
+                  toast(
+                    thumb === 'down'
+                      ? 'Recommendation feedback removed'
+                      : 'Sinc will recommend less like this',
+                    'success'
+                  );
+                  close();
+                }}
+              />
+              <SettingsRow
+                icon="eye-off-outline"
+                title="Never this song"
+                selected={trackHidden}
+                onPress={() => {
+                  if (trackHidden) unhideTrack(track.id);
+                  else hideTrack(track.id);
+                  toast(
+                    trackHidden
+                      ? 'Song will be recommended again'
+                      : 'Sinc will avoid recommending this song',
+                    'success'
+                  );
+                  close();
+                }}
+              />
+              {artist ? (
+                <SettingsRow
+                  icon="person-remove-outline"
+                  title={`Never ${artist.name}`}
+                  selected={artistHidden}
+                  onPress={() => {
+                    if (artistHidden) unhideArtist(artist.name);
+                    else hideArtist(artist.name);
+                    toast(
+                      artistHidden
+                        ? `${artist.name} will be recommended again`
+                        : `Sinc will avoid recommending ${artist.name}`,
+                      'success'
+                    );
                     close();
                   }}
                 />
-              )
-            ) : null}
-            {track.album?.id ? (
-              <SheetRow
-                icon="disc-outline"
-                label="Go to album"
-                detail={track.album.title}
-                onPress={() => {
-                  close();
-                  navigateTo('Album', { id: track.album?.id ?? '', title: track.album?.title });
-                }}
-              />
-            ) : null}
-            {artist ? (
-              <SheetRow
-                icon="person-outline"
-                label="Go to artist"
-                detail={artist.name}
-                onPress={() => {
-                  close();
-                  navigateTo('Artist', { id: artist.id, name: artist.name });
-                }}
-              />
-            ) : null}
-            <SheetRow
-              icon="film-outline"
-              label="Choose Canvas"
-              onPress={() => {
-                close();
-                navigateTo('CanvasChooser', { track });
-              }}
-            />
-            {isDownloaded ? (
-              <SheetRow
-                icon="trash-outline"
-                label="Remove download"
-                tone="danger"
-                detail="The song stays in your library."
-                onPress={() => setConfirmRemoveDownload(true)}
-              />
-            ) : isDownloading ? (
-              <SheetRow
-                icon="cloud-download-outline"
-                label="Download in progress"
-                detail={`${Math.round(downloadPercent)}% complete`}
-                onPress={() => {
-                  close();
-                  navigateTo('Downloads');
-                }}
-              />
-            ) : download?.phase === 'failed' ? (
-              <SheetRow
-                icon="refresh"
-                label="Retry download"
-                detail={download.error}
-                onPress={retry}
-              />
-            ) : canDownload ? (
-              <SheetRow icon="download-outline" label="Download" onPress={startDownload} />
-            ) : null}
-            <SheetRow
-              icon="information-circle-outline"
-              label="Song details"
-              onPress={() => setMode('details')}
-            />
-            <SheetRow
-              icon="share-outline"
-              label="Share"
-              onPress={() => {
-                void shareEntity({
-                  type: 'song',
-                  id: track.id,
-                  title: track.title,
-                  subtitle: track.artists.map((item) => item.name).join(', '),
-                });
-                close();
-              }}
-            />
-            {context.onRemoveFromPlaylist ? (
-              <SheetRow
-                icon="remove-circle-outline"
-                label="Remove from this playlist"
-                tone="danger"
-                onPress={() => {
-                  context.onRemoveFromPlaylist?.();
-                  close();
-                }}
-              />
-            ) : null}
-            {context.onRemoveFromHistory ? (
-              <SheetRow
-                icon="time-outline"
-                label="Remove from recently played"
-                onPress={() => {
-                  context.onRemoveFromHistory?.();
-                  close();
-                }}
-              />
-            ) : null}
-            {context.onRemoveFromQueue ? (
-              <SheetRow
-                icon="remove-circle-outline"
-                label="Remove from queue"
-                tone="danger"
-                onPress={() => {
-                  context.onRemoveFromQueue?.();
-                  close();
-                }}
-              />
-            ) : null}
-            {context.onMoveUp ? (
-              <SheetRow
-                icon="arrow-up"
-                label="Move up"
-                onPress={() => {
-                  context.onMoveUp?.();
-                  close();
-                }}
-              />
-            ) : null}
-            {context.onMoveDown ? (
-              <SheetRow
-                icon="arrow-down"
-                label="Move down"
-                onPress={() => {
-                  context.onMoveDown?.();
-                  close();
-                }}
-              />
-            ) : null}
+              ) : null}
+            </Group>
           </>
         ) : null}
 
@@ -494,20 +527,24 @@ export function SongMenuHost() {
 
       <ConfirmDialog
         visible={confirmRemoveDownload}
-        title="Remove download?"
-        message="The audio file will be deleted from this device. The song remains in your library and can be streamed or downloaded again."
-        confirmLabel="Remove"
+        title={isDownloaded ? 'Delete from this phone?' : 'Cancel this download?'}
+        message={
+          isDownloaded
+            ? 'Its audio, saved lyrics and Canvas are deleted. The song stays in your playlists and likes, and you can download it again.'
+            : 'What has been downloaded so far is deleted.'
+        }
+        confirmLabel={isDownloaded ? 'Delete' : 'Cancel download'}
+        cancelLabel={isDownloaded ? 'Cancel' : 'Keep it'}
         destructive
         onCancel={() => setConfirmRemoveDownload(false)}
         onConfirm={() => {
           setConfirmRemoveDownload(false);
-          if (!download) return;
-          void removeDownload(download.jobId)
-            .then(() => {
-              toast('Download removed', 'success');
-              close();
-            })
-            .catch(() => toast('Could not remove the download', 'error'));
+          close();
+          void deleteDownloads([track.id]).then(({ failed }) =>
+            failed > 0
+              ? toast('Could not delete the download', 'error')
+              : toast(isDownloaded ? 'Deleted from this phone' : 'Download cancelled', 'success')
+          );
         }}
       />
     </>

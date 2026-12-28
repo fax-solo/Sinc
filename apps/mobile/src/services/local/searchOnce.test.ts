@@ -49,6 +49,24 @@ describe('one search, one answer', () => {
     expect(deezer.searchArtists).toHaveBeenCalledTimes(1);
   });
 
+  it('guesses only when nothing matches', async () => {
+    const names = ['Gang of Youths', 'State Of You'];
+    vi.mocked(deezer.searchArtists).mockResolvedValue(
+      names.map((name) => ({ id: `deezer:${name}`, name, providerIds: {}, genres: [] }))
+    );
+    const guesses = await search('shape of you');
+    expect(guesses.lowConfidence).toBe(true);
+    expect(guesses.artists?.data).not.toHaveLength(0);
+    clearAllProviderCaches();
+    vi.mocked(deezer.searchTracks).mockResolvedValue([
+      song('deezer', 'Shape of You', 'Ed Sheeran', 'GBAHS1600463'),
+    ]);
+    const found = await search('shape of you');
+    expect(found.lowConfidence).toBeUndefined();
+    expect(found.artists?.data).toEqual([]);
+    expect(found.topResult?.title).toBe('Shape of You');
+  });
+
   it('lists the single and the album release of a song once', async () => {
     const by = 'Sabrina Carpenter';
     vi.mocked(itunes.searchTracks).mockResolvedValue([

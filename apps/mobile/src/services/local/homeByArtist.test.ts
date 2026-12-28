@@ -6,6 +6,8 @@ const fake = vi.hoisted(() => ({
   searchTracks: vi.fn(),
   genreChartTracks: vi.fn(),
   chartTracks: vi.fn(),
+  chartArtists: vi.fn(),
+  chartPlaylists: vi.fn(),
   artistTopTracks: vi.fn(),
   artistRadio: vi.fn(),
   relatedArtists: vi.fn(),

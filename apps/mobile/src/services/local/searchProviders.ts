@@ -12,18 +12,53 @@ import {
 } from '@sinc/shared';
 import { PROVIDER_CACHE_TTL_MS, getProviderCache, setProviderCache } from '../providers/cache';
 import { ProviderError } from '../providers/http';
+import type { QueueOptions } from '../providers/rateLimit';
 import type { ProviderStatusSummary } from './searchTypes';
 
-const inFlight = new Map<string, Promise<unknown>>();
+interface SharedRequest {
+  answer: Promise<unknown>;
+  waiting: number;
+  abandoned: AbortController;
+}
 
-function shared<T>(key: string, task: () => Promise<T>): Promise<T> {
-  const existing = inFlight.get(key) as Promise<T> | undefined;
+const inFlight = new Map<string, SharedRequest>();
+
+/** The request under way for this key, or a new one that fills the cache. */
+function shared<T>(
+  provider: MusicProviderId,
+  key: string,
+  task: (queue: QueueOptions) => Promise<T>
+): SharedRequest {
+  const id = `${provider}:${key}`;
+  const existing = inFlight.get(id);
   if (existing) return existing;
-  const promise = task().finally(() => {
-    if (inFlight.get(key) === promise) inFlight.delete(key);
-  });
-  inFlight.set(key, promise);
-  return promise;
+  const abandoned = new AbortController();
+  const answer = task({ urgent: true, signal: abandoned.signal })
+    .then((data) => {
+      // Kept even when the search was replaced meanwhile: the next one with
+      // the same words has it at once.
+      setProviderCache(provider, key, data, PROVIDER_CACHE_TTL_MS[provider]);
+      return data;
+    })
+    .finally(() => {
+      if (inFlight.get(id) === request) inFlight.delete(id);
+    });
+  // Callers may all have left by the time it fails.
+  answer.catch(() => undefined);
+  const request: SharedRequest = { answer, waiting: 0, abandoned };
+  inFlight.set(id, request);
+  return request;
+}
+
+/** A request still in line is not sent once its last caller has left. */
+function leave(request: SharedRequest): void {
+  request.waiting -= 1;
+  if (request.waiting > 0) return;
+  // Typing on replaces one search with the next in the same moment, and that
+  // one may want this very answer.
+  setTimeout(() => {
+    if (request.waiting === 0) request.abandoned.abort();
+  }, 0);
 }
 
 /**
@@ -55,14 +90,19 @@ function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
 async function cachedCall<T>(
   provider: MusicProviderId,
   key: string,
-  task: () => Promise<T>,
+  task: (queue: QueueOptions) => Promise<T>,
   signal?: AbortSignal
 ): Promise<{ data: T; fromCache: boolean }> {
   const cached = getProviderCache<T>(provider, key);
   if (cached) return { data: cached.data, fromCache: true };
-  const data = await abortable(shared(`${provider}:${key}`, task), signal);
-  setProviderCache(provider, key, data, PROVIDER_CACHE_TTL_MS[provider]);
-  return { data, fromCache: false };
+  const request = shared(provider, key, task);
+  request.waiting += 1;
+  try {
+    const data = await abortable(request.answer as Promise<T>, signal);
+    return { data, fromCache: false };
+  } finally {
+    leave(request);
+  }
 }
 
 function statusFor(error: ProviderError): ProviderOutcomeStatus {
@@ -86,7 +126,7 @@ function statusFor(error: ProviderError): ProviderOutcomeStatus {
 export function callList<T>(
   provider: MusicProviderId,
   key: string,
-  task: () => Promise<T[]>,
+  task: (queue: QueueOptions) => Promise<T[]>,
   signal?: AbortSignal
 ): Promise<ProviderOutcome<T[]>> {
   const started = Date.now();

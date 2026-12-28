@@ -33,6 +33,7 @@ const ALLOWED = {
     audioQuality: ['low', 'normal', 'high', 'veryHigh'],
     downloadLyrics: FLAG,
     downloadCanvas: FLAG,
+    atOnce: ['auto', 2, 4, 6],
   },
   display: {
     effects: ['auto', 'light', 'full'],
@@ -40,6 +41,7 @@ const ALLOWED = {
     canvasQuality: ['auto', 480, 720, 1080],
     canvasFrame: ['wide', 'full'],
     canvasLength: [12, 20, 30],
+    canvasFirst: ['video', 'cover'],
   },
 } as const;
 

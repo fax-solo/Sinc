@@ -26,7 +26,7 @@ export const DASHBOARD_HTML = `<!doctype html>
   <form id="signIn">
     <svg id="gateRecord"></svg>
     <h1>Your side of Sinc</h1>
-    <p class="second">Open this page from Settings, Dashboard in the app, or sign in with the admin token.</p>
+    <p class="second">Admins find all of this in the app, under Settings, Dashboard. Here you need the admin token.</p>
     <input id="token" class="field" type="password" placeholder="Admin token" aria-label="Admin token" autocomplete="off"/>
     <button id="load" class="button" type="submit">Sign in</button>
     <p id="gateStatus" role="alert"></p>

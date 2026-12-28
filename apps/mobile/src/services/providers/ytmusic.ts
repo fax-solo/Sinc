@@ -504,7 +504,13 @@ export function officialVideosAmong(track: CanonicalTrack, videos: SongCandidate
       video.durationSeconds <= MAX_VIDEO_SECONDS &&
       !NO_PICTURE.test(video.title)
   );
-  const exact = own.filter((video) => isSameRecording(anyLength, videoAsSong(video)));
+  // As long as the song, to the second, is often only its text or cover with
+  // music. When there is another one, that is the filmed video.
+  const asLongAsSong = (video: SongCandidate) =>
+    Math.abs(video.durationSeconds - track.durationMs / 1000) <= STRICT_DURATION_DIFFERENCE_SECONDS;
+  const exact = own
+    .filter((video) => isSameRecording(anyLength, videoAsSong(video)))
+    .sort((a, b) => Number(asLongAsSong(a)) - Number(asLongAsSong(b)));
   const wantsLive = LIVE.test(track.title);
   // A slowed song or a remix rarely has a video of its own: the song's will do.
   const sameSong = own.filter(
@@ -708,6 +714,8 @@ export interface VideoPicture {
   url: string;
   userAgent: string;
   durationSeconds: number;
+  /** Made to repeat from beginning to end. */
+  whole?: boolean;
 }
 
 /** The silent picture of one video, or null when there is none to show. */

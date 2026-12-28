@@ -16,6 +16,7 @@ import { MixScreen } from '../../ui/screens/MixScreen';
 import { PlaylistScreen } from '../../ui/screens/PlaylistScreen';
 import { ProfileScreen } from '../../ui/screens/ProfileScreen';
 import { EditProfileScreen } from '../../ui/screens/EditProfileScreen';
+import { AdminScreen } from '../../ui/screens/AdminScreen';
 import { AppearanceScreen } from '../../ui/screens/AppearanceScreen';
 import { StorageDownloadsScreen } from '../../ui/screens/StorageDownloadsScreen';
 import { DownloadSettingsScreen } from '../../ui/screens/DownloadSettingsScreen';
@@ -108,6 +109,7 @@ export function RootNavigator() {
             <Stack.Screen name="Downloads" component={DownloadsScreen} />
             <Stack.Screen name="Settings" component={SettingsScreen} />
             <Stack.Screen name="Account" component={AccountScreen} />
+            <Stack.Screen name="Admin" component={AdminScreen} />
             <Stack.Screen name="Security" component={SecurityScreen} />
             <Stack.Screen name="About" component={AboutScreen} />
             <Stack.Screen name="SpotifyImport" component={SpotifyImportScreen} />

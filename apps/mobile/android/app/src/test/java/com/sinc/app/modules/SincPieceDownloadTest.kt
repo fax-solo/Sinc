@@ -2,7 +2,10 @@ package com.sinc.app.modules
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 
 class SincPieceDownloadTest {
   private val address =
@@ -35,6 +38,23 @@ class SincPieceDownloadTest {
       SincPieceDownload.pieces(2_621_440L),
     )
     assertEquals(listOf(0L..mebibyte - 1), SincPieceDownload.pieces(mebibyte))
+  }
+
+  @Test
+  fun sharesAFewConnectionsBetweenAllSongs() {
+    val running = AtomicInteger()
+    val most = AtomicInteger()
+    val workers = List(30) {
+      thread {
+        SincPieceDownload.withConnection({ false }) {
+          most.accumulateAndGet(running.incrementAndGet(), ::maxOf)
+          Thread.sleep(10)
+          running.decrementAndGet()
+        }
+      }
+    }
+    workers.forEach { it.join() }
+    assertTrue("${most.get()} at once", most.get() in 2..12)
   }
 
   @Test

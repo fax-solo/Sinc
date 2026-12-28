@@ -3,6 +3,7 @@ import {
   AUDIO_QUALITY_OPTIONS,
   DOWNLOAD_PREFERENCES_DEFAULTS,
   audioQualityOption,
+  automaticAtOnce,
   describeAudioQuality,
   isAudioQualityTier,
   nativeQualityFor,
@@ -52,6 +53,21 @@ describe('downloadPreferences', () => {
     expect(
       normalizeDownloadPreferences({ downloadLyrics: false, downloadCanvas: false })
     ).toMatchObject({ downloadLyrics: false, downloadCanvas: false });
+  });
+
+  it('downloads fewer songs at once on a phone that is hot, saving or small', () => {
+    const good = {
+      lowRamDevice: false,
+      modestDevice: false,
+      powerSaveMode: false,
+      thermalStatus: 0,
+    };
+    expect(automaticAtOnce(good)).toBe(5);
+    expect(automaticAtOnce({ ...good, modestDevice: true })).toBe(4);
+    expect(automaticAtOnce({ ...good, powerSaveMode: true })).toBe(2);
+    expect(automaticAtOnce({ ...good, thermalStatus: 2 })).toBe(2);
+    expect(normalizeDownloadPreferences({ atOnce: 6 }).atOnce).toBe(6);
+    expect(normalizeDownloadPreferences({ atOnce: 99 }).atOnce).toBe('auto');
   });
 
   it('an existing installation without the new key migrates from its profile quality', () => {

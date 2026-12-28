@@ -28,6 +28,8 @@ interface TrackSelectionBarProps {
   onSelectAll: () => void;
   onDeselectAll: () => void;
   children: ReactNode;
+  /** A second row, apart from the others: what takes songs away. */
+  removal?: ReactNode;
   /** Override for tab screens, whose layout already excludes the bottom dock. */
   bottomInset?: number;
 }
@@ -76,6 +78,7 @@ export function TrackSelectionBar({
   onSelectAll,
   onDeselectAll,
   children,
+  removal,
   bottomInset,
 }: TrackSelectionBarProps) {
   const insets = useSafeAreaInsets();
@@ -120,6 +123,11 @@ export function TrackSelectionBar({
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs }}>
           {children}
         </View>
+        {removal ? (
+          <View style={{ flexDirection: 'row', gap: spacing.xs, marginTop: -spacing.xs }}>
+            {removal}
+          </View>
+        ) : null}
       </SlideUp>
     </View>
   );

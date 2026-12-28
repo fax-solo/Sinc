@@ -36,7 +36,9 @@ import {
   type OptionalAssetInfo,
   type RequestedAssets,
 } from './downloadAssets';
+import { getDevicePerformance } from '../display/devicePerformance';
 import {
+  automaticAtOnce,
   isAudioQualityTier,
   nativeQualityFor,
   sourceQualityFor,
@@ -232,7 +234,7 @@ export interface DownloadRecord {
  * Resolves whether a record may use the engine. Explicit `allowEngine: false`
  * is always honored; otherwise both individual and bulk downloads may fall back
  * to the on-device engine when no direct source is available (still capped by
- * MAX_CONCURRENT_DOWNLOADS = 2).
+ * see downloadLimit).
  */
 export function recordAllowsEngine(
   record: Pick<DownloadRecord, 'requestType' | 'allowEngine'>
@@ -313,11 +315,17 @@ const MAX_SOURCE_SWITCHES = 2;
  */
 const MAX_NETWORK_WAITS = 5;
 
-/**
- * Two transfers at a time matches the native yt-dlp pool. More than that
- * saturates phone I/O and made every job slower; fewer leaves the engine idle.
- */
-export const MAX_CONCURRENT_DOWNLOADS = 2;
+/** After a refusal YouTube gets fewer requests for a while, not more. */
+const CALM_MS = 3 * 60 * 1000;
+const CALM_LIMIT = 2;
+let calmUntil = 0;
+
+/** How many songs download at once right now. */
+export function downloadLimit(): number {
+  const { atOnce } = useDownloadPreferences.getState();
+  const wanted = atOnce === 'auto' ? automaticAtOnce(getDevicePerformance()) : atOnce;
+  return Date.now() < calmUntil ? Math.min(wanted, CALM_LIMIT) : wanted;
+}
 
 const PRIORITY_RANK: Record<DownloadPriority, number> = {
   user: 0,
@@ -340,6 +348,8 @@ const downloadQueue: QueuedDownload[] = [];
 const queuedDownloads = new Map<string, QueuedDownload>();
 const runningDownloads = new Map<string, Promise<void>>();
 let runningDownloadCount = 0;
+/** Songs whose wait is over; they go before the ones that have not started. */
+let returningCount = 0;
 let queueOrder = 0;
 
 function hasScheduledDownload(jobId: string): boolean {
@@ -351,7 +361,7 @@ function hasRunningDownload(jobId: string): boolean {
 }
 
 function pumpDownloadQueue(): void {
-  while (runningDownloadCount < MAX_CONCURRENT_DOWNLOADS && downloadQueue.length > 0) {
+  while (runningDownloadCount + returningCount < downloadLimit() && downloadQueue.length > 0) {
     const entry = downloadQueue.shift();
     if (!entry) return;
     queuedDownloads.delete(entry.jobId);
@@ -374,6 +384,17 @@ function pumpDownloadQueue(): void {
     })();
     runningDownloads.set(entry.jobId, running);
   }
+}
+
+/** A song that waits before its next try leaves its place to another one. */
+async function waitOutsideQueue(ms: number, stopped: () => boolean): Promise<void> {
+  runningDownloadCount -= 1;
+  pumpDownloadQueue();
+  await sleepUnlessStopped(ms, stopped);
+  returningCount += 1;
+  while (runningDownloadCount >= downloadLimit() && !stopped()) await sleep(250);
+  returningCount -= 1;
+  runningDownloadCount += 1;
 }
 
 /**
@@ -445,6 +466,8 @@ export function resetDownloadQueueForTests(): void {
   queuedDownloads.clear();
   runningDownloads.clear();
   runningDownloadCount = 0;
+  returningCount = 0;
+  calmUntil = 0;
   launchToken.clear();
   sessionAttemptedJobs.clear();
   for (const timer of retryTimers.values()) clearTimeout(timer);
@@ -1287,6 +1310,10 @@ useProfileStore.subscribe((state, previous) => {
   }
 });
 
+useDownloadPreferences.subscribe((state, previous) => {
+  if (previous.atOnce !== state.atOnce) pumpDownloadQueue();
+});
+
 export const useDownloadsStore = create<DownloadsState>()(
   persist(
     (set, get) => {
@@ -1734,7 +1761,7 @@ export const useDownloadsStore = create<DownloadsState>()(
               completeRecord(jobId, {
                 localUri: result.localUri,
                 sizeBytes: result.sizeBytes ?? 0,
-                provider: recordByJobId(jobId)?.provider ?? 'youtube',
+                provider: result.provider ?? recordByJobId(jobId)?.provider ?? 'youtube',
                 verificationStatus: result.verificationStatus ?? 'unverified',
                 verificationReason: verificationReasonOf(
                   result.verificationStatus,
@@ -2083,7 +2110,7 @@ export const useDownloadsStore = create<DownloadsState>()(
                     retryAt: Date.now() + delayMs,
                     failureCategory: undefined,
                   });
-                  await sleepUnlessStopped(delayMs, stopped);
+                  await waitOutsideQueue(delayMs, stopped);
                   if (launchToken.get(jobId) !== token) return;
                   if (get().pausedIds.has(jobId)) return;
                   upsert(jobId, { retryAt: undefined });
@@ -2142,7 +2169,8 @@ export const useDownloadsStore = create<DownloadsState>()(
                   // partial may belong to a dead source/URL.
                   const freshSource = refused || attemptIndex === RETRY_DELAYS_MS.length - 1;
                   if (freshSource) directJobSources.delete(jobId);
-                  await sleepUnlessStopped(delayMs, stopped);
+                  if (refused) calmUntil = Date.now() + CALM_MS;
+                  await waitOutsideQueue(delayMs, stopped);
                   if (launchToken.get(jobId) !== token) return;
                   if (get().pausedIds.has(jobId)) return;
                   upsert(jobId, { retryAt: undefined });

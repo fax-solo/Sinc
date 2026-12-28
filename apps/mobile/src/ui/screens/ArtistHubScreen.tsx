@@ -1,37 +1,38 @@
-import { useEffect, useMemo, useState, type ComponentProps } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
-  Image,
+  Animated,
   Linking,
-  Pressable,
   RefreshControl,
   ScrollView,
-  StyleSheet,
   View,
   useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useQuery } from '@tanstack/react-query';
-import { LinearGradient } from 'react-native-linear-gradient';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import type { ArtistDetail, ArtistFollowState, CanonicalArtist, ExternalLinks } from '@sinc/shared';
+import type { ArtistDetail } from '@sinc/shared';
 import { formatCompactNumber } from '@sinc/shared';
 import { useVisiblePlayer } from '../../hooks/useVisiblePlayer';
 import { Text } from '../components/Text';
 import { GlassButton, IconButton, PrimaryButton } from '../components/Buttons';
-import { Rise, Springy } from '../components/Motion';
+import { Springy } from '../components/Motion';
 import { FilterChip } from '../components/Fields';
 import { SongRow } from '../components/SongRow';
 import { MediaCard, ArtistCard, SectionRail } from '../components/Cards';
-import { PillButton } from '../components/Rows';
 import { SectionHeader } from '../components/Screen';
 import { ErrorState, ListSkeleton, SkeletonBlock } from '../components/State';
 import { BottomSheet, SheetRow, toast } from '../components/Overlays';
+import { ArtistAbout } from '../artist/ArtistAbout';
+import { FollowButton, useArtistFollow } from '../artist/ArtistFollow';
+import { ArtistHero, ArtistTopBar } from '../artist/ArtistHero';
+import { artistLinks } from '../artist/artistLinks';
+import { AudiencePanes } from '../artist/AudiencePanes';
+import { LatestRelease } from '../artist/LatestRelease';
+import { useArtistInsights } from '../artist/useArtistInsights';
+import { VideoRail } from '../artist/VideoRail';
 import { colors, pageGutter, radii, spacing } from '../theme';
 import { musicApi } from '../../api/music';
-import { getArtistStatisticsClient } from '../../api/artistStatistics';
-import { useLibraryStore } from '../../services/library/libraryStore';
 import { useDownloadsStore } from '../../services/library/downloadsStore';
 import { queueTracksForDownload } from '../../services/library/downloadQueue';
 import { selectCurrentTrack } from '../../services/player/playerStore';
@@ -40,24 +41,24 @@ import { openSongMenu } from '../songMenu/songMenuStore';
 import { shareEntity } from '../../utils/share';
 import { shuffled } from '../../services/local/affinity';
 import { openSpotifyUrl } from '../../services/providers/spotifyUrl';
+import { videoAsTrack, type ArtistVideo } from '../../services/providers/ytmusicArtist';
 import { useTrackSelection } from '../selection/useTrackSelection';
 import { TrackSelectionFooter } from '../selection/TrackSelectionFooter';
 import type { RootStackParamList } from '../../app/navigation/types';
-import { sharpArtworkUrl } from '../../api/artwork';
 import { styles } from './artistHubStyles';
 import {
   albumSubtitle,
-  buildStatTiles,
+  artistFactRows,
+  artistStory,
   collectDiscography,
   discographyCounts,
-  hasAudienceMetrics,
   heroHeight,
-  heroNameSize,
-  isArtistFollowed,
-  isLongBiography,
-  releaseCount,
+  latestRelease,
+  otherAudience,
   sortDiscography,
+  spotifyPane,
   trackPlayCountLabel,
+  youtubePane,
   type DiscographySort,
   type DiscographyTab,
 } from './artistHubModel';
@@ -65,6 +66,9 @@ import { usePageSides } from '../../hooks/usePageSides';
 import { usePullToRefresh } from '../../hooks/usePullToRefresh';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Artist'>;
+
+/** Some artists have a hundred, too many covers to draw at once. */
+const FIRST_RELEASES = 24;
 
 const SORT_LABELS: Record<DiscographySort, string> = {
   newest: 'Newest first',
@@ -79,180 +83,27 @@ const TAB_LABELS: Record<DiscographyTab, string> = {
   compilations: 'Compilations',
 };
 
-/**
- * Follow interaction.
- *
- * - Local build (no account backend): follows the on-device library entry.
- *   This is deliberately NOT presented as a global follower count.
- * - Hosted build (a registered statistics client): reads/writes the server
- *   follow state, with pending and error states. The button never shows
- *   "Following" before the server confirms it.
- */
-function useArtistFollow(artist: CanonicalArtist | undefined) {
-  const followedArtists = useLibraryStore((state) => state.followedArtists);
-  const toggleFollowArtist = useLibraryStore((state) => state.toggleFollowArtist);
-  const client = getArtistStatisticsClient();
-  const artistId = artist?.id;
-
-  const [remote, setRemote] = useState<ArtistFollowState | null>(null);
-  const [pending, setPending] = useState(false);
-  const [errorState, setErrorState] = useState<{ artistId: string; message: string } | null>(null);
-
-  useEffect(() => {
-    if (!client || !artistId) return;
-    let cancelled = false;
-    client
-      .getFollowState(artistId)
-      .then((state) => {
-        if (!cancelled) setRemote(state);
-      })
-      .catch(() => {
-        if (!cancelled) setErrorState({ artistId, message: 'Could not load follow state' });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, artistId]);
-
-  // Ignore state that belongs to a previously viewed artist.
-  const currentRemote = remote && remote.artistId === artistId ? remote : null;
-  const error = errorState && errorState.artistId === artistId ? errorState.message : null;
-  const following = client
-    ? Boolean(currentRemote?.following)
-    : isArtistFollowed(followedArtists, artist);
-
-  const toggle = async () => {
-    if (!artist) return;
-    if (!client) {
-      // Synchronous local toggle: no loading state is faked.
-      toggleFollowArtist(artist);
-      return;
-    }
-    setPending(true);
-    setErrorState(null);
-    try {
-      const next = following
-        ? await client.unfollow(artist.id)
-        : await client.follow(artist.id, artist.name);
-      setRemote(next);
-    } catch (err) {
-      setErrorState({
-        artistId: artist.id,
-        message: err instanceof Error ? err.message : 'Follow failed',
-      });
-    } finally {
-      setPending(false);
-    }
-  };
-
-  return {
-    following,
-    followerCount: client ? currentRemote?.followerCount : undefined,
-    pending,
-    error,
-    isRemote: Boolean(client),
-    toggle: () => void toggle(),
-  };
-}
-
-function FollowButton({
-  following,
-  pending,
-  error,
-  followerCount,
-  onPress,
-}: {
-  following: boolean;
-  pending: boolean;
-  error: string | null;
-  followerCount?: number;
-  onPress: () => void;
-}) {
-  return (
-    <View style={{ alignItems: 'flex-start' }}>
-      <Springy
-        onPress={onPress}
-        disabled={pending}
-        label={following ? 'Unfollow artist' : 'Follow artist'}
-        state={{ busy: pending, selected: following }}
-        give={0.92}
-        style={[
-          styles.followButton,
-          {
-            backgroundColor: following ? colors.accentSoft : colors.glassStrong,
-            opacity: pending ? 0.6 : 1,
-          },
-        ]}
-      >
-        {pending ? (
-          <ActivityIndicator size="small" color={following ? colors.accent : colors.text} />
-        ) : (
-          <Ionicons
-            name={following ? 'heart' : 'heart-outline'}
-            size={17}
-            color={following ? colors.accent : colors.text}
-          />
-        )}
-        <Text
-          variant="bodyStrong"
-          style={{ color: following ? colors.accent : colors.text }}
-          numberOfLines={1}
-        >
-          {pending ? 'Saving…' : following ? 'Following' : 'Follow'}
-        </Text>
-      </Springy>
-      {typeof followerCount === 'number' ? (
-        <Text variant="caption" style={{ marginTop: 3 }}>
-          {formatCompactNumber(followerCount)} followers
-        </Text>
-      ) : null}
-      {error ? (
-        <Text variant="caption" style={{ color: colors.error, marginTop: 3 }} numberOfLines={1}>
-          {error}
-        </Text>
-      ) : null}
-    </View>
-  );
-}
-
-function StatTile({
-  value,
-  label,
-  source,
-  wide,
-}: {
-  value: string;
-  label: string;
-  source: string;
-  wide: boolean;
-}) {
-  return (
-    <View style={[styles.statTile, wide ? styles.statTileWide : null]}>
-      <Text variant="title" style={styles.statValue} numberOfLines={1}>
-        {value}
-      </Text>
-      <Text variant="small" style={styles.statLabel} numberOfLines={1}>
-        {label}
-      </Text>
-      <Text variant="caption" style={styles.statSource} numberOfLines={1}>
-        {source}
-      </Text>
-    </View>
-  );
-}
-
 export function ArtistHubScreen({ route, navigation }: Props) {
   const insets = useSafeAreaInsets();
   const sides = usePageSides();
   const { width, height } = useWindowDimensions();
   const { id } = route.params;
   const wide = width >= 600;
+  const narrow = width < 380;
   const hero = heroHeight(height);
-  const nameSize = heroNameSize(width);
+  const [scrollY] = useState(() => new Animated.Value(0));
 
+  const queryClient = useQueryClient();
   const query = useQuery<ArtistDetail>({
     queryKey: ['artist-hub-v3', id],
-    queryFn: ({ signal }) => musicApi.getArtistDetail(id, route.params.name, { signal }),
+    queryFn: ({ signal }) =>
+      musicApi.getArtistDetail(id, route.params.name, {
+        signal,
+        // Songs and albums first. A saved page already shows more than that.
+        onEarly: musicApi.peekArtistDetail(id)
+          ? undefined
+          : (early) => queryClient.setQueryData(['artist-hub-v3', id], early),
+      }),
     enabled: Boolean(id),
     staleTime: 5 * 60 * 1000,
     gcTime: 24 * 60 * 60 * 1000,
@@ -260,16 +111,31 @@ export function ArtistHubScreen({ route, navigation }: Props) {
     placeholderData: () => musicApi.peekArtistDetail(id) ?? undefined,
     retry: 1,
   });
-  const pull = usePullToRefresh(query.refetch);
+  const [showAllTracks, setShowAllTracks] = useState(false);
+  const insights = useArtistInsights(query.data, showAllTracks);
+  const refreshInsights = insights.refresh;
+  // Fetching the query again would only read the saved profile back.
+  const reload = useCallback(async () => {
+    const catalog = new Promise<unknown>((resolve, reject) => {
+      musicApi
+        .getArtistDetail(id, route.params.name, { forceRefresh: true, onEarly: resolve })
+        .then((detail) => {
+          queryClient.setQueryData(['artist-hub-v3', id], detail);
+          resolve(detail);
+        })
+        .catch(reject);
+    });
+    await Promise.all([catalog, refreshInsights()]);
+  }, [id, route.params.name, queryClient, refreshInsights]);
+  const pull = usePullToRefresh(reload);
 
   const downloads = useDownloadsStore((state) => state.downloads);
   const currentTrack = useVisiblePlayer(selectCurrentTrack);
   const playing = useVisiblePlayer((state) => state.status === 'playing');
 
   const [downloadBusy, setDownloadBusy] = useState(false);
-  const [bioExpanded, setBioExpanded] = useState(false);
-  const [showAllTracks, setShowAllTracks] = useState(false);
   const [activeTab, setActiveTab] = useState<DiscographyTab>('all');
+  const [shownReleases, setShownReleases] = useState(FIRST_RELEASES);
   const [sortOrder, setSortOrder] = useState<DiscographySort>('newest');
   const [moreOpen, setMoreOpen] = useState(false);
 
@@ -291,7 +157,7 @@ export function ArtistHubScreen({ route, navigation }: Props) {
   const tracks = detail?.topTracks ?? [];
   const displayedTracks = showAllTracks ? tracks : tracks.slice(0, 5);
 
-  const tiles = useMemo(() => buildStatTiles(detail?.statistics), [detail?.statistics]);
+  const { profile, youtube, plays } = insights;
   const counts = useMemo(
     () =>
       detail
@@ -308,6 +174,15 @@ export function ArtistHubScreen({ route, navigation }: Props) {
     if (tracks.length === 0) return;
     const queue = shuffle ? shuffled(tracks, Math.random) : tracks;
     void playerService.playQueue(queue, shuffle ? 0 : index);
+    navigation.navigate('Player');
+  };
+
+  const playVideos = (videos: ArtistVideo[], index: number) => {
+    if (!artist) return;
+    void playerService.playQueue(
+      videos.map((video) => videoAsTrack(video, artist)),
+      index
+    );
     navigation.navigate('Player');
   };
 
@@ -340,8 +215,8 @@ export function ArtistHubScreen({ route, navigation }: Props) {
         <View style={styles.topBarStatic}>
           <GlassButton icon="chevron-back" label="Back" onPress={() => navigation.goBack()} />
         </View>
-        <View style={{ height: Math.round(hero * 0.55), overflow: 'hidden' }}>
-          <SkeletonBlock height={Math.round(hero * 0.55)} radius={0} />
+        <View style={{ height: Math.round(hero * 0.6), overflow: 'hidden' }}>
+          <SkeletonBlock height={Math.round(hero * 0.6)} radius={0} />
         </View>
         <View style={{ padding: spacing.lg, gap: spacing.md }}>
           <SkeletonBlock height={30} width="62%" />
@@ -372,165 +247,91 @@ export function ArtistHubScreen({ route, navigation }: Props) {
     );
   }
 
-  const links: ExternalLinks = detail.externalLinks;
-  const hasLinks = Object.values(links).some(Boolean);
-  const releases = releaseCount(detail);
-  const biography = detail.biography?.trim();
-  const canExpandBio = isLongBiography(biography);
-  const genres = artist?.genres ?? [];
-  const years = detail.lifeSpan?.begin
-    ? `${detail.lifeSpan.begin.slice(0, 4)}${
-        detail.lifeSpan.end ? `–${detail.lifeSpan.end.slice(0, 4)}` : ''
-      }`
-    : null;
-  const facts = [
-    detail.country,
-    releases > 0 ? `${releases} release${releases === 1 ? '' : 's'}` : null,
-    years,
+  const name = artist?.name ?? route.params.name ?? 'Artist';
+  const links = artistLinks(detail.externalLinks, profile, youtube);
+  const genres = (profile?.facts?.genres.length ? profile.facts.genres : artist?.genres) ?? [];
+  const heroFacts = [
+    ...genres.slice(0, 2).map((genre) => genre.charAt(0).toUpperCase() + genre.slice(1)),
+    profile?.facts?.country,
   ]
     .filter(Boolean)
     .join(' · ');
+  const release = latestRelease(detail.discography);
+  const videoRails = [
+    { title: 'Music videos', videos: youtube?.videos ?? [] },
+    { title: 'Live performances', videos: youtube?.live ?? [] },
+  ].map(({ title, videos }) =>
+    videos.length > 0 ? (
+      <View key={title} style={styles.section}>
+        <VideoRail
+          title={title}
+          videos={videos}
+          currentId={currentTrack?.id}
+          onPlay={(index) => playVideos(videos, index)}
+          onWatch={(video) => openLink(`https://www.youtube.com/watch?v=${video.videoId}`)}
+        />
+      </View>
+    ) : null
+  );
+  const others = otherAudience(detail.statistics);
+  const sources = [
+    ...detail.statistics.sourceProviders.filter(
+      (source) => source !== 'Audius' || others.includes(source)
+    ),
+    ...(profile?.spotify ? ['Spotify'] : []),
+    ...(youtube ? ['YouTube Music'] : []),
+    ...(profile?.facts ? ['Wikidata'] : []),
+  ];
+  const share = () => {
+    setMoreOpen(false);
+    void shareEntity({ type: 'artist', id: artist?.id ?? id, title: name });
+  };
 
   return (
     <View style={styles.root}>
-      <ScrollView
+      <Animated.ScrollView
         contentContainerStyle={{ paddingBottom: insets.bottom + 96, ...sides.pad() }}
         showsVerticalScrollIndicator={false}
+        scrollEventThrottle={16}
+        onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
+          useNativeDriver: true,
+        })}
         refreshControl={
           <RefreshControl
             refreshing={pull.refreshing}
             onRefresh={pull.onRefresh}
+            progressViewOffset={insets.top + 44}
             tintColor={colors.accent}
             colors={[colors.accent]}
             progressBackgroundColor={colors.card}
           />
         }
       >
-        {/* ---------------------------------------------------------------- */}
-        {/* Hero                                                             */}
-        {/* ---------------------------------------------------------------- */}
-        <View
-          style={{
-            height: hero,
-            // The photo reaches both edges; the words on it do not.
-            marginLeft: -sides.left,
-            marginRight: -sides.right,
-            ...sides.pad(),
-          }}
-        >
-          {artist?.artworkUrl ? (
-            <Image
-              source={{ uri: sharpArtworkUrl(artist.artworkUrl, Math.max(width, hero)) }}
-              style={StyleSheet.absoluteFill}
-              resizeMode="cover"
-              accessibilityLabel={`${artist.name} photo`}
-            />
-          ) : (
-            <LinearGradient
-              colors={['#143D28', '#0B0F0E']}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
-              style={StyleSheet.absoluteFill}
-            >
-              <View style={styles.heroFallbackIcon}>
-                <Ionicons name="mic" size={64} color="rgba(255,255,255,0.16)" />
-              </View>
-            </LinearGradient>
-          )}
-
-          {/* Bottom fade keeps the artist name readable on bright artwork. */}
-          <LinearGradient
-            colors={[
-              'rgba(11,15,14,0.10)',
-              'rgba(11,15,14,0.48)',
-              'rgba(11,15,14,0.92)',
-              colors.background,
-            ]}
-            locations={[0, 0.42, 0.78, 1]}
-            style={StyleSheet.absoluteFill}
-            pointerEvents="none"
-          />
-
-          <View
-            style={[
-              styles.topBar,
-              {
-                top: insets.top + spacing.xs,
-                left: sides.left + spacing.md,
-                right: sides.right + spacing.md,
-              },
-            ]}
-          >
-            <IconButton
-              icon="chevron-back"
-              label="Back"
-              size={44}
-              background="rgba(0,0,0,0.4)"
-              onPress={() => navigation.goBack()}
-            />
-            <View style={{ flexDirection: 'row', gap: spacing.xs }}>
-              <IconButton
-                icon="share-outline"
-                label="Share artist"
-                size={44}
-                background="rgba(0,0,0,0.4)"
-                onPress={() =>
-                  void shareEntity({
-                    type: 'artist',
-                    id: artist?.id ?? id,
-                    title: artist?.name ?? 'Artist',
-                  })
-                }
-              />
-              <IconButton
-                icon="ellipsis-horizontal"
-                label="More artist options"
-                size={44}
-                background="rgba(0,0,0,0.4)"
-                onPress={() => setMoreOpen(true)}
-              />
-            </View>
-          </View>
-
-          <Rise style={styles.heroContent}>
-            <Text
-              variant="display"
-              numberOfLines={2}
-              style={[
-                styles.artistName,
-                { fontSize: nameSize, lineHeight: Math.round(nameSize * 1.12) },
-              ]}
-            >
-              {artist?.name ?? route.params.name ?? 'Artist'}
-            </Text>
-
-            {facts ? <Text style={styles.facts}>{facts}</Text> : null}
-
-            {genres.length > 0 ? (
-              <View style={styles.genreRow}>
-                {genres.slice(0, wide ? 5 : 3).map((genre) => (
-                  <View key={genre} style={styles.genreChip}>
-                    <Text variant="caption" style={{ color: colors.text }}>
-                      {genre}
-                    </Text>
-                  </View>
-                ))}
-              </View>
-            ) : null}
-          </Rise>
-        </View>
+        <ArtistHero
+          name={name}
+          photo={artist?.artworkUrl}
+          facts={heroFacts}
+          width={width}
+          height={hero}
+          sides={sides}
+          scrollY={scrollY}
+        />
 
         {/* ---------------------------------------------------------------- */}
         {/* Actions                                                          */}
         {/* ---------------------------------------------------------------- */}
-        <View style={styles.actionRow}>
+        <View style={[styles.actionRow, narrow && { gap: spacing.xs }]}>
           <Springy
             onPress={() => playQueue(0)}
             disabled={tracks.length === 0}
             label="Play popular songs"
             state={{ disabled: tracks.length === 0 }}
             give={0.9}
-            style={[styles.playButton, { opacity: tracks.length === 0 ? 0.4 : 1 }]}
+            style={[
+              styles.playButton,
+              narrow && { minWidth: 98 },
+              { opacity: tracks.length === 0 ? 0.4 : 1 },
+            ]}
           >
             <Ionicons name="play" size={22} color={colors.onAccent} />
             <Text style={styles.playLabel}>Play</Text>
@@ -554,40 +355,23 @@ export function ArtistHubScreen({ route, navigation }: Props) {
           />
         </View>
 
-        {/* ---------------------------------------------------------------- */}
-        {/* Statistics                                                       */}
-        {/* ---------------------------------------------------------------- */}
-        {hasAudienceMetrics(detail.statistics) ? (
-          <View style={styles.statsSection}>
-            {tiles.length > 3 ? (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.statsRow}
-              >
-                {tiles.map((tile) => (
-                  <StatTile
-                    key={tile.key}
-                    value={tile.value}
-                    label={tile.label}
-                    source={tile.sourceLabel}
-                    wide={wide}
-                  />
-                ))}
-              </ScrollView>
-            ) : (
-              <View style={[styles.statsRow, { flexWrap: 'wrap' }]}>
-                {tiles.map((tile) => (
-                  <StatTile
-                    key={tile.key}
-                    value={tile.value}
-                    label={tile.label}
-                    source={tile.sourceLabel}
-                    wide={wide}
-                  />
-                ))}
-              </View>
-            )}
+        <AudiencePanes
+          spotify={spotifyPane(profile?.spotify)}
+          spotifyLoading={insights.profileLoading}
+          youtube={youtubePane(youtube)}
+          youtubeLoading={insights.youtubeLoading}
+          others={others}
+          onOpen={openLink}
+        />
+
+        {release ? (
+          <View style={{ marginTop: spacing.sm, paddingHorizontal: pageGutter }}>
+            <LatestRelease
+              release={release}
+              onPress={(album) =>
+                navigation.navigate('Album', { id: album.id, title: album.title })
+              }
+            />
           </View>
         ) : null}
 
@@ -620,14 +404,17 @@ export function ArtistHubScreen({ route, navigation }: Props) {
             <>
               <View style={{ gap: 2 }}>
                 {displayedTracks.map((track, index) => {
-                  const playCount = trackPlayCountLabel(track);
+                  const played = plays.get(track.id);
+                  const subtitle = played
+                    ? `${formatCompactNumber(played.count)} plays on ${played.source}`
+                    : (trackPlayCountLabel(track) ?? track.album?.title);
                   return (
                     <SongRow
                       key={track.id}
                       track={track}
                       compact
                       showIndex={index + 1}
-                      subtitle={track.album?.title}
+                      subtitle={subtitle}
                       downloaded={downloadedIds.has(track.id)}
                       isCurrent={currentTrack?.id === track.id}
                       isPlaying={playing}
@@ -643,15 +430,8 @@ export function ArtistHubScreen({ route, navigation }: Props) {
                           ? undefined
                           : () =>
                               openSongMenu(track, {
-                                sourceLabel: `Artist · ${artist?.name ?? 'Artist'}`,
+                                sourceLabel: `Artist · ${name}`,
                               })
-                      }
-                      trailing={
-                        playCount ? (
-                          <Text variant="caption" numberOfLines={1} style={{ maxWidth: 72 }}>
-                            {playCount}
-                          </Text>
-                        ) : undefined
                       }
                     />
                   );
@@ -675,6 +455,8 @@ export function ArtistHubScreen({ route, navigation }: Props) {
             </View>
           )}
         </View>
+
+        {videoRails[0]}
 
         {/* ---------------------------------------------------------------- */}
         {/* Discography                                                      */}
@@ -713,8 +495,8 @@ export function ArtistHubScreen({ route, navigation }: Props) {
           </ScrollView>
 
           {discographyItems.length > 0 ? (
-            <SectionRail bleed={pageGutter}>
-              {discographyItems.map((album) => (
+            <SectionRail bleed={pageGutter} key={`${activeTab}:${sortOrder}`}>
+              {discographyItems.slice(0, shownReleases).map((album) => (
                 <MediaCard
                   kind="record"
                   key={album.id}
@@ -726,6 +508,19 @@ export function ArtistHubScreen({ route, navigation }: Props) {
                   onPress={() => navigation.navigate('Album', { id: album.id, title: album.title })}
                 />
               ))}
+              {discographyItems.length > shownReleases ? (
+                <Springy
+                  onPress={() => setShownReleases(Infinity)}
+                  label={`Show all ${discographyItems.length} releases`}
+                  give={0.95}
+                  style={[styles.moreReleases, { height: wide ? 168 : 144 }]}
+                >
+                  <Text style={{ fontSize: 24, lineHeight: 30, fontWeight: '900' }}>
+                    +{discographyItems.length - shownReleases}
+                  </Text>
+                  <Text variant="small">Show all</Text>
+                </Springy>
+              ) : null}
             </SectionRail>
           ) : (
             <View style={styles.inlineEmpty}>
@@ -737,100 +532,15 @@ export function ArtistHubScreen({ route, navigation }: Props) {
           )}
         </View>
 
-        {/* ---------------------------------------------------------------- */}
-        {/* Biography                                                        */}
-        {/* ---------------------------------------------------------------- */}
-        <View style={styles.section}>
-          <SectionHeader title="About" />
-          <View style={styles.aboutCard}>
-            {biography ? (
-              <>
-                <Text
-                  variant="body"
-                  numberOfLines={bioExpanded ? undefined : 4}
-                  style={{ color: 'rgba(255,255,255,0.82)', fontSize: 15, lineHeight: 23 }}
-                >
-                  {biography}
-                </Text>
-                {canExpandBio ? (
-                  <View style={{ alignSelf: 'flex-start', marginTop: spacing.xs }}>
-                    <PillButton
-                      label={bioExpanded ? 'Show less' : 'Read more'}
-                      accessibilityLabel={
-                        bioExpanded ? 'Show less biography' : 'Read more biography'
-                      }
-                      onPress={() => setBioExpanded((prev) => !prev)}
-                    />
-                  </View>
-                ) : null}
-              </>
-            ) : (
-              <Text variant="small" style={{ color: colors.textMuted }}>
-                No biography is available from the connected providers.
-              </Text>
-            )}
+        {videoRails[1]}
 
-            {hasLinks ? (
-              <View style={styles.linksRow}>
-                {links.spotify ? (
-                  <LinkPill
-                    icon="musical-notes"
-                    color="#1DB954"
-                    label="Spotify"
-                    onPress={() => openLink(links.spotify)}
-                  />
-                ) : null}
-                {links.deezer ? (
-                  <LinkPill
-                    icon="disc"
-                    color="#EF5466"
-                    label="Deezer"
-                    onPress={() => openLink(links.deezer)}
-                  />
-                ) : null}
-                {links.musicbrainz ? (
-                  <LinkPill
-                    icon="book-outline"
-                    color="#BA478F"
-                    label="MusicBrainz"
-                    onPress={() => openLink(links.musicbrainz)}
-                  />
-                ) : null}
-                {links.lastfm ? (
-                  <LinkPill
-                    icon="radio-outline"
-                    color="#D51007"
-                    label="Last.fm"
-                    onPress={() => openLink(links.lastfm)}
-                  />
-                ) : null}
-                {links.wikidata ? (
-                  <LinkPill
-                    icon="git-branch-outline"
-                    color={colors.textSecondary}
-                    label="Wikidata"
-                    onPress={() => openLink(links.wikidata)}
-                  />
-                ) : null}
-                {links.discogs ? (
-                  <LinkPill
-                    icon="layers-outline"
-                    color={colors.textSecondary}
-                    label="Discogs"
-                    onPress={() => openLink(links.discogs)}
-                  />
-                ) : null}
-                {links.homepage ? (
-                  <LinkPill
-                    icon="globe-outline"
-                    color={colors.textSecondary}
-                    label="Website"
-                    onPress={() => openLink(links.homepage)}
-                  />
-                ) : null}
-              </View>
-            ) : null}
-          </View>
+        <View style={styles.section}>
+          <ArtistAbout
+            story={artistStory(detail, profile, youtube)}
+            facts={artistFactRows(detail, profile?.facts)}
+            links={links}
+            onOpen={openLink}
+          />
         </View>
 
         {/* ---------------------------------------------------------------- */}
@@ -864,7 +574,11 @@ export function ArtistHubScreen({ route, navigation }: Props) {
                   kind="record"
                   key={playlist.id}
                   title={playlist.name}
-                  subtitle={`${playlist.trackCount} songs · ${playlist.owner.name}`}
+                  subtitle={
+                    playlist.trackCount > 0
+                      ? `${playlist.trackCount} songs · ${playlist.owner.name}`
+                      : playlist.owner.name
+                  }
                   artworkUri={playlist.artworkUrl}
                   width={wide ? 168 : 144}
                   size={wide ? 168 : 144}
@@ -881,19 +595,23 @@ export function ArtistHubScreen({ route, navigation }: Props) {
           </View>
         ) : null}
 
-        {/* Provider attribution: never imply a metric exists when it does not. */}
-        <View style={styles.attribution}>
-          <Text variant="caption" style={{ textAlign: 'center', lineHeight: 16 }}>
-            {detail.statistics.sourceProviders.length > 0
-              ? `Metadata from ${detail.statistics.sourceProviders.join(' · ')}`
-              : 'Metadata from public music catalogs'}
-          </Text>
-          <Text variant="caption" style={{ textAlign: 'center', lineHeight: 16 }}>
-            Counts keep their original provider. Sinc does not display Spotify monthly listeners
-            without an authorized source.
-          </Text>
-        </View>
-      </ScrollView>
+        <Text variant="caption" style={styles.attribution}>
+          {sources.length > 0
+            ? `Information from ${sources.join(' · ')}`
+            : 'Information from public music catalogs'}
+        </Text>
+      </Animated.ScrollView>
+
+      <ArtistTopBar
+        name={name}
+        heroHeight={hero}
+        top={insets.top}
+        sides={sides}
+        scrollY={scrollY}
+        onBack={() => navigation.goBack()}
+        onShare={share}
+        onMore={() => setMoreOpen(true)}
+      />
 
       {selection.active ? (
         <TrackSelectionFooter selection={selection} tracks={tracks} bottomInset={insets.bottom} />
@@ -902,22 +620,11 @@ export function ArtistHubScreen({ route, navigation }: Props) {
       <BottomSheet
         visible={moreOpen}
         onClose={() => setMoreOpen(false)}
-        title={artist?.name ?? 'Artist options'}
+        title={name}
         subtitle={follow.isRemote ? undefined : 'Follows are saved on this device'}
         scroll
       >
-        <SheetRow
-          icon="share-outline"
-          label="Share artist"
-          onPress={() => {
-            setMoreOpen(false);
-            void shareEntity({
-              type: 'artist',
-              id: artist?.id ?? id,
-              title: artist?.name ?? 'Artist',
-            });
-          }}
-        />
+        <SheetRow icon="share-outline" label="Share artist" onPress={share} />
         <SheetRow
           icon="download-outline"
           label="Download popular songs"
@@ -928,64 +635,15 @@ export function ArtistHubScreen({ route, navigation }: Props) {
             void downloadPopular();
           }}
         />
-        {links.spotify ? (
+        {links.map((link) => (
           <SheetRow
-            icon="musical-notes"
-            label="Open in Spotify"
-            onPress={() => openLink(links.spotify)}
+            key={link.label}
+            icon={link.icon}
+            label={`Open ${link.label}`}
+            onPress={() => openLink(link.url)}
           />
-        ) : null}
-        {links.deezer ? (
-          <SheetRow icon="disc" label="Open in Deezer" onPress={() => openLink(links.deezer)} />
-        ) : null}
-        {links.musicbrainz ? (
-          <SheetRow
-            icon="book-outline"
-            label="Open in MusicBrainz"
-            onPress={() => openLink(links.musicbrainz)}
-          />
-        ) : null}
-        {links.lastfm ? (
-          <SheetRow
-            icon="radio-outline"
-            label="Open in Last.fm"
-            onPress={() => openLink(links.lastfm)}
-          />
-        ) : null}
-        {links.homepage ? (
-          <SheetRow
-            icon="globe-outline"
-            label="Official website"
-            onPress={() => openLink(links.homepage)}
-          />
-        ) : null}
+        ))}
       </BottomSheet>
     </View>
-  );
-}
-
-function LinkPill({
-  icon,
-  label,
-  color,
-  onPress,
-}: {
-  icon: ComponentProps<typeof Ionicons>['name'];
-  label: string;
-  color: string;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={`Open ${label}`}
-      style={({ pressed }) => [styles.linkPill, { opacity: pressed ? 0.65 : 1 }]}
-    >
-      <Ionicons name={icon} size={13} color={color} />
-      <Text variant="caption" style={{ color: colors.text, fontWeight: '600' }}>
-        {label}
-      </Text>
-    </Pressable>
   );
 }
