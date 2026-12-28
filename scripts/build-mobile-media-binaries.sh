@@ -41,7 +41,7 @@
 #   scripts/build-mobile-media-binaries.sh                  # arm64-v8a (release/main)
 #   scripts/build-mobile-media-binaries.sh x86_64            # x86_64 (emulator/dev)
 #   scripts/build-mobile-media-binaries.sh arm64-v8a x86_64  # both
-#   YTDLP_VERSION=2026.08.19 scripts/build-mobile-media-binaries.sh
+#   YTDLP_VERSION=... YTDLP_SHA256=... scripts/build-mobile-media-binaries.sh
 #
 # Default is arm64-v8a only: it is ~53 MB of assets for BOTH ABIs (~100 MB),
 # and virtually all devices/emulators run arm64 images today. Build x86_64
@@ -52,6 +52,8 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ASSET_DIR="$REPO_DIR/apps/mobile/android/app/src/main/assets/bin"
 TERMUX_REPO="https://packages.termux.dev/apt/termux-main"
 YTDLP_VERSION="${YTDLP_VERSION:-2026.08.19}"
+# From SHA2-256SUMS of that release. Another version needs its own YTDLP_SHA256.
+YTDLP_SHA256="${YTDLP_SHA256:-1fa6733c37ea6fb51c99ad8fe785e7b7e5f3246c9b980230329d4fb72ed8d4d6}"
 YTDLP_URL="https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/yt-dlp"
 ROOTS=(python ffmpeg ca-certificates python-brotli python-pycryptodomex)
 WORK="$(mktemp -d)"
@@ -70,6 +72,7 @@ termux_arch() {
 
 PYENGINE="$WORK/engine.py"
 cat > "$PYENGINE" <<'PYENGINE'
+import hashlib
 import os
 import pathlib
 import re
@@ -160,6 +163,9 @@ def mode_resolve(args):
                 ["curl", "-fsSL", "--retry", "3", f"{REPO}/{fn}", "-o", str(deb)],
                 check=True,
             )
+        # The index is signed, so its checksums say what the package must be.
+        if hashlib.sha256(deb.read_bytes()).hexdigest() != idx[p].get("SHA256"):
+            sys.exit(f"error: checksum mismatch for {deb.name}")
         subprocess.run(["bsdtar", "-xf", str(deb), "-C", str(stage)], check=True)
         for da in stage.glob("data.tar.*"):
             subprocess.run(["tar", "-xf", str(da), "-C", str(stage)], check=True)
@@ -239,6 +245,27 @@ else:
     mode_closure(sys.argv[2:])
 PYENGINE
 
+# Downloads the package index and proves that Termux published it: its checksum is
+# in InRelease, which is signed with the key next to this script (automatic
+# builds, CC72 CF8B A7DB FA01 8287 7D04 5A89 7D96 E57C F20C).
+#   args: <arch> <index>
+fetch_index() {
+  local arch="$1" index="$2" dist="$TERMUX_REPO/dists/stable" release="$WORK/release-$1" expected
+  curl -fsSL --retry 3 "$dist/InRelease" -o "$release.signed"
+  gpgv --quiet --keyring "$REPO_DIR/scripts/termux-autobuilds.gpg" \
+    --output "$release" "$release.signed" || {
+    echo "error: the Termux package index is not signed with the expected key" >&2
+    exit 1
+  }
+  curl -fsSL --retry 3 "$dist/main/binary-$arch/Packages" -o "$index"
+  expected="$(awk -v file="main/binary-$arch/Packages" \
+    '/^[A-Za-z0-9]+:/ { inside = ($1 == "SHA256:") } inside && $3 == file { print $1 }' "$release")"
+  [[ -n "$expected" ]] && echo "$expected  $index" | sha256sum --check --quiet || {
+    echo "error: checksum mismatch for the $arch package index" >&2
+    exit 1
+  }
+}
+
 # Resolve + extract the full Depends closure of the root packages.
 #   args: <index> <cache> <stage> <roots...>
 resolve_and_extract() {
@@ -256,7 +283,7 @@ build_abi() {
   arch="$(termux_arch "$abi")"
   local stage="$WORK/stage-$arch" cache="$WORK/cache-$arch" index="$WORK/Packages-$arch"
   echo "==> [$abi] fetching package index ($arch)"
-  curl -fsSL "$TERMUX_REPO/dists/stable/main/binary-$arch/Packages" -o "$index"
+  fetch_index "$arch" "$index"
   echo "==> [$abi] resolving + extracting Termux dependency closure"
   resolve_and_extract "$index" "$cache" "$stage" "${ROOTS[@]}"
 
@@ -467,6 +494,11 @@ build_common() {
   mkdir -p "$ASSET_DIR"
   echo "==> fetching yt-dlp ${YTDLP_VERSION} zipapp"
   curl -fsSL --retry 3 "$YTDLP_URL" -o "$ASSET_DIR/ytdlp.zipapp"
+  echo "$YTDLP_SHA256  $ASSET_DIR/ytdlp.zipapp" | sha256sum --check --quiet || {
+    rm -f "$ASSET_DIR/ytdlp.zipapp"
+    echo "error: checksum mismatch for yt-dlp ${YTDLP_VERSION}" >&2
+    exit 1
+  }
   python3 - "$ASSET_DIR/ytdlp.zipapp" <<'PY'
 import sys, zipfile
 p = sys.argv[1]
@@ -492,7 +524,7 @@ PY
 }
 
 for abi in "${ABIS[@]}"; do build_abi "$abi"; done
-curl -fsSL "$TERMUX_REPO/dists/stable/main/binary-aarch64/Packages" -o "$WORK/Packages-aarch64"
+fetch_index aarch64 "$WORK/Packages-aarch64"
 build_common
 
 echo "==> done."

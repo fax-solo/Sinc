@@ -6,6 +6,7 @@ import {
   finishReset,
   login,
   logout,
+  logoutOthers,
   recover,
   register,
   renewRecoveryCode,
@@ -17,6 +18,14 @@ import { handleDoc, listDocs } from './docs';
 import { mailReady } from './mail';
 import { createLink, handleLink } from './playlists';
 import { ApiError, json, type Env } from './util';
+
+function decodeKey(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return '';
+  }
+}
 
 type Later = (work: Promise<unknown>) => void;
 
@@ -40,6 +49,7 @@ async function route(request: Request, env: Env, path: string, later: Later): Pr
   const account = await authenticate(request, env);
   if (request.method === 'POST') {
     if (path === 'logout') return logout(env, account);
+    if (path === 'logout/others') return logoutOthers(env, account);
     if (path === 'password') return changePassword(request, env, account);
     if (path === 'email') return startEmail(request, env, account);
     if (path === 'email/confirm') return confirmEmail(request, env, account);
@@ -54,7 +64,7 @@ async function route(request: Request, env: Env, path: string, later: Later): Pr
   }
   if (path === 'docs' && request.method === 'GET') return listDocs(env, account);
   if (path.startsWith('docs/')) {
-    return handleDoc(request, env, account, decodeURIComponent(path.slice(5)));
+    return handleDoc(request, env, account, decodeKey(path.slice(5)));
   }
   throw new ApiError(404, 'not_found', 'Not found.');
 }

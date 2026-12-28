@@ -1,4 +1,5 @@
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { NativeModules } from 'react-native';
 import { pbkdf2Js, sha256, bytesToHex } from './pbkdf2';
 import { storage } from '../../utils/storage';
 import {
@@ -12,11 +13,12 @@ import {
   recordFailedAttempt,
   resetFailedAttempts,
   getLockoutRemainingMs,
+  LOCKOUT_BASE_MS,
   MAX_ATTEMPTS,
   getSalt,
 } from './pin';
 
-const keys = ['sinc.lock.salt', 'sinc.lock.pin', 'sinc.lock.attempts', 'sinc.lock.lockoutUntil'];
+const keys = ['sinc.lock.salt', 'sinc.lock.pin', 'sinc.lock.attempts', 'sinc.lock.wait'];
 
 function clearLockKeys() {
   for (const key of keys) storage.remove(key);
@@ -129,6 +131,35 @@ describe('failed-attempt throttling', () => {
     resetFailedAttempts();
     expect(getFailedAttempts()).toBe(0);
     expect(getLockoutRemainingMs()).toBe(0);
+  });
+});
+
+describe('waiting by the running time of the phone', () => {
+  const modules = NativeModules as { SincCrypto?: unknown };
+  let uptime = 0;
+
+  beforeEach(() => {
+    uptime = 500_000;
+    modules.SincCrypto = { uptimeMs: () => uptime };
+    vi.useFakeTimers();
+    for (let i = 0; i < MAX_ATTEMPTS; i += 1) recordFailedAttempt();
+  });
+  afterEach(() => {
+    delete modules.SincCrypto;
+  });
+
+  it('does not end when the clock is set forward', () => {
+    vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000);
+    expect(getLockoutRemainingMs()).toBe(LOCKOUT_BASE_MS);
+    uptime += LOCKOUT_BASE_MS;
+    expect(getLockoutRemainingMs()).toBe(0);
+  });
+
+  it('starts again after the phone was restarted', () => {
+    uptime = 1000;
+    expect(getLockoutRemainingMs()).toBe(LOCKOUT_BASE_MS);
+    uptime += 10_000;
+    expect(getLockoutRemainingMs()).toBe(LOCKOUT_BASE_MS - 10_000);
   });
 });
 

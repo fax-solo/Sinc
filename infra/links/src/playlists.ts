@@ -6,10 +6,12 @@ import type { Account } from './accounts';
 import {
   ApiError,
   addressOf,
+  byteLength,
   json,
   randomHex,
   randomLetters,
   readJson,
+  reserveSpace,
   sameDigest,
   sha256,
   takeLimit,
@@ -108,6 +110,8 @@ export async function createLink(
   await takeLimit(env.DB, `share:${addressOf(request)}`, 60, DAY);
   await takeLimit(env.DB, 'share:all', 5000, DAY);
   const { list, installId } = await readPlaylist(request);
+  const stored = JSON.stringify(list);
+  await reserveSpace(request, env, byteLength(stored));
   const id = randomLetters(10);
   const key = randomHex(24);
   const now = Date.now();
@@ -122,7 +126,7 @@ export async function createLink(
       installId || null,
       list.name,
       list.tracks.length,
-      JSON.stringify(list),
+      stored,
       now,
       now
     )
@@ -164,10 +168,12 @@ export async function handleLink(request: Request, env: Env, id: string): Promis
   }
   await takeLimit(env.DB, `share:${addressOf(request)}`, 60, DAY);
   const { list } = await readPlaylist(request);
+  const stored = JSON.stringify(list);
+  await reserveSpace(request, env, byteLength(stored));
   await env.DB.prepare(
     'UPDATE links SET name = ?, track_count = ?, body = ?, updated_at = ? WHERE id = ?'
   )
-    .bind(list.name, list.tracks.length, JSON.stringify(list), Date.now(), id)
+    .bind(list.name, list.tracks.length, stored, Date.now(), id)
     .run();
   return json({ ok: true });
 }

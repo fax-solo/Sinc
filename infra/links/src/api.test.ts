@@ -316,7 +316,73 @@ describe.skipIf(!openSqlite())('online api', () => {
     expect((await call('GET', `links/${link.data.id}`)).status).toBe(404);
   });
 
+  const save = (token: string, key: string, body: string, rev = 0, ip?: string) =>
+    call('PUT', `docs/${key}`, { token, body, headers: { 'x-base-rev': String(rev) }, ip });
+
+  it('limits what one address can store in a day, also with several accounts', async () => {
+    const tokens = [];
+    for (const name of ['one', 'two', 'three', 'four']) {
+      tokens.push((await register(name)).data.token as string);
+    }
+    const big = 'x'.repeat(1_400_000);
+    const answers: number[] = [];
+    for (const token of tokens) {
+      for (let index = 0; index < 7; index += 1) {
+        answers.push((await save(token, `playlist:p${index}`, big)).status);
+      }
+    }
+    expect(answers.filter((status) => status === 200)).toHaveLength(21);
+    expect(answers.at(-1)).toBe(429);
+    // Others are not affected.
+    expect((await save(tokens[3], 'likes', big, 0, '2.2.2.2')).status).toBe(200);
+  });
+
+  it('stops before the database is full, but still takes smaller versions', async () => {
+    const { token } = (await register()).data;
+    await save(token, 'likes', 'x'.repeat(100));
+    const real = env.DB;
+    env.DB = {
+      ...real,
+      prepare: (query) =>
+        query === 'SELECT 1'
+          ? { ...real.prepare(query), all: async () => ({ meta: { size_after: 449_999_990 } }) }
+          : real.prepare(query),
+    };
+    expect((await save(token, 'follows', 'x'.repeat(100))).data.code).toBe('account_full');
+    expect((await save(token, 'likes', 'x'.repeat(50), 1)).status).toBe(200);
+  });
+
+  it('forgets the oldest deletions of an account that keeps making playlists', async () => {
+    const { id, token } = (await register()).data;
+    const add = sqlite.prepare('INSERT INTO docs VALUES (?, ?, 2, NULL, 0, ?)');
+    for (let index = 0; index < 2000; index += 1) add.run(id, `playlist:d${index}`, index);
+    expect((await save(token, 'playlist:new', '{}')).status).toBe(200);
+    const left = sqlite.prepare('SELECT COUNT(*) AS n, MIN(updated_at) AS first FROM docs').get();
+    expect(left).toMatchObject({ n: 1501, first: 500 });
+    const headers = { 'x-base-rev': '0' };
+    expect((await call('DELETE', 'docs/playlist:never', { token, headers })).status).toBe(409);
+    expect((await call('GET', 'docs/%E0%A4%A', { token })).status).toBe(404);
+  });
+
+  it('signs out phones that stay away, and the others when asked', async () => {
+    const first = (await register()).data.token as string;
+    const second = (await login('Tester', KEY)).data.token as string;
+    const status = async (token: string) => (await call('GET', 'me', { token })).status;
+    expect((await call('POST', 'logout/others', { token: second })).status).toBe(200);
+    expect([await status(first), await status(second)]).toEqual([401, 200]);
+    sqlite.prepare('UPDATE sessions SET last_used = ?').run(Date.now() - 91 * 86_400_000);
+    expect(await status(second)).toBe(401);
+    for (let index = 0; index < 25; index += 1) await login('Tester', KEY);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM sessions').get()).toMatchObject({ n: 20 });
+  });
+
   it('changes the password and deletes everything only with the current one', async () => {
+    const installs = openSqlite() as Sqlite;
+    installs.exec(
+      `CREATE TABLE installs (install_id TEXT, username TEXT);
+       INSERT INTO installs VALUES ('a', 'tester'), ('b', 'Someone');`
+    );
+    env.INSTALLS = d1(installs);
     const { data } = await register();
     await call('PUT', 'docs/likes', {
       token: data.token,
@@ -330,6 +396,10 @@ describe.skipIf(!openSqlite())('online api', () => {
     expect((await call('GET', 'docs', { token: data.token })).status).toBe(401);
     expect((await call('POST', 'delete', { token, body: { key: KEY } })).status).toBe(403);
     expect((await call('POST', 'delete', { token, body: { key: OTHER_KEY } })).status).toBe(200);
+    expect(installs.prepare('SELECT username FROM installs').all()).toEqual([
+      { username: null },
+      { username: 'Someone' },
+    ]);
     for (const table of ['accounts', 'sessions', 'docs', 'links', 'email_codes']) {
       expect(sqlite.prepare(`SELECT * FROM ${table}`).all(), table).toEqual([]);
     }

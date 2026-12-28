@@ -298,7 +298,7 @@ class SincCanvasModule(private val reactContext: ReactApplicationContext) :
 
   private fun trimRecent() {
     val clips = recentDirectory.listFiles()?.filter { it.isFile } ?: return
-    clips.sortedByDescending { it.lastModified() }.drop(MAX_RECENT_CLIPS).forEach { it.delete() }
+    SincTemporaryFiles.beyond(clips, MAX_RECENT_CLIPS, MAX_RECENT_BYTES).forEach { it.delete() }
   }
 
   /** Copies the pictures of one part into a file of their own, without re-encoding. */
@@ -488,6 +488,7 @@ class SincCanvasModule(private val reactContext: ReactApplicationContext) :
     /** A Canvas is a short loop; anything larger is not kept in memory/disk. */
     private const val MAX_BYTES = 60L * 1024 * 1024
     private const val MAX_RECENT_CLIPS = 30
+    private const val MAX_RECENT_BYTES = 200L * 1024 * 1024
     private const val MAX_SAMPLE_BYTES = 2 * 1024 * 1024
     private const val MAX_DURATION_MS = 3L * 60 * 1000
   }

@@ -171,6 +171,7 @@ const seededLockSecrets: Record<string, string> = {
   'sinc.lock.pin': 'pin-hash-secret',
   'sinc.lock.attempts': '2',
   'sinc.lock.lockoutUntil': '999999',
+  'sinc.lock.wait': '{"from":1,"ms":999999}',
 };
 
 function writeLockSecrets(): void {
@@ -468,6 +469,7 @@ describe('buildBackupPayload', () => {
 
     expect(payload.journal).toEqual([]);
     expect(payload.personalization.events).toEqual([]);
+    expect(payload.recentSearches).toEqual([]);
     // Everything else is still backed up.
     expect(payload.favoriteTracks).toEqual([mockTrack]);
     expect(payload.playStats[mockTrack.id]?.count).toBe(42);
@@ -490,6 +492,7 @@ describe('buildBackupPayload', () => {
         'sinc.lock.pin',
         'sinc.lock.attempts',
         'sinc.lock.lockoutUntil',
+        'sinc.lock.wait',
       ])
     );
     expect(parsed).not.toHaveProperty('lock');
@@ -545,12 +548,7 @@ describe('save and read backups', () => {
     seedRichState();
     writeLockSecrets();
     mockAvailable();
-    vi.spyOn(nativeBridge.backup, 'readCustomAvatar').mockResolvedValue({
-      base64: 'QUJD',
-      mimeType: 'image/jpeg',
-      fileName: 'avatar-1.jpg',
-      sizeBytes: 3,
-    });
+    nativeBridge.backup.readAvatarThumbnail = async () => 'QUJD';
     let savedJson = '';
     vi.spyOn(nativeBridge.backup, 'saveBackup').mockImplementation(async (json) => {
       savedJson = json;
@@ -585,7 +583,6 @@ describe('save and read backups', () => {
 
   it('surfaces storage permission errors instead of reporting success', async () => {
     mockAvailable();
-    vi.spyOn(nativeBridge.backup, 'readCustomAvatar').mockResolvedValue(null);
     vi.spyOn(nativeBridge.backup, 'saveBackup').mockRejectedValue(
       Object.assign(new Error('Storage access needed'), {
         code: 'STORAGE_PERMISSION_REQUIRED',
@@ -603,7 +600,6 @@ describe('save and read backups', () => {
   it('saves through the SAF picker fallback and reports cancellation', async () => {
     seedRichState();
     mockAvailable();
-    vi.spyOn(nativeBridge.backup, 'readCustomAvatar').mockResolvedValue(null);
     let pickedJson = '';
     vi.spyOn(nativeBridge.backup, 'saveBackupWithPicker').mockImplementation(async (json) => {
       pickedJson = json;
@@ -1090,6 +1086,94 @@ describe('restoreFromBackup', () => {
   });
 });
 
+describe('damaged and oversized backups', () => {
+  const saved = { success: true, path: '/Music/Sinc/b.json', timestamp: 1, sizeBytes: 1 };
+
+  it('writes one backup at a time, and saves later changes afterwards', async () => {
+    mockAvailable();
+    vi.spyOn(nativeBridge.backup, 'readBackup').mockResolvedValue({ exists: false });
+    let writing = 0;
+    let most = 0;
+    const written: Array<[SincBackupPayload, boolean]> = [];
+    vi.spyOn(nativeBridge.backup, 'saveBackup').mockImplementation(async (json, everyCopy) => {
+      most = Math.max(most, ++writing);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      writing -= 1;
+      written.push([JSON.parse(json) as SincBackupPayload, everyCopy]);
+      return saved;
+    });
+
+    const first = autoSaveBackup();
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    useLibraryStore.setState({ favoriteTracks: [mockTrack] });
+    const results = await Promise.all([first, saveBackupToDevice(), saveBackupToDevice()]);
+
+    expect(most).toBe(1);
+    expect(results.every((result) => result.success)).toBe(true);
+    expect(written).toHaveLength(2);
+    expect(written[1][0].favoriteTracks).toEqual([mockTrack]);
+    expect(written.map(([, everyCopy]) => everyCopy)).toEqual([false, true]);
+  });
+
+  it('leaves out lyrics that can be found again when the backup is too big', async () => {
+    seedRichState();
+    mockAvailable();
+    const lyrics = (trackId: string): TrackLyrics => ({
+      trackId,
+      provider: 'x',
+      synced: false,
+      lines: [],
+      plain: 'la',
+    });
+    const downloaded = useDownloadsStore.getState().downloads[0].track.id;
+    useLyricsStore.setState({
+      cache: { [downloaded]: lyrics(downloaded), other: lyrics('other') },
+    });
+    let kept: string[] = [];
+    vi.spyOn(nativeBridge.backup, 'saveBackup').mockImplementation(async (json) => {
+      kept = Object.keys((JSON.parse(json) as SincBackupPayload).lyrics.cache);
+      if (kept.length > 1) {
+        throw Object.assign(new Error('too large'), { code: 'BACKUP_TOO_LARGE' });
+      }
+      return saved;
+    });
+
+    expect((await saveBackupToDevice()).success).toBe(true);
+    expect(kept).toEqual([downloaded]);
+  });
+
+  it('reads an older copy when the newest one is damaged', async () => {
+    mockAvailable();
+    const copies = ['{broken', undefined, JSON.stringify(rawV2Payload())];
+    vi.spyOn(nativeBridge.backup, 'readBackup').mockImplementation(async (copy) =>
+      copy < copies.length ? { exists: true, data: copies[copy] } : { exists: false }
+    );
+    expect((await readBackupFromDevice())?.favoriteTracks).toEqual([mockTrack]);
+  });
+
+  it('restores what is fine in a damaged library', async () => {
+    const restored = await restoreFromBackup(
+      rawV2Payload({
+        favoriteTracks: [null, mockTrack, { id: 'x' }, { ...mockTrack, id: 'y', artists: [null] }],
+        followedArtists: [7, { id: 'a' }],
+        followedAlbums: [{ id: 'b', title: 'No artist' }],
+        playlists: [null, { id: 'p', name: 'Mix' }, { id: 'q' }],
+        downloads: [{ jobId: 'j', phase: 'completed', createdAt: 1, track: { id: 'x' } }],
+      })
+    );
+    const library = useLibraryStore.getState();
+    expect(restored).toBe(true);
+    expect(library.favoriteTracks.map((item) => [item.id, item.artists.length])).toEqual([
+      [mockTrack.id, 1],
+      ['y', 0],
+    ]);
+    expect(library.followedArtists).toEqual([]);
+    expect(library.followedAlbums).toEqual([]);
+    expect(library.playlists).toMatchObject([{ id: 'p', name: 'Mix', tracks: [] }]);
+    expect(useDownloadsStore.getState().downloads).toEqual([]);
+  });
+});
+
 describe('auto-backup protection', () => {
   const tracks = (count: number, prefix = 'old') =>
     Array.from({ length: count }, (_, i) => ({ ...mockTrack, id: `${prefix}-${i}` }));
@@ -1103,7 +1187,6 @@ describe('auto-backup protection', () => {
   function mockDevice(initial: string | null) {
     const device = { file: initial, reads: 0, saves: 0 };
     mockAvailable();
-    vi.spyOn(nativeBridge.backup, 'readCustomAvatar').mockResolvedValue(null);
     vi.spyOn(nativeBridge.backup, 'scanDownloadedFiles').mockResolvedValue([]);
     vi.spyOn(nativeBridge.backup, 'readBackup').mockImplementation(async () => {
       device.reads += 1;

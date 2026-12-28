@@ -31,8 +31,9 @@ verifies and installs the new APK in place over the existing app.
    version and commit it. The workflow fails if the tag/version input and constant disagree.
 2. Tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 3. The workflow computes the monotonic `versionCode` as
-   `major * 10000 + minor * 100 + patch`, builds `sinc-X.Y.Z-<code>.apk`, verifies its
-   signing certificate matches the release keystore, writes `sha256sum` output to
+   `major * 10000 + minor * 100 + patch` and builds the APK in one job, without the
+   signing key. A second job on a clean machine signs it as `sinc-X.Y.Z-<code>.apk`,
+   checks the certificate against the known release fingerprint, writes `sha256sum` output to
    `sinc-X.Y.Z-<code>.apk.sha256`, and uploads both to the GitHub release.
 4. The app checks the GitHub release feed, shows the in-app update banner/About card,
    downloads the APK with progress, verifies the published SHA-256 checksum, and opens

@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -693,7 +694,7 @@ object SincDownloads {
     if (entry.published) return null
     // A previous attempt may have inserted the row and died before rewriting
     // the journal. Never insert a duplicate: adopt the exact existing row.
-    val existing = findPublishedUri(ctx, entry.publishedName)
+    val existing = confirmedCopy(ctx, entry)
     if (existing != null) {
       store.ack(jobId, entry.generation)
       return Arguments.createMap().apply {
@@ -760,7 +761,7 @@ object SincDownloads {
       if (stored.published) {
         stored
       } else {
-        val existing = findPublishedUri(ctx, stored.publishedName) ?: return null
+        val existing = confirmedCopy(ctx, stored) ?: return null
         stored.copy(published = true, publishedUri = existing.toString())
       }
     val source = File(entry.localUri)
@@ -812,44 +813,58 @@ object SincDownloads {
    */
   fun findPublishedUri(context: Context, displayName: String?): Uri? {
     if (displayName.isNullOrBlank()) return null
-    val collection: Uri =
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-      } else {
-        MediaStore.Files.getContentUri("external")
-      }
-    val folders: List<String?> =
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) SincStorageFolders.ALLOWED
-      else listOf(null)
-    for (folder in folders) {
+    return publishedRows(context.contentResolver, displayName).firstOrNull()
+  }
+
+  /** The public copy of a prepared file. Another song can have the same name. */
+  private fun confirmedCopy(context: Context, entry: RecoveryEntry): Uri? =
+    findPublishedUri(context, entry.publishedName)?.takeIf {
+      SincStoredCopies.compare(context, "file://${entry.localUri}", it) ==
+        SincStoredCopies.IDENTICAL
+    }
+
+  /** Only files in Sinc's own folders are ours to delete. */
+  private fun isInSincFolder(resolver: ContentResolver, uri: Uri): Boolean {
+    if (uri.authority != MediaStore.AUTHORITY) return false
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return true
+    val columns = arrayOf(MediaStore.MediaColumns.RELATIVE_PATH)
+    val folder = resolver.query(uri, columns, null, null, null)
+      ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: return false
+    return SincStorageFolders.ALLOWED.any {
+      SincStorageFolders.storedPath(it).equals(folder, ignoreCase = true)
+    }
+  }
+
+  /** The newest file of that name in each folder of Sinc. */
+  private fun publishedRows(resolver: ContentResolver, displayName: String): Sequence<Uri> {
+    val scoped = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+    val folders: List<String?> = if (scoped) SincStorageFolders.ALLOWED else listOf(null)
+    return folders.asSequence().mapNotNull { folder ->
+      val collection =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) SincStorageFolders.collection(folder)
+        else MediaStore.Files.getContentUri("external")
       val selection = StringBuilder("${MediaStore.MediaColumns.DISPLAY_NAME}=?")
       val args = mutableListOf(displayName)
       if (folder != null) {
         selection.append(" AND ${MediaStore.MediaColumns.RELATIVE_PATH}=?")
-        args.add(folder)
+        args.add(SincStorageFolders.storedPath(folder))
       }
       try {
-        val uri = context.contentResolver
-          .query(
-            collection,
-            arrayOf(MediaStore.MediaColumns._ID),
-            selection.toString(),
-            args.toTypedArray(),
-            "${MediaStore.MediaColumns.DATE_ADDED} DESC",
-          )
-          ?.use { cursor ->
-            if (cursor.moveToFirst()) {
-              android.content.ContentUris.withAppendedId(collection, cursor.getLong(0))
-            } else {
-              null
-            }
-          }
-        if (uri != null) return uri
+        resolver.query(
+          collection,
+          arrayOf(MediaStore.MediaColumns._ID),
+          selection.toString(),
+          args.toTypedArray(),
+          "${MediaStore.MediaColumns.DATE_ADDED} DESC",
+        )?.use { cursor ->
+          if (cursor.moveToFirst()) ContentUris.withAppendedId(collection, cursor.getLong(0))
+          else null
+        }
       } catch (_: Exception) {
         // Try the next folder.
+        null
       }
     }
-    return null
   }
 
   /** Removes the public copy recorded for a cancelled/abandoned attempt. */
@@ -929,20 +944,23 @@ object SincDownloads {
     try {
       val collection: Uri =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-          MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+          SincStorageFolders.collection(folder)
         } else {
           MediaStore.Files.getContentUri("external")
         }
-      val uniqueName = uniqueDisplayName(resolver, collection, safeName)
+      val uniqueName = uniqueDisplayName(resolver, safeName)
       val values = ContentValues().apply {
         put(MediaStore.MediaColumns.DISPLAY_NAME, uniqueName)
         put(MediaStore.MediaColumns.MIME_TYPE, mime)
         put(MediaStore.MediaColumns.SIZE, source.length())
-        if (!title.isNullOrBlank()) put(MediaStore.Audio.Media.TITLE, title)
-        if (!artist.isNullOrBlank()) put(MediaStore.Audio.Media.ARTIST, artist)
-        if (!album.isNullOrBlank()) put(MediaStore.Audio.Media.ALBUM, album)
+        // Other collections do not know these; there the file's own tags count.
+        if (folder == SincStorageFolders.DEFAULT) {
+          if (!title.isNullOrBlank()) put(MediaStore.Audio.Media.TITLE, title)
+          if (!artist.isNullOrBlank()) put(MediaStore.Audio.Media.ARTIST, artist)
+          if (!album.isNullOrBlank()) put(MediaStore.Audio.Media.ALBUM, album)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-          put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
+          put(MediaStore.MediaColumns.RELATIVE_PATH, SincStorageFolders.path(folder))
           put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
       }
@@ -1046,7 +1064,6 @@ object SincDownloads {
   /** Never overwrite (or later delete) another track that happens to share a title. */
   private fun uniqueDisplayName(
     resolver: ContentResolver,
-    collection: Uri,
     requested: String,
   ): String {
     val dot = requested.lastIndexOf('.')
@@ -1054,43 +1071,12 @@ object SincDownloads {
     val ext = if (dot > 0) requested.substring(dot) else ""
     var candidate = requested
     var suffix = 2
-    while (publishedNameExists(resolver, collection, candidate)) {
+    while (publishedRows(resolver, candidate).any()) {
       candidate = "$base ($suffix)$ext"
       suffix += 1
       if (suffix > 100) return "$base (${System.currentTimeMillis()})$ext"
     }
     return candidate
-  }
-
-  private fun publishedNameExists(
-    resolver: ContentResolver,
-    collection: Uri,
-    displayName: String,
-  ): Boolean {
-    val folders: List<String?> =
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) SincStorageFolders.ALLOWED
-      else listOf(null)
-    for (folder in folders) {
-      val selection = StringBuilder("${MediaStore.MediaColumns.DISPLAY_NAME}=?")
-      val args = mutableListOf(displayName)
-      if (folder != null) {
-        selection.append(" AND ${MediaStore.MediaColumns.RELATIVE_PATH}=?")
-        args.add(folder)
-      }
-      try {
-        val exists = resolver.query(
-          collection,
-          arrayOf(MediaStore.MediaColumns._ID),
-          selection.toString(),
-          args.toTypedArray(),
-          null,
-        )?.use { it.count > 0 } ?: false
-        if (exists) return true
-      } catch (_: Exception) {
-        // Try the next folder.
-      }
-    }
-    return false
   }
 
   /**
@@ -1106,43 +1092,21 @@ object SincDownloads {
       try {
         val uri = Uri.parse(publishedUri)
         if (uri.scheme == ContentResolver.SCHEME_CONTENT) {
-          resolver.delete(uri, null, null)
+          if (isInSincFolder(resolver, uri)) resolver.delete(uri, null, null)
           return
         }
       } catch (_: Exception) {
-        // Fall through to the legacy name lookup.
+        // A known file that cannot be deleted; a name could match another one.
+        return
       }
     }
     if (displayName.isNullOrBlank()) return
-    val collection: Uri =
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-      } else {
-        MediaStore.Files.getContentUri("external")
-      }
-    for (relativePath in SincStorageFolders.ALLOWED) {
-      try {
-        val args = mutableListOf(displayName)
-        val selection = StringBuilder("${MediaStore.MediaColumns.DISPLAY_NAME}=?")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-          selection.append(" AND ${MediaStore.MediaColumns.RELATIVE_PATH}=?")
-          args.add(relativePath)
-        }
-        // Legacy rows have no URI. Delete at most ONE matching row (newest
-        // first) instead of every same-named song in the folder.
-        val id = resolver.query(
-          collection,
-          arrayOf(MediaStore.MediaColumns._ID),
-          selection.toString(),
-          args.toTypedArray(),
-          "${MediaStore.MediaColumns.DATE_ADDED} DESC",
-        )?.use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
-        if (id != null) {
-          resolver.delete(android.content.ContentUris.withAppendedId(collection, id), null, null)
-        }
-      } catch (_: Exception) {
-        // Cleanup is best-effort.
-      }
+    // Such a record has no URI. Delete at most ONE file, never every song of
+    // that name.
+    try {
+      publishedRows(resolver, displayName).firstOrNull()?.let { resolver.delete(it, null, null) }
+    } catch (_: Exception) {
+      // Cleanup is best-effort.
     }
   }
 

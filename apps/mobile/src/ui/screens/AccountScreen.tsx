@@ -24,6 +24,7 @@ import {
   renewRecoveryCode,
   sendEmailCode,
   signOut,
+  signOutOthers,
 } from '../../services/online/account';
 import { passwordProblem, useAccountForm, useTask } from '../../features/account/useAccountForm';
 import { MIN_PASSWORD_LENGTH } from '../../services/online/accountKey';
@@ -299,6 +300,7 @@ function SignedIn({
   const [chosen, setPanel] = useState<Panel | null>(null);
   const panel = chosen ?? (pendingEmail ? 'email' : null);
   const [signOutOpen, setSignOutOpen] = useState(false);
+  const [othersOpen, setOthersOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [password, setPassword] = useState('');
   const [next, setNext] = useState('');
@@ -488,6 +490,13 @@ function SignedIn({
           onPress={() => setSignOutOpen(true)}
         />
         <SettingsRow
+          icon="phone-portrait-outline"
+          title="Sign out other phones"
+          detail="If you lost or sold one"
+          disabled={busy}
+          onPress={() => setOthersOpen(true)}
+        />
+        <SettingsRow
           icon="trash-outline"
           title="Delete account"
           tone="danger"
@@ -518,6 +527,20 @@ function SignedIn({
         onConfirm={() => {
           setSignOutOpen(false);
           void run(signOut);
+        }}
+      />
+      <ConfirmDialog
+        visible={othersOpen}
+        title="Sign out other phones?"
+        message="Every other phone has to sign in again. This one stays signed in."
+        confirmLabel="Sign them out"
+        onCancel={() => setOthersOpen(false)}
+        onConfirm={() => {
+          setOthersOpen(false);
+          void signOutOthers().then(
+            () => toast('Other phones are signed out', 'success'),
+            (error: Error) => toast(error.message, 'error')
+          );
         }}
       />
       <ConfirmDialog

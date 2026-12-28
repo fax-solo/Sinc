@@ -29,6 +29,7 @@ import { musicBrainz } from '../providers/musicbrainz';
 import { lastFm } from '../providers/lastfm';
 import { areSameArtist, deduplicateArtists } from './artistIdentity';
 import { storage } from '../../utils/storage';
+import { MAX_PAGES, savePage } from './pageCache';
 import { useLibraryStore } from '../library/libraryStore';
 
 export interface ArtistDetailOptions {
@@ -96,7 +97,7 @@ function writeCache(key: string, data: ArtistDetail): void {
   const entry: CacheEntry = { at: Date.now(), data };
   cache.set(key, entry);
   try {
-    storage.setString(key, JSON.stringify(entry));
+    savePage(CACHE_PREFIX, key.slice(CACHE_PREFIX.length), entry, MAX_PAGES);
   } catch {
     // Persistence is best-effort; the in-memory cache still works.
   }

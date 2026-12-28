@@ -9,41 +9,37 @@ on:
         description: 'Version name (e.g. 0.3.0). Leave empty to use APP_VERSION in code.'
         required: false
         default: ''
-      create_tag:
-        description: 'Create and push git tag if it does not exist'
-        type: boolean
-        default: true
       prerelease:
         description: 'Mark release as pre-release'
         type: boolean
         default: false
 
+# The build runs code from many packages, so it never gets the signing key or a
+# token that can publish. A second, clean machine signs what came out of it.
 permissions:
-  contents: write
-
-env:
-  SINC_KEYSTORE_BASE64: ${{ secrets.SINC_KEYSTORE_BASE64 }}
-  SINC_KEYSTORE_PASSWORD: ${{ secrets.SINC_KEYSTORE_PASSWORD }}
-  SINC_KEY_ALIAS: ${{ secrets.SINC_KEY_ALIAS }}
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      version_name: ${{ steps.version.outputs.name }}
+      version_code: ${{ steps.version.outputs.code }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: 17
           cache: gradle
 
       - name: Setup Node.js 20
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
           cache: npm
@@ -57,150 +53,128 @@ jobs:
       - name: Build media engine assets (python3 / ffmpeg / yt-dlp)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libarchive-tools binutils patchelf
+          sudo apt-get install -y --no-install-recommends libarchive-tools binutils patchelf gpgv
           scripts/build-mobile-media-binaries.sh
 
-      - name: Resolve version and tag
+      - name: Resolve version
+        id: version
+        env:
+          REQUESTED: ${{ github.event.inputs.version }}
         run: |
-          if [ -n "${{ github.event.inputs.version }}" ]; then
-            VERSION_NAME="${{ github.event.inputs.version }}"
-          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            VERSION_NAME="${GITHUB_REF_NAME#v}"
+          if [ -n "$REQUESTED" ]; then
+            NAME="$REQUESTED"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            NAME="${GITHUB_REF_NAME#v}"
           else
-            VERSION_NAME=$(grep -oE "APP_VERSION = '[^']+'" apps/mobile/src/services/updates/appUpdates.ts | cut -d"'" -f2)
+            NAME=$(grep -oE "APP_VERSION = '[^']+'" apps/mobile/src/services/updates/appUpdates.ts | cut -d"'" -f2)
           fi
-
-          if [ -z "$VERSION_NAME" ]; then
-            echo "::error::Could not determine VERSION_NAME."
+          if ! [[ "$NAME" =~ ^[0-9]{1,3}\.[0-9]{1,2}\.[0-9]{1,2}$ ]]; then
+            echo "::error::'$NAME' is not a version like 1.2.3."
             exit 1
           fi
-
-          IFS=. read -r MAJ MIN PAT <<< "${VERSION_NAME}"
-          MAJ=${MAJ:-0}
-          MIN=${MIN:-0}
-          PAT=${PAT:-0}
-          VERSION_CODE=$((MAJ * 10000 + MIN * 100 + PAT))
-          TAG_NAME="v${VERSION_NAME}"
-
-          echo "VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
-          echo "VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
-          echo "TAG_NAME=${TAG_NAME}" >> "$GITHUB_ENV"
-          echo "Resolved version: ${VERSION_NAME} (code: ${VERSION_CODE}), tag: ${TAG_NAME}"
-
-      - name: Verify APP_VERSION in code
-        run: |
-          if ! grep -q "APP_VERSION = '${VERSION_NAME}'" apps/mobile/src/services/updates/appUpdates.ts; then
-            echo "::error::APP_VERSION in appUpdates.ts does not match ${VERSION_NAME}. Bump APP_VERSION and commit before releasing."
+          if ! grep -qF "APP_VERSION = '$NAME'" apps/mobile/src/services/updates/appUpdates.ts; then
+            echo "::error::APP_VERSION in appUpdates.ts does not match $NAME. Bump APP_VERSION and commit before releasing."
             exit 1
           fi
+          IFS=. read -r MAJ MIN PAT <<< "$NAME"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$((MAJ * 10000 + MIN * 100 + PAT))" >> "$GITHUB_OUTPUT"
 
-      - name: Ensure git tag exists
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.create_tag != 'false'
-        run: |
-          if ! git rev-parse "${TAG_NAME}" >/dev/null 2>&1; then
-            echo "Creating and pushing tag ${TAG_NAME}..."
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git tag -a "${TAG_NAME}" -m "Release ${TAG_NAME}"
-            git push origin "${TAG_NAME}" || echo "Tag already exists on remote or push skipped."
-          else
-            echo "Tag ${TAG_NAME} already exists."
-          fi
-
-      - name: Prepare release keystore
-        run: |
-          for secret in SINC_KEYSTORE_BASE64 SINC_KEYSTORE_PASSWORD SINC_KEY_ALIAS; do
-            if [ -z "${!secret}" ]; then
-              echo "::error::${secret} is not set. Add the release signing secrets (see docs/RELEASING.md); refusing to publish an APK that cannot update over existing installs."
-              exit 1
-            fi
-          done
-
-          KEYSTORE_PATH="$GITHUB_WORKSPACE/apps/mobile/android/app/release.keystore"
-          echo "Decoding repository release keystore secret..."
-          echo "$SINC_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
-          keytool -list \
-            -keystore "$KEYSTORE_PATH" \
-            -storepass "$SINC_KEYSTORE_PASSWORD" \
-            -alias "$SINC_KEY_ALIAS" > /dev/null
-          echo "SINC_KEYSTORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
-          echo "SINC_KEYSTORE_PASSWORD=$SINC_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-          echo "SINC_KEY_ALIAS=$SINC_KEY_ALIAS" >> "$GITHUB_ENV"
-
-      - name: Build release APK
+      - name: Build APK
         working-directory: apps/mobile/android
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
         run: |
           chmod +x ./gradlew
           ./gradlew :app:assembleRelease \
-            -PversionCode="${VERSION_CODE}" \
-            -PversionName="${VERSION_NAME}" \
-            -PrequireReleaseSigning=true
+            -PversionCode="$VERSION_CODE" \
+            -PversionName="$VERSION_NAME"
 
-      - name: Verify release APK signature
-        run: |
-          APK_SRC="apps/mobile/android/app/build/outputs/apk/release/app-release.apk"
-          KEYSTORE_PATH="$GITHUB_WORKSPACE/apps/mobile/android/app/release.keystore"
-          EXPECTED_CERT=$(keytool -list -v \
-            -keystore "$KEYSTORE_PATH" \
-            -storepass "$SINC_KEYSTORE_PASSWORD" \
-            -alias "$SINC_KEY_ALIAS" \
-            | awk '/SHA256:/ {print $2; exit}' \
-            | tr -d ':' | tr '[:upper:]' '[:lower:]')
-          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          APKSIGNER=$(find "$SDK_ROOT" -path '*/build-tools/*/apksigner' -type f 2>/dev/null | sort -V | tail -n 1)
-          if [ -z "$APKSIGNER" ]; then
-            echo "::error::apksigner was not found in the Android SDK build-tools."
-            exit 1
-          fi
-          ACTUAL_CERT=$("$APKSIGNER" verify --print-certs "$APK_SRC" \
-            | grep -i 'certificate SHA-256 digest' \
-            | awk '{print $NF}' \
-            | head -n 1 \
-            | tr -d ':' \
-            | tr '[:upper:]' '[:lower:]')
-          if [ -z "$EXPECTED_CERT" ] || [ "$EXPECTED_CERT" != "$ACTUAL_CERT" ]; then
-            echo "::error::The built APK is not signed with the configured release keystore (expected ${EXPECTED_CERT:-unknown}, got ${ACTUAL_CERT:-unknown}). Refusing to publish."
-            exit 1
-          fi
-          echo "Verified APK signing certificate: $ACTUAL_CERT"
+      # Still signed with the debug key, which no installed app accepts.
+      - name: Hand over the APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unsigned-apk
+          path: apps/mobile/android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 1
 
-      - name: Prepare APK and Checksum
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION_NAME: ${{ needs.build.outputs.version_name }}
+      VERSION_CODE: ${{ needs.build.outputs.version_code }}
+    steps:
+      - name: Get the APK
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: unsigned-apk
+
+      - name: Sign the APK
+        env:
+          SINC_KEYSTORE_BASE64: ${{ secrets.SINC_KEYSTORE_BASE64 }}
+          SINC_KEYSTORE_PASSWORD: ${{ secrets.SINC_KEYSTORE_PASSWORD }}
+          SINC_KEY_ALIAS: ${{ secrets.SINC_KEY_ALIAS }}
+          # Public: also in infra/links/src/index.ts. Another key could not update
+          # the installed apps.
+          EXPECTED_CERT: 2adebdd9374e65ee4ca5314e82b3e47dc1bcf0469dd646ec21c3e668a113676b
         run: |
-          APK_SRC="apps/mobile/android/app/build/outputs/apk/release/app-release.apk"
-          if [ ! -f "$APK_SRC" ]; then
-            echo "::error::Built APK not found at $APK_SRC"
+          for secret in SINC_KEYSTORE_BASE64 SINC_KEYSTORE_PASSWORD SINC_KEY_ALIAS; do
+            if [ -z "${!secret}" ]; then
+              echo "::error::${secret} is not set. Add the release signing secrets (see docs/RELEASING.md)."
+              exit 1
+            fi
+          done
+          if ! [[ "$VERSION_NAME-$VERSION_CODE" =~ ^[0-9.]+-[0-9]+$ ]]; then
+            echo "::error::Unexpected version from the build."
             exit 1
           fi
+          APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          KEYSTORE="$RUNNER_TEMP/release.keystore"
+          trap 'rm -f "$KEYSTORE"' EXIT
+          echo "$SINC_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
           APK_FILE="sinc-${VERSION_NAME}-${VERSION_CODE}.apk"
-          cp "$APK_SRC" "${APK_FILE}"
-          sha256sum "${APK_FILE}" > "${APK_FILE}.sha256"
-          echo "Built APK: ${APK_FILE} ($(du -h "${APK_FILE}" | cut -f1))"
-          cat "${APK_FILE}.sha256"
+          "$APKSIGNER" sign \
+            --ks "$KEYSTORE" \
+            --ks-key-alias "$SINC_KEY_ALIAS" \
+            --ks-pass env:SINC_KEYSTORE_PASSWORD \
+            --v3-signing-enabled false \
+            --v4-signing-enabled false \
+            --out "$APK_FILE" \
+            app-release.apk
+          CERTS=$("$APKSIGNER" verify --print-certs "$APK_FILE" | awk '/certificate SHA-256 digest/ {print $NF}' | sort -u)
+          if [ "$CERTS" != "$EXPECTED_CERT" ]; then
+            echo "::error::Signed with ${CERTS:-nothing} instead of $EXPECTED_CERT. Refusing to publish."
+            exit 1
+          fi
+          sha256sum "$APK_FILE" | tee "$APK_FILE.sha256"
 
       - name: Publish GitHub Release & Upload APK
-        run: |
-          EXTRA_FLAGS=()
-          if [ "${{ github.event.inputs.prerelease }}" = "true" ]; then
-            EXTRA_FLAGS+=("--prerelease")
-          fi
-
-          if gh release view "${TAG_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            echo "Release ${TAG_NAME} already exists. Uploading assets..."
-          else
-            echo "Creating release ${TAG_NAME}..."
-            gh release create "${TAG_NAME}" \
-              --repo "${GITHUB_REPOSITORY}" \
-              --title "Sinc v${VERSION_NAME}" \
-              --generate-notes \
-              "${EXTRA_FLAGS[@]}" || true
-          fi
-
-          APK_FILE="sinc-${VERSION_NAME}-${VERSION_CODE}.apk"
-          echo "Uploading ${APK_FILE} to release ${TAG_NAME}..."
-          gh release upload "${TAG_NAME}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --clobber \
-            "${APK_FILE}" \
-            "${APK_FILE}.sha256"
         env:
           GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ github.event.inputs.prerelease }}
+        run: |
+          TAG_NAME="v${VERSION_NAME}"
+          APK_FILE="sinc-${VERSION_NAME}-${VERSION_CODE}.apk"
+          EXTRA_FLAGS=()
+          if [ "$PRERELEASE" = "true" ]; then
+            EXTRA_FLAGS+=("--prerelease")
+          fi
+          # Creates the tag too when the workflow was started by hand.
+          if ! gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG_NAME" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Sinc v${VERSION_NAME}" \
+              --generate-notes \
+              "${EXTRA_FLAGS[@]}"
+          fi
+          gh release upload "$TAG_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber \
+            "$APK_FILE" \
+            "$APK_FILE.sha256"

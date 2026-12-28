@@ -1,6 +1,7 @@
 /** The part of Cloudflare's D1 API this Worker uses. */
 export interface D1Result<T> {
   results?: T[];
+  meta?: { size_after?: number };
 }
 
 export interface D1PreparedStatement {

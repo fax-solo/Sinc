@@ -20,12 +20,15 @@ import {
   sha256,
   takeLimit,
   text,
+  SESSION_IDLE_MS,
   type Env,
 } from './util';
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 const SMALL_BODY = 4096;
+/** More phones than anyone uses; the one unused for longest is signed out. */
+const MAX_SESSIONS = 20;
 const RESERVED = new Set(['admin', 'administrator', 'sinc', 'support', 'official', 'moderator']);
 
 export interface Account {
@@ -93,6 +96,11 @@ async function openSession(env: Env, accountId: string, installId: string | null
       'INSERT INTO sessions (token_hash, account_id, install_id, created_at, last_used) VALUES (?, ?, ?, ?, ?)'
     ).bind(await sha256(token), accountId, installId, now, now),
     env.DB.prepare('UPDATE accounts SET last_seen = ? WHERE id = ?').bind(now, accountId),
+    env.DB.prepare(
+      `DELETE FROM sessions WHERE account_id = ?1 AND (last_used < ?2 OR token_hash NOT IN (
+         SELECT token_hash FROM sessions WHERE account_id = ?1
+         ORDER BY last_used DESC, rowid DESC LIMIT ?3))`
+    ).bind(accountId, now - SESSION_IDLE_MS, MAX_SESSIONS),
   ]);
   return token;
 }
@@ -310,9 +318,9 @@ export async function authenticate(request: Request, env: Env): Promise<Account>
   )
     .bind(tokenHash)
     .first<AccountRow & { last_used: number }>();
-  if (!row) throw signedOut;
-  if (row.blocked) throw blockedError(row.block_reason);
   const now = Date.now();
+  if (!row || now - row.last_used > SESSION_IDLE_MS) throw signedOut;
+  if (row.blocked) throw blockedError(row.block_reason);
   if (now - row.last_used > DAY) {
     await env.DB.batch([
       env.DB.prepare('UPDATE sessions SET last_used = ? WHERE token_hash = ?').bind(now, tokenHash),
@@ -324,6 +332,14 @@ export async function authenticate(request: Request, env: Env): Promise<Account>
 
 export async function logout(env: Env, account: Account): Promise<Response> {
   await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(account.tokenHash).run();
+  return json({ ok: true });
+}
+
+/** For a phone that was lost or sold, without a new password. */
+export async function logoutOthers(env: Env, account: Account): Promise<Response> {
+  await env.DB.prepare('DELETE FROM sessions WHERE account_id = ? AND token_hash <> ?')
+    .bind(account.id, account.tokenHash)
+    .run();
   return json({ ok: true });
 }
 
@@ -376,5 +392,12 @@ export async function deleteAccount(
       .map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE account_id = ?`).bind(account.id))
       .concat(env.DB.prepare('DELETE FROM accounts WHERE id = ?').bind(account.id))
   );
+  // The install list is somebody else's work: failing there must not undo this.
+  await env.INSTALLS?.prepare(
+    'UPDATE installs SET username = NULL WHERE username = ? COLLATE NOCASE'
+  )
+    .bind(account.username)
+    .run()
+    .catch((error) => console.error(error));
   return json({ ok: true });
 }

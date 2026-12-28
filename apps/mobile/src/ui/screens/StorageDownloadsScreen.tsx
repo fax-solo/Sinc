@@ -60,9 +60,10 @@ export function StorageDownloadsScreen() {
     freeBytes: 0,
     sincBytes: 0,
     songCount: 0,
+    temporaryBytes: 0,
   });
 
-  useEffect(() => {
+  const refreshStats = () => {
     if (nativeBridge.backup.available()) {
       void nativeBridge.backup
         .getStorageStats()
@@ -73,7 +74,8 @@ export function StorageDownloadsScreen() {
         })
         .catch(() => {});
     }
-  }, []);
+  };
+  useEffect(refreshStats, []);
 
   // Canvas bytes live in native app storage; refresh whenever a download row
   // changes (asset added/removed) so the breakdown is never stale.
@@ -104,16 +106,16 @@ export function StorageDownloadsScreen() {
     : 0;
 
   const handleClearCache = async () => {
-    if (nativeBridge.backup.available()) {
-      try {
-        const res = await nativeBridge.backup.clearDownloadCache();
-        toast(`Cleared ${formatBytes(res.freedBytes || 0)} from download cache`, 'success');
-      } catch {
-        toast('Download cache cleared', 'success');
-      }
-    } else {
-      toast('Download cache cleared', 'success');
+    try {
+      const { freedBytes } = await nativeBridge.backup.clearDownloadCache();
+      toast(
+        freedBytes > 0 ? `Freed ${formatBytes(freedBytes)}` : 'There was nothing to clear',
+        'success'
+      );
+    } catch {
+      toast('Could not clear the temporary files. Try again.', 'error');
     }
+    refreshStats();
   };
 
   const removeSavedLyrics = async () => {
@@ -419,7 +421,7 @@ export function StorageDownloadsScreen() {
         <SettingsRow
           icon="sparkles-outline"
           title="Clear temporary files"
-          detail={formatBytes(storageStats.sincBytes)}
+          detail={`${formatBytes(storageStats.temporaryBytes)}. Your downloads stay`}
           onPress={() => void handleClearCache()}
         />
         <SettingsRow

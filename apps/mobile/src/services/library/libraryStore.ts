@@ -3,6 +3,7 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 import type { CanonicalAlbum, CanonicalArtist, CanonicalTrack } from '@sinc/shared';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
 import { listeningJournal } from '../history/listeningJournal';
+import { albumsOf, artistsOf, playlistsOf, tracksOf } from './libraryItems';
 import { notePlaylistDeleted } from '../online/deletedPlaylists';
 
 export interface LocalPlaylist {
@@ -613,6 +614,19 @@ export const useLibraryStore = create<LibraryState>()(
         hiddenArtistNames: state.hiddenArtistNames,
         discoveryPreference: state.discoveryPreference,
       }),
+      // One bad item would crash the app at every start.
+      merge: (persisted, current) => {
+        const saved = (persisted ?? {}) as Partial<LibraryState>;
+        return {
+          ...current,
+          ...saved,
+          favoriteTracks: tracksOf(saved.favoriteTracks),
+          recentlyPlayed: tracksOf(saved.recentlyPlayed),
+          followedArtists: artistsOf(saved.followedArtists),
+          followedAlbums: albumsOf(saved.followedAlbums),
+          playlists: playlistsOf(saved.playlists),
+        };
+      },
       onRehydrateStorage: () => (state) => {
         if (state) {
           state.favoriteIds = rebuildLookupSets(state).favoriteIds;

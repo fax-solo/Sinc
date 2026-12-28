@@ -143,6 +143,11 @@ export async function signOut(): Promise<void> {
   setSyncedAt(null);
 }
 
+/** Ends the sessions of every other phone, for example one that was lost. */
+export async function signOutOthers(): Promise<void> {
+  await onlineJson('logout/others', { method: 'POST', token: session().token });
+}
+
 /** Removes the account and what it saved. The library stays on this phone. */
 export async function deleteAccount(password: string): Promise<void> {
   const { username, token } = session();
@@ -153,6 +158,8 @@ export async function deleteAccount(password: string): Promise<void> {
   setSyncedAt(null);
   storage.remove(STORAGE_KEYS.ACCOUNT_SYNC);
   storage.remove(STORAGE_KEYS.ACCOUNT_DELETED);
+  // Otherwise the next app start would report the name again.
+  useProfileStore.getState().updateProfile({ username: '' });
 }
 
 /** Whose playlists are on this phone, if somebody signed in before. */

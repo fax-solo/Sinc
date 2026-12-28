@@ -15,3 +15,9 @@ ADMIN_URL = "https://sinc-telemetry.faxsolo2214.workers.dev/admin"
 binding = "DB"
 database_name = "sinc-online"
 database_id = "12afa81a-2ea4-47c3-9dd4-3b777c2ef61b"
+
+# The install list, so a deleted account leaves no name there.
+[[d1_databases]]
+binding = "INSTALLS"
+database_name = "sinc-telemetry"
+database_id = "8048e41c-87ce-4aa4-b3bc-7a840332c828"

@@ -104,15 +104,13 @@ export const useBackupPromptStore = create<BackupPromptState>((set) => ({
 
 // ---- Build / save / read ---------------------------------------------------
 
+/** Small enough for any backup, and without the place a photo was taken. */
+const BACKUP_PHOTO_SIZE = 1024;
+
 async function readAvatarForBackup(): Promise<BackupCustomAvatar | null> {
-  if (!nativeBridge.backup.available()) return null;
   try {
-    const result = await nativeBridge.backup.readCustomAvatar();
-    if (!result?.base64) return null;
-    return {
-      base64: result.base64,
-      mimeType: result.mimeType ?? 'image/jpeg',
-    };
+    const base64 = await nativeBridge.backup.readAvatarThumbnail?.(BACKUP_PHOTO_SIZE);
+    return base64 ? { base64, mimeType: 'image/jpeg' } : null;
   } catch (error) {
     console.warn('Could not read custom avatar for backup:', error);
     return null;
@@ -130,6 +128,8 @@ export function backupIncludesHistory(): boolean {
 
 export function setBackupIncludesHistory(include: boolean): void {
   storage.setString(STORAGE_KEYS.BACKUP_INCLUDE_HISTORY, include ? '1' : '0');
+  // The file on the phone must follow, also when nothing else changes.
+  unsavedChanges = true;
 }
 
 /**
@@ -202,7 +202,7 @@ export function buildBackupPayload(
       onboardingCompleted: personalizationState.onboardingCompleted,
     },
     journal: includeHistory ? listeningJournal.exportRecords() : [],
-    recentSearches: searchState.recentSearches ?? [],
+    recentSearches: includeHistory ? (searchState.recentSearches ?? []) : [],
     notifications: notificationState.notifications ?? [],
     analytics: {
       enabled: typeof analyticsRaw?.enabled === 'boolean' ? analyticsRaw.enabled : false,
@@ -224,43 +224,96 @@ function errorCodeOf(error: unknown): string | undefined {
 }
 
 /**
- * Saves current profile, library, preferences and history to persistent phone
- * storage (Music/Sinc).
+ * Hands the backup to `write`. One that is too big to be read again is written
+ * without the lyrics that can be found again: first those of songs that are not
+ * downloaded, then all of them.
  */
-export async function saveBackupToDevice(): Promise<BackupSaveOutcome> {
-  if (!nativeBridge.backup.available()) {
-    return { success: false };
-  }
-
-  useBackupStore.setState({ isSaving: true });
-  try {
-    const payload = buildBackupPayload(await readAvatarForBackup());
-    // No indentation: with word-timed lyrics it can triple the file, and a
-    // backup above the size limit cannot be read again.
-    const jsonString = JSON.stringify(payload);
-    const result = await nativeBridge.backup.saveBackup(jsonString);
-
-    if (result.success) {
-      rememberSavedBackup(payload);
-      useBackupStore.getState().setLastBackupInfo({
-        time: result.timestamp || Date.now(),
-        path: result.path,
-        sizeBytes: result.sizeBytes,
-      });
-      return {
-        success: true,
-        path: result.path,
-        sizeBytes: result.sizeBytes,
-      };
+async function writeBackup<T>(
+  write: (json: string) => Promise<T>
+): Promise<{ result: T; payload: SincBackupPayload }> {
+  const payload = buildBackupPayload(await readAvatarForBackup());
+  const downloaded = new Set(payload.downloads.map((record) => record.track.id));
+  const lyricsToKeep = [() => true, (id: string) => downloaded.has(id), () => false];
+  for (let attempt = 0; ; attempt += 1) {
+    const cache = Object.fromEntries(
+      Object.entries(payload.lyrics.cache).filter(([id]) => lyricsToKeep[attempt](id))
+    );
+    try {
+      // No indentation: with word-timed lyrics it can triple the file.
+      const json = JSON.stringify({ ...payload, lyrics: { ...payload.lyrics, cache } });
+      return { result: await write(json), payload };
+    } catch (error) {
+      if (errorCodeOf(error) !== 'BACKUP_TOO_LARGE' || attempt + 1 >= lyricsToKeep.length) {
+        throw error;
+      }
     }
-    return { success: false };
+  }
+}
+
+function backupSaved(result: { path: string; timestamp: number; sizeBytes: number }) {
+  useBackupStore.getState().setLastBackupInfo({
+    time: result.timestamp || Date.now(),
+    path: result.path,
+    sizeBytes: result.sizeBytes,
+  });
+  return { success: true, path: result.path, sizeBytes: result.sizeBytes };
+}
+
+async function saveNow(everyCopy: boolean): Promise<BackupSaveOutcome> {
+  // Half of the library may still be the old one.
+  if (useBackupStore.getState().isRestoring) return { success: false };
+  useBackupStore.setState({ isSaving: true });
+  unsavedChanges = false;
+  try {
+    const { result, payload } = await writeBackup((json) =>
+      nativeBridge.backup.saveBackup(json, everyCopy)
+    );
+    if (!result.success) {
+      unsavedChanges = true;
+      return { success: false };
+    }
+    rememberSavedBackup(payload);
+    return backupSaved(result);
   } catch (error) {
+    unsavedChanges = true;
     console.warn('saveBackupToDevice failed:', error);
     const errorCode = errorCodeOf(error);
     return { success: false, ...(errorCode ? { errorCode } : null) };
   } finally {
     useBackupStore.setState({ isSaving: false });
   }
+}
+
+/** False once everything is in the backup file. */
+let unsavedChanges = true;
+let saving: Promise<BackupSaveOutcome> | null = null;
+let nextSave: Promise<BackupSaveOutcome> | null = null;
+let nextSaveEveryCopy = false;
+
+/** One save at a time. Whoever asks during a save shares the one after it. */
+function save(everyCopy: boolean): Promise<BackupSaveOutcome> {
+  if (!saving) {
+    saving = saveNow(everyCopy).finally(() => {
+      saving = null;
+    });
+    return saving;
+  }
+  nextSaveEveryCopy ||= everyCopy;
+  nextSave ??= saving.then(() => {
+    const every = nextSaveEveryCopy;
+    nextSave = null;
+    nextSaveEveryCopy = false;
+    return save(every);
+  });
+  return nextSave;
+}
+
+/**
+ * Saves current profile, library, preferences and history to persistent phone
+ * storage (Music/Sinc).
+ */
+export async function saveBackupToDevice(): Promise<BackupSaveOutcome> {
+  return nativeBridge.backup.available() ? save(true) : { success: false };
 }
 
 /**
@@ -274,24 +327,10 @@ export async function saveBackupWithPicker(): Promise<BackupSaveOutcome> {
 
   useBackupStore.setState({ isSaving: true });
   try {
-    const payload = buildBackupPayload(await readAvatarForBackup());
-    // No indentation: with word-timed lyrics it can triple the file, and a
-    // backup above the size limit cannot be read again.
-    const jsonString = JSON.stringify(payload);
-    const result = await nativeBridge.backup.saveBackupWithPicker(jsonString);
-    if (result.success) {
-      useBackupStore.getState().setLastBackupInfo({
-        time: result.timestamp || Date.now(),
-        path: result.path,
-        sizeBytes: result.sizeBytes,
-      });
-      return {
-        success: true,
-        path: result.path,
-        sizeBytes: result.sizeBytes,
-      };
-    }
-    return { success: false, cancelled: Boolean(result.cancelled) };
+    const { result } = await writeBackup((json) => nativeBridge.backup.saveBackupWithPicker(json));
+    return result.success
+      ? backupSaved(result)
+      : { success: false, cancelled: Boolean(result.cancelled) };
   } catch (error) {
     console.warn('saveBackupWithPicker failed:', error);
     const errorCode = errorCodeOf(error);
@@ -299,6 +338,24 @@ export async function saveBackupWithPicker(): Promise<BackupSaveOutcome> {
   } finally {
     useBackupStore.setState({ isSaving: false });
   }
+}
+
+/** The phone holds up to this many copies, see SincBackupModule. */
+const BACKUP_COPIES = 4;
+
+/** The newest copy that still works. `found` says whether there was any file. */
+async function readBestCopy(): Promise<{ found: boolean; payload: SincBackupPayload | null }> {
+  for (let copy = 0; copy < BACKUP_COPIES; copy += 1) {
+    const result = await nativeBridge.backup.readBackup(copy);
+    if (!result.exists) return { found: copy > 0, payload: null };
+    try {
+      const payload = result.data ? normalizeBackupPayload(JSON.parse(result.data)) : null;
+      if (payload) return { found: true, payload };
+    } catch {
+      // Damaged; an older copy may be fine.
+    }
+  }
+  return { found: true, payload: null };
 }
 
 /**
@@ -310,12 +367,7 @@ export async function readBackupFromDevice(): Promise<SincBackupPayload | null> 
   }
 
   try {
-    const result = await nativeBridge.backup.readBackup();
-    if (!result.exists || !result.data) {
-      return null;
-    }
-    const parsed = JSON.parse(result.data) as unknown;
-    return normalizeBackupPayload(parsed);
+    return (await readBestCopy()).payload;
   } catch (error) {
     console.warn('readBackupFromDevice failed:', error);
     return null;
@@ -790,9 +842,8 @@ function rememberSavedBackup(payload: SincBackupPayload): void {
 async function inspectDeviceBackup(): Promise<DeviceBackupContent | null> {
   if (deviceBackupContent) return deviceBackupContent;
   try {
-    const result = await nativeBridge.backup.readBackup();
-    if (!result.exists) return { status: 'none' };
-    const payload = result.data ? normalizeBackupPayload(JSON.parse(result.data) as unknown) : null;
+    const { found, payload } = await readBestCopy();
+    if (!found) return { status: 'none' };
     deviceBackupContent = payload
       ? {
           status: 'ok',
@@ -849,7 +900,7 @@ export async function autoSaveBackup(): Promise<BackupSaveOutcome> {
   const decision = await decideAutoBackup();
   // A restore may have started while the file was being read.
   if (decision === 'skip' || useBackupStore.getState().isRestoring) return { success: false };
-  if (decision === 'save') return saveBackupToDevice();
+  if (decision === 'save') return save(false);
 
   // Say so once, and only while the app is on screen to show it.
   if (!pausedNoticeShown && AppState.currentState === 'active') {
@@ -869,36 +920,39 @@ export async function autoSaveBackup(): Promise<BackupSaveOutcome> {
 export function resetBackupProtectionState(): void {
   deviceBackupContent = null;
   pausedNoticeShown = false;
+  unsavedChanges = true;
 }
 
 // ---- Auto backup -----------------------------------------------------------
+
+/** The whole library is written each time, which a slow phone notices. */
+const AUTO_SAVE_DELAY_MS = 5 * 60_000;
 
 let autoSaveTimer: NodeJS.Timeout | null = null;
 let initializedAutoSave = false;
 
 /**
- * Starts automatic debounced backup on user-data store updates and app
- * backgrounding. Security/lock stores are intentionally not watched.
+ * Starts automatic backups a few minutes after user data changes, and when the
+ * app goes to the background. Security/lock stores are intentionally not watched.
  */
 export function initAutoBackup(): void {
   if (initializedAutoSave) return;
   initializedAutoSave = true;
 
-  const scheduleSave = () => {
-    if (!useBackupStore.getState().autoBackupEnabled) return;
-    if (useBackupStore.getState().isRestoring) return;
-    if (autoSaveTimer) clearTimeout(autoSaveTimer);
-    autoSaveTimer = setTimeout(() => {
-      autoSaveTimer = null;
-      if (!useBackupStore.getState().autoBackupEnabled) return;
-      if (useBackupStore.getState().isRestoring) return;
-      void autoSaveBackup();
-    }, 6000);
+  const ready = () => {
+    const { autoBackupEnabled, isRestoring } = useBackupStore.getState();
+    return unsavedChanges && autoBackupEnabled && !isRestoring;
   };
 
+  // Not again for every song: the first change starts the wait, and leaving the
+  // app saves at once.
   const onStoreChange = () => {
     if (useBackupStore.getState().isRestoring) return;
-    scheduleSave();
+    unsavedChanges = true;
+    autoSaveTimer ??= setTimeout(() => {
+      autoSaveTimer = null;
+      if (ready()) void autoSaveBackup();
+    }, AUTO_SAVE_DELAY_MS);
   };
 
   useLibraryStore.subscribe(onStoreChange);
@@ -908,6 +962,7 @@ export function initAutoBackup(): void {
   useLyricsPreferences.subscribe(onStoreChange);
   useDownloadPreferences.subscribe(onStoreChange);
   useDisplayPreferences.subscribe(onStoreChange);
+  useCanvasChoices.subscribe(onStoreChange);
   usePersonalizationStore.subscribe(onStoreChange);
   useLyricsStore.subscribe(onStoreChange);
   useSearchStore.subscribe(onStoreChange);
@@ -916,11 +971,7 @@ export function initAutoBackup(): void {
 
   // Save when app transitions to background
   AppState.addEventListener('change', (status: AppStateStatus) => {
-    if (status === 'background' || status === 'inactive') {
-      if (useBackupStore.getState().autoBackupEnabled && !useBackupStore.getState().isRestoring) {
-        void autoSaveBackup();
-      }
-    }
+    if ((status === 'background' || status === 'inactive') && ready()) void autoSaveBackup();
   });
 
   continueRestoreRepair();

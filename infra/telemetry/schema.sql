@@ -38,3 +38,10 @@ CREATE TABLE IF NOT EXISTS admin_attempts (
   failures INTEGER NOT NULL,
   since    INTEGER NOT NULL
 );
+
+-- Counters that stop a flood of made-up phones (see takeLimit in infra/links).
+CREATE TABLE IF NOT EXISTS limits (
+  key   TEXT PRIMARY KEY,
+  count INTEGER NOT NULL,
+  since INTEGER NOT NULL
+);

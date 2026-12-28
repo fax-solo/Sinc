@@ -33,6 +33,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 
 /**
  * Native bridge for persistent profile, library, and downloaded songs backup.
@@ -59,8 +61,9 @@ class SincBackupModule(reactContext: ReactApplicationContext) :
     private const val CREATE_BACKUP_REQUEST = 42093
     private const val MANAGE_STORAGE_REQUEST = 42094
     private const val STORAGE_PERMISSION_REQUEST = 42095
-    private const val MAX_BACKUP_BYTES = 25 * 1024 * 1024
     private const val MAX_AVATAR_BYTES = 10 * 1024 * 1024
+    private const val MAX_PICKED_PHOTO_BYTES = 60L * 1024 * 1024
+    private const val PROFILE_PHOTO_SIZE = 1024
     private val AUDIO_EXTENSIONS =
       setOf("mp3", "m4a", "webm", "opus", "flac", "aac", "wav", "ogg")
   }
@@ -229,16 +232,16 @@ class SincBackupModule(reactContext: ReactApplicationContext) :
     Thread {
       try {
         val dir = File(reactApplicationContext.filesDir, "sinc_profile").apply { mkdirs() }
-        dir.listFiles()?.filter { it.name.startsWith("avatar-") }?.forEach { it.delete() }
-        val dest = File(dir, "avatar-${System.currentTimeMillis()}.jpg")
-        reactApplicationContext.contentResolver.openInputStream(uri)?.use { input ->
-          FileOutputStream(dest).use { output -> input.copyTo(output) }
-        } ?: throw IOException("Could not open selected image")
-        if (dest.length() == 0L) {
-          dest.delete()
-          throw IOException("Selected image is empty")
+        val picked = File(reactApplicationContext.cacheDir, "picked-photo.tmp")
+        val photo = try {
+          reactApplicationContext.contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(picked).use { output -> copyPhoto(input, output) }
+          } ?: throw IOException("Could not open selected image")
+          shrinkPhoto(picked, PROFILE_PHOTO_SIZE) ?: throw IOException("Could not read this image")
+        } finally {
+          picked.delete()
         }
-        promise.resolve("file://${dest.absolutePath}")
+        promise.resolve(storeAvatar(dir, photo))
       } catch (e: Exception) {
         promise.reject("PICK_IMAGE_ERROR", e.message ?: "Failed to load image", e)
       }
@@ -271,35 +274,57 @@ class SincBackupModule(reactContext: ReactApplicationContext) :
 
   // ---- Custom avatar bytes --------------------------------------------------
 
-  @ReactMethod
-  fun readCustomAvatar(promise: Promise) {
-    Thread {
-      try {
-        val dir = File(reactApplicationContext.filesDir, "sinc_profile")
-        val avatar = dir.listFiles()
-          ?.filter { it.isFile && it.name.startsWith("avatar-") && it.length() > 0 }
-          ?.maxByOrNull { it.lastModified() }
-        if (avatar == null || avatar.length() > MAX_AVATAR_BYTES) {
-          promise.resolve(null)
-          return@Thread
-        }
-        val bytes = avatar.readBytes()
-        if (bytes.isEmpty()) {
-          promise.resolve(null)
-          return@Thread
-        }
-        val result = Arguments.createMap().apply {
-          putString("base64", Base64.encodeToString(bytes, Base64.NO_WRAP))
-          putString("mimeType", "image/jpeg")
-          putString("fileName", avatar.name)
-          putDouble("sizeBytes", bytes.size.toDouble())
-        }
-        promise.resolve(result)
-      } catch (e: Exception) {
-        Log.e(LOG_TAG, "Failed to read custom avatar: ${e.message}", e)
-        promise.resolve(null)
-      }
-    }.start()
+  private fun copyPhoto(input: InputStream, output: OutputStream) {
+    val buffer = ByteArray(64 * 1024)
+    var total = 0L
+    while (true) {
+      val read = input.read(buffer)
+      if (read == -1) return
+      total += read
+      if (total > MAX_PICKED_PHOTO_BYTES) throw IOException("This image is too large")
+      output.write(buffer, 0, read)
+    }
+  }
+
+  /** The previous photo goes only once the new one is stored. */
+  private fun storeAvatar(dir: File, bytes: ByteArray): String {
+    val dest = File(dir, "avatar-${System.currentTimeMillis()}.jpg")
+    FileOutputStream(dest).use { output -> output.write(bytes) }
+    dir.listFiles()
+      ?.filter { it.name.startsWith("avatar-") && it != dest }
+      ?.forEach { it.delete() }
+    return "file://${dest.absolutePath}"
+  }
+
+  /** A small upright JPEG without the details a camera adds, such as the place. */
+  private fun shrinkPhoto(file: File, maxSize: Int): ByteArray? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.path, bounds)
+    val longest = maxOf(bounds.outWidth, bounds.outHeight)
+    var sample = 1
+    while (longest / (sample * 2) >= maxSize) sample *= 2
+    val decoded = BitmapFactory.decodeFile(
+      file.path,
+      BitmapFactory.Options().apply { inSampleSize = sample }
+    ) ?: return null
+    val degrees = when (
+      ExifInterface(file.path)
+        .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    ) {
+      ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+      ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+      ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+      else -> 0f
+    }
+    val scale = minOf(1f, maxSize.toFloat() / maxOf(decoded.width, decoded.height))
+    val matrix = Matrix().apply {
+      postScale(scale, scale)
+      postRotate(degrees)
+    }
+    val small = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+    return ByteArrayOutputStream()
+      .also { small.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+      .toByteArray()
   }
 
   /** The photo at a size that is quick to send; the original can be several MB. */
@@ -314,38 +339,8 @@ class SincBackupModule(reactContext: ReactApplicationContext) :
           promise.resolve(null)
           return@Thread
         }
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(avatar.path, bounds)
-        val longest = maxOf(bounds.outWidth, bounds.outHeight)
-        var sample = 1
-        while (longest / (sample * 2) >= maxSize) sample *= 2
-        val decoded = BitmapFactory.decodeFile(
-          avatar.path,
-          BitmapFactory.Options().apply { inSampleSize = sample }
-        )
-        if (decoded == null) {
-          promise.resolve(null)
-          return@Thread
-        }
-        val degrees = when (
-          ExifInterface(avatar.path)
-            .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-        ) {
-          ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-          ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-          ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-          else -> 0f
-        }
-        val scale = minOf(1f, maxSize.toFloat() / maxOf(decoded.width, decoded.height))
-        val matrix = Matrix().apply {
-          postScale(scale, scale)
-          postRotate(degrees)
-        }
-        val small =
-          Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-        val output = ByteArrayOutputStream()
-        small.compress(Bitmap.CompressFormat.JPEG, 85, output)
-        promise.resolve(Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP))
+        val small = shrinkPhoto(avatar, maxSize)
+        promise.resolve(small?.let { Base64.encodeToString(it, Base64.NO_WRAP) })
       } catch (e: Exception) {
         Log.e(LOG_TAG, "Failed to shrink the profile photo: ${e.message}", e)
         promise.resolve(null)
@@ -379,12 +374,7 @@ class SincBackupModule(reactContext: ReactApplicationContext) :
           return@Thread
         }
         val dir = File(reactApplicationContext.filesDir, "sinc_profile").apply { mkdirs() }
-        val dest = File(dir, "avatar-${System.currentTimeMillis()}.jpg")
-        FileOutputStream(dest).use { output -> output.write(bytes) }
-        dir.listFiles()
-          ?.filter { it.name.startsWith("avatar-") && it.absolutePath != dest.absolutePath }
-          ?.forEach { it.delete() }
-        promise.resolve("file://${dest.absolutePath}")
+        promise.resolve(storeAvatar(dir, bytes))
       } catch (e: Exception) {
         Log.e(LOG_TAG, "Failed to restore custom avatar: ${e.message}", e)
         promise.reject(
@@ -427,12 +417,25 @@ class SincBackupModule(reactContext: ReactApplicationContext) :
     }
   }
 
-  private fun getInternalDir(): File {
-    return reactApplicationContext.filesDir
+  /** Written by versions up to 0.6.0; it never outlived the app. */
+  private fun internalCopy() = File(reactApplicationContext.filesDir, BACKUP_FILE_NAME)
+
+  /** The newest first. The second one is there for people to find. */
+  private fun backupCopies(): List<File> = listOfNotNull(
+    File(getMusicSincDir(), BACKUP_FILE_NAME),
+    File(getMusicSincDir(), PUBLIC_BACKUP_NAME),
+    getDocumentsSincDir()?.let { File(it, BACKUP_FILE_NAME) },
+  )
+
+  /** Saving it would replace a good backup with one that cannot be read again. */
+  private fun rejectTooLarge(bytes: Int, promise: Promise): Boolean {
+    if (bytes <= SincBackupFiles.MAX_BYTES) return false
+    promise.reject("BACKUP_TOO_LARGE", "The backup is too large to restore again")
+    return true
   }
 
   @ReactMethod
-  fun saveBackup(jsonString: String, promise: Promise) {
+  fun saveBackup(jsonString: String, everyCopy: Boolean, promise: Promise) {
     Thread {
       try {
         if (!hasBackupStorageAccess()) {
@@ -442,49 +445,18 @@ class SincBackupModule(reactContext: ReactApplicationContext) :
           )
           return@Thread
         }
-        val sincDir = getMusicSincDir()
-        val targetFile = File(sincDir, BACKUP_FILE_NAME)
-        val publicCopyFile = File(sincDir, PUBLIC_BACKUP_NAME)
-        val tempFile = File(sincDir, "$BACKUP_FILE_NAME.tmp")
-
-        // Atomic write via temp file
-        FileOutputStream(tempFile).use { out ->
-          out.write(jsonString.toByteArray(Charsets.UTF_8))
-          out.flush()
-        }
-
-        if (targetFile.exists()) {
-          targetFile.delete()
-        }
-        val renamed = tempFile.renameTo(targetFile)
-        if (!renamed) {
-          // Fallback if atomic rename fails across partitions
-          tempFile.copyTo(targetFile, overwrite = true)
-          tempFile.delete()
-        }
-
-        // Also write the visible public copy for ease of user inspection/backup
-        try {
-          targetFile.copyTo(publicCopyFile, overwrite = true)
-        } catch (_: Exception) {}
-
-        // Secondary fallback to Documents/Sinc
-        try {
-          getDocumentsSincDir()?.let { docsDir ->
-            targetFile.copyTo(File(docsDir, BACKUP_FILE_NAME), overwrite = true)
-          }
-        } catch (_: Exception) {}
-
-        // App-internal fallback copy as well
-        try {
-          targetFile.copyTo(File(getInternalDir(), BACKUP_FILE_NAME), overwrite = true)
-        } catch (_: Exception) {}
+        val bytes = jsonString.toByteArray(Charsets.UTF_8)
+        if (rejectTooLarge(bytes.size, promise)) return@Thread
+        val copies = backupCopies()
+        val targetFile = copies.first()
+        SincBackupFiles.save(copies, bytes, everyCopy)
+        internalCopy().delete()
 
         // Trigger MediaScanner so files are registered with the OS
         try {
           MediaScannerConnection.scanFile(
             reactApplicationContext,
-            arrayOf(targetFile.absolutePath, publicCopyFile.absolutePath),
+            copies.take(2).map { it.absolutePath }.toTypedArray(),
             arrayOf("application/json", "application/json"),
             null
           )
@@ -510,7 +482,7 @@ class SincBackupModule(reactContext: ReactApplicationContext) :
   }
 
   @ReactMethod
-  fun readBackup(promise: Promise) {
+  fun readBackup(copy: Int, promise: Promise) {
     Thread {
       try {
         if (!hasBackupStorageAccess()) {
@@ -520,30 +492,14 @@ class SincBackupModule(reactContext: ReactApplicationContext) :
           )
           return@Thread
         }
-        val candidates = listOfNotNull(
-          File(getMusicSincDir(), BACKUP_FILE_NAME),
-          File(getMusicSincDir(), PUBLIC_BACKUP_NAME),
-          getDocumentsSincDir()?.let { File(it, BACKUP_FILE_NAME) },
-          File(getInternalDir(), BACKUP_FILE_NAME)
-        )
-
-        var foundFile: File? = null
-        for (file in candidates) {
-          if (file.exists() && file.isFile && file.length() > 0) {
-            foundFile = file
-            break
-          }
-        }
-
+        val foundFile = SincBackupFiles.existing(backupCopies() + internalCopy()).getOrNull(copy)
         if (foundFile == null) {
-          val result = Arguments.createMap().apply {
-            putBoolean("exists", false)
-          }
-          promise.resolve(result)
+          promise.resolve(Arguments.createMap().apply { putBoolean("exists", false) })
           return@Thread
         }
-        if (foundFile.length() > MAX_BACKUP_BYTES) {
-          promise.reject("BACKUP_READ_ERROR", "Backup file is too large to restore safely")
+        if (foundFile.length() > SincBackupFiles.MAX_BYTES) {
+          Log.w(LOG_TAG, "Backup is too large to read: ${foundFile.absolutePath}")
+          promise.resolve(Arguments.createMap().apply { putBoolean("exists", true) })
           return@Thread
         }
 
@@ -624,7 +580,7 @@ class SincBackupModule(reactContext: ReactApplicationContext) :
             val read = input.read(buffer)
             if (read == -1) break
             total += read
-            if (total > MAX_BACKUP_BYTES) {
+            if (total > SincBackupFiles.MAX_BYTES) {
               throw IOException("Selected backup file is too large")
             }
             out.write(buffer, 0, read)
@@ -664,6 +620,7 @@ class SincBackupModule(reactContext: ReactApplicationContext) :
 
   @ReactMethod
   fun saveBackupWithPicker(jsonString: String, promise: Promise) {
+    if (rejectTooLarge(jsonString.toByteArray(Charsets.UTF_8).size, promise)) return
     mainHandler.post {
       val activity = currentActivity
       if (activity == null) {
@@ -786,6 +743,11 @@ class SincBackupModule(reactContext: ReactApplicationContext) :
           putDouble("usedBytes", (totalBytes - freeBytes).toDouble())
           putDouble("sincBytes", sincBytes.toDouble())
           putInt("songCount", songCount)
+          val temporaryBytes = temporaryFiles().sumOf { it.length() }
+          putDouble(
+            "temporaryBytes",
+            (temporaryBytes + StreamCache.size(reactApplicationContext)).toDouble()
+          )
         }
         promise.resolve(result)
       } catch (e: Exception) {
@@ -795,30 +757,17 @@ class SincBackupModule(reactContext: ReactApplicationContext) :
     }.start()
   }
 
+  private fun temporaryFiles(): List<File> =
+    SincTemporaryFiles.list(reactApplicationContext.filesDir, reactApplicationContext.cacheDir)
+
   @ReactMethod
   fun clearDownloadCache(promise: Promise) {
     Thread {
       try {
-        var freedBytes = 0L
-        val internalDirs = listOf(
-          File(reactApplicationContext.filesDir, "sinc_downloads"),
-          File(reactApplicationContext.filesDir, "sinc_yt"),
-          reactApplicationContext.cacheDir
-        )
-
-        for (dir in internalDirs) {
-          if (dir.exists() && dir.isDirectory) {
-            dir.listFiles()?.forEach { file ->
-              if (file.isFile &&
-                (file.name.endsWith(".part") ||
-                  file.name.endsWith(".tmp") ||
-                  file.name.endsWith(".ytdl"))
-              ) {
-                freedBytes += file.length()
-                file.delete()
-              }
-            }
-          }
+        val stream = StreamCache.clear(reactApplicationContext)
+        val freedBytes = stream + temporaryFiles().sumOf { file ->
+          val size = file.length()
+          if (file.delete()) size else 0L
         }
 
         val result = Arguments.createMap().apply {

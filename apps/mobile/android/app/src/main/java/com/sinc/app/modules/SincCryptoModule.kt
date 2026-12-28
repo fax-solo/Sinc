@@ -1,5 +1,6 @@
 package com.sinc.app.modules
 
+import android.os.SystemClock
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -48,6 +49,10 @@ class SincCryptoModule(reactContext: ReactApplicationContext) :
       promise.reject("CRYPTO_ERROR", e.message)
     }
   }
+
+  /** Time since the phone started. Unlike the clock, nobody can change it. */
+  @ReactMethod(isBlockingSynchronousMethod = true)
+  fun uptimeMs(): Double = SystemClock.elapsedRealtime().toDouble()
 
   private fun hexToBytes(hex: String): ByteArray {
     require(hex.length % 2 == 0) { "saltHex must have an even length" }

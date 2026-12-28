@@ -7,6 +7,8 @@ export interface Env {
   MAIL_PASSWORD?: string;
   /** Where the dashboard lives; without it admins cannot open it from the app. */
   ADMIN_URL?: string;
+  /** The database of infra/telemetry, to forget the name of a deleted account. */
+  INSTALLS?: D1Database;
 }
 
 const encoder = new TextEncoder();
@@ -64,6 +66,8 @@ function randomFrom(symbols: string, length: number): string {
 export const randomLetters = (length: number) => randomFrom(LETTERS, length);
 export const randomDigits = (length: number) => randomFrom('0123456789', length);
 
+export const byteLength = (value: string) => encoder.encode(value).length;
+
 /** For two hex digests: takes the same time wherever they differ. */
 export function sameDigest(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
@@ -103,12 +107,13 @@ export async function readJson(
   throw new ApiError(400, 'invalid', 'The request could not be read.');
 }
 
-/** Counts one use and refuses past `max` within `windowMs`. */
+/** Counts one use, or `cost` of them, and refuses past `max` within `windowMs`. */
 export async function takeLimit(
   db: D1Database,
   key: string,
   max: number,
-  windowMs: number
+  windowMs: number,
+  cost = 1
 ): Promise<void> {
   const now = Date.now();
   const busy = new ApiError(429, 'too_many', 'Too many tries. Wait a while and try again.');
@@ -117,18 +122,43 @@ export async function takeLimit(
     .prepare('SELECT count FROM limits WHERE key = ? AND since > ?')
     .bind(key, now - windowMs)
     .first<{ count: number }>();
-  if ((known?.count ?? 0) >= max) throw busy;
+  if ((known?.count ?? 0) + cost > max) throw busy;
   const row = await db
     .prepare(
-      `INSERT INTO limits (key, count, since) VALUES (?1, 1, ?2)
+      `INSERT INTO limits (key, count, since) VALUES (?1, ?4, ?2)
        ON CONFLICT(key) DO UPDATE SET
-         count = CASE WHEN since > ?3 THEN count + 1 ELSE 1 END,
+         count = CASE WHEN since > ?3 THEN count + ?4 ELSE ?4 END,
          since = CASE WHEN since > ?3 THEN since ELSE ?2 END
        RETURNING count`
     )
-    .bind(key, now, now - windowMs)
+    .bind(key, now, now - windowMs, cost)
     .first<{ count: number }>();
   if ((row?.count ?? max + 1) > max) throw busy;
+}
+
+const DAY = 24 * 60 * 60 * 1000;
+/** A phone that stays away this long has to sign in again. */
+export const SESSION_IDLE_MS = 90 * DAY;
+/** The free database holds 500 MB. Room is left for signing in and deleting. */
+export const MAX_DATABASE_BYTES = 450_000_000;
+/** What one address may save in a day: 3,000 small changes, or 30 MB of new data. */
+const SAVE_BUDGET = 30_000;
+const COST_PER_SAVE = 10;
+
+/** Before storing something: `growth` is how many bytes it adds. */
+export async function reserveSpace(request: Request, env: Env, growth: number): Promise<void> {
+  const added = Math.max(0, growth);
+  const cost = COST_PER_SAVE + Math.ceil(added / 1000);
+  await takeLimit(env.DB, `save:${addressOf(request)}`, SAVE_BUDGET, DAY, cost);
+  if (added === 0) return;
+  const { meta } = await env.DB.prepare('SELECT 1').all();
+  if ((meta?.size_after ?? 0) + added > MAX_DATABASE_BYTES) {
+    throw new ApiError(
+      413,
+      'account_full',
+      "Sinc's online storage is full. Your music is still safe on this phone."
+    );
+  }
 }
 
 export async function clearLimit(db: D1Database, key: string): Promise<void> {

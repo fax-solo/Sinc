@@ -32,6 +32,18 @@ ever changes, update it in `src/index.ts`.
   photo. A phone can only replace the version it last saw; otherwise it gets `409`,
   merges and tries again (`syncEngine.ts` in the app).
 - Emails are readable by whoever can open the database, so treat it as private.
+- A sign-in ends after 90 days without use. An account has at most 20; the oldest go
+  first.
+- Deleting an account also removes its name from the install list of
+  `infra/telemetry` (the `INSTALLS` binding).
+
+## Limits
+
+- An account holds at most 2,000 documents; the oldest notes about deleted playlists
+  make room.
+- One address can save about 3,000 times or 30 MB a day.
+- Nothing new is stored once the database reaches 450 MB of the free 500 MB
+  (`account_full`). Signing in and reading go on.
 
 ## API
 
@@ -46,7 +58,8 @@ All under `/api/`, JSON in and out. Errors are `{ code, message }`.
 | GET            | `links/:id`                            | nothing           |
 | PUT DELETE     | `links/:id`                            | `x-link-key`      |
 | GET            | `me` `docs`                            | session           |
-| POST           | `logout` `email/confirm`               | session           |
+| POST           | `logout` `logout/others`               | session           |
+| POST           | `email/confirm`                        | session           |
 | POST           | `dashboard`                            | session, admin    |
 | POST           | `email` `password` `recovery` `delete` | session, password |
 | GET PUT DELETE | `docs/:key` (`x-base-rev` for changes) | session           |

@@ -8,6 +8,7 @@
 import type { ArtistDetail, CanonicalTrack } from '@sinc/shared';
 import { extractBaseStem, normalizeText } from '@sinc/shared';
 import { storage } from '../../utils/storage';
+import { MAX_NUMBERS, savePage } from './pageCache';
 import {
   lookupSpotifyArtist,
   type PlayedSong,
@@ -62,7 +63,7 @@ async function remembered<T>(
         if (before && !loaded.complete) return before;
         const entry = { ...loaded, at: Date.now() };
         try {
-          storage.setObject(PREFIX + key, entry);
+          savePage(PREFIX, key, entry, MAX_NUMBERS);
         } catch {
           // A full disk only costs another request next time.
         }

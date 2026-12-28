@@ -17,7 +17,7 @@ function clearState() {
   storage.remove('sinc.lock.salt');
   storage.remove('sinc.lock.pin');
   storage.remove('sinc.lock.attempts');
-  storage.remove('sinc.lock.lockoutUntil');
+  storage.remove('sinc.lock.wait');
   useLockStore.setState({ enabled: false, unlocked: false });
 }
 

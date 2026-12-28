@@ -7,6 +7,7 @@ import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
+import androidx.core.content.pm.PackageInfoCompat
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -53,6 +54,29 @@ class SincUpdateModule(reactContext: ReactApplicationContext) :
       .followRedirects(true)
       .followSslRedirects(true)
       .build()
+  }
+
+  init {
+    Thread { removeInstalledUpdates() }.start()
+  }
+
+  /** About 70 MB that nobody needs once this version runs. */
+  private fun removeInstalledUpdates() {
+    val files = File(reactApplicationContext.cacheDir, UPDATE_DIR_NAME).listFiles() ?: return
+    try {
+      val packages = reactApplicationContext.packageManager
+      val mine = packages.getPackageInfo(reactApplicationContext.packageName, 0)
+      for (file in files.filter { it.name.endsWith(".apk") }) {
+        val update = packages.getPackageArchiveInfo(file.path, 0)
+        if (update == null ||
+          PackageInfoCompat.getLongVersionCode(update) <= PackageInfoCompat.getLongVersionCode(mine)
+        ) {
+          file.delete()
+        }
+      }
+    } catch (e: Exception) {
+      Log.w(LOG_TAG, "Could not look at old updates: ${e.message}")
+    }
   }
 
   private fun updateDir(): File {

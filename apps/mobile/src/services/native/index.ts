@@ -20,7 +20,6 @@ import type {
   NativeBackupModule,
   ScannedAudioFile,
   NativeUpdateModule,
-  CustomAvatarReadResult,
   NativeDisplayModule,
   NativeDisplayInfo,
   NativeCanvasAsset,
@@ -393,14 +392,13 @@ function createBackup(): NativeBackupModule {
       requestStoragePermission: unavailable('backup.requestStoragePermission'),
       pickBackupFile: unavailable('backup.pickBackupFile'),
       saveBackupWithPicker: unavailable('backup.saveBackupWithPicker'),
-      readCustomAvatar: async () => null,
       restoreCustomAvatar: async () => null,
     };
   }
   return {
     available: () => true,
-    saveBackup: (jsonString: string) => module.saveBackup(jsonString),
-    readBackup: () => module.readBackup(),
+    saveBackup: (jsonString, everyCopy) => module.saveBackup(jsonString, everyCopy),
+    readBackup: (copy) => module.readBackup(copy),
     scanDownloadedFiles: async () => {
       const raw = await module.scanDownloadedFiles();
       return Array.from(raw ?? []) as ScannedAudioFile[];
@@ -412,11 +410,6 @@ function createBackup(): NativeBackupModule {
     requestStoragePermission: () => module.requestStoragePermission(),
     pickBackupFile: () => module.pickBackupFile(),
     saveBackupWithPicker: (jsonString: string) => module.saveBackupWithPicker(jsonString),
-    readCustomAvatar: async () => {
-      if (typeof module.readCustomAvatar !== 'function') return null;
-      const result = (await module.readCustomAvatar()) as CustomAvatarReadResult | null;
-      return result ?? null;
-    },
     readAvatarThumbnail:
       typeof module.readAvatarThumbnail === 'function'
         ? (maxSize: number) => module.readAvatarThumbnail(maxSize) as Promise<string | null>

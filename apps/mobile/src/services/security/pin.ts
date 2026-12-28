@@ -15,7 +15,10 @@ import { bytesToHex } from './pbkdf2';
 const SALT_KEY = 'sinc.lock.salt';
 const PIN_KEY = 'sinc.lock.pin';
 const ATTEMPTS_KEY = 'sinc.lock.attempts';
-const LOCKOUT_UNTIL_KEY = 'sinc.lock.lockoutUntil';
+/** Since when to wait, by the phone's running time, and for how long. */
+const WAIT_KEY = 'sinc.lock.wait';
+/** Up to 0.6.0 this was a time of day, which the phone's settings can change. */
+const OLD_WAIT_KEY = 'sinc.lock.lockoutUntil';
 
 const SALT_BYTES = 16;
 const PBKDF2_ITERATIONS = 600_000;
@@ -26,9 +29,17 @@ export const MAX_ATTEMPTS = 5;
 export const LOCKOUT_BASE_MS = 30_000;
 export const LOCKOUT_CAP_MS = 15 * 60_000;
 
-function nativeCrypto(): { randomBytes?: unknown } | undefined {
-  return (NativeModules as { SincCrypto?: unknown }).SincCrypto as
-    { randomBytes?: unknown } | undefined;
+interface NativeCrypto {
+  randomBytes?: unknown;
+  uptimeMs?: () => number;
+}
+
+function nativeCrypto(): NativeCrypto | undefined {
+  return (NativeModules as { SincCrypto?: unknown }).SincCrypto as NativeCrypto | undefined;
+}
+
+function uptimeMs(): number {
+  return nativeCrypto()?.uptimeMs?.() ?? Date.now();
 }
 
 /** Cryptographically random salt from the native CSPRNG (or webcrypto). */
@@ -116,22 +127,28 @@ export function recordFailedAttempt(): number {
   storage.setString(ATTEMPTS_KEY, String(next));
   if (next >= MAX_ATTEMPTS) {
     const excess = next - MAX_ATTEMPTS;
-    const until = Date.now() + Math.min(LOCKOUT_BASE_MS * Math.pow(2, excess), LOCKOUT_CAP_MS);
-    storage.setString(LOCKOUT_UNTIL_KEY, String(until));
+    const ms = Math.min(LOCKOUT_BASE_MS * Math.pow(2, excess), LOCKOUT_CAP_MS);
+    storage.setObject(WAIT_KEY, { from: uptimeMs(), ms });
   }
   return next;
 }
 
 export function resetFailedAttempts(): void {
   storage.remove(ATTEMPTS_KEY);
-  storage.remove(LOCKOUT_UNTIL_KEY);
+  storage.remove(WAIT_KEY);
+  storage.remove(OLD_WAIT_KEY);
 }
 
 export function getLockoutRemainingMs(): number {
-  const raw = storage.getString(LOCKOUT_UNTIL_KEY);
-  const until = raw ? Number(raw) : 0;
-  const remaining = until - Date.now();
-  return remaining > 0 ? remaining : 0;
+  const wait = storage.getObject<{ from: number; ms: number }>(WAIT_KEY);
+  if (!wait) return 0;
+  const now = uptimeMs();
+  if (now < wait.from) {
+    // The phone was restarted: its running time began again, so the wait does.
+    storage.setObject(WAIT_KEY, { from: now, ms: wait.ms });
+    return wait.ms;
+  }
+  return Math.max(0, wait.from + wait.ms - now);
 }
 
 /** True while the lock is in a temporary backoff window. */

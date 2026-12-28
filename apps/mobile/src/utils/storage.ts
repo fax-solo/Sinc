@@ -7,6 +7,9 @@ export interface KVStorage {
   getString(key: string): string | null;
   setString(key: string, value: string): void;
   remove(key: string): void;
+  /** Removes many at once, and gives the space back to the phone. */
+  removeAll(keys: string[]): void;
+  keys(): string[];
   clear(): void;
   getObject<T>(key: string): T | null;
   setObject<T>(key: string, value: T): void;
@@ -26,6 +29,11 @@ export function createStorage(): KVStorage {
       getString: (key) => mmkv.getString(key) ?? null,
       setString: (key, value) => mmkv.set(key, value),
       remove: (key) => mmkv.delete(key),
+      removeAll: (keys) => {
+        for (const key of keys) mmkv.delete(key);
+        mmkv.trim();
+      },
+      keys: () => mmkv.getAllKeys(),
       clear: () => mmkv.clearAll(),
       getObject: <T>(key: string) => {
         const val = mmkv.getString(key);
@@ -44,6 +52,8 @@ export function createStorage(): KVStorage {
       getString: (key) => memory.get(key) ?? null,
       setString: (key, value) => memory.set(key, value),
       remove: (key) => memory.delete(key),
+      removeAll: (keys) => keys.forEach((key) => memory.delete(key)),
+      keys: () => [...memory.keys()],
       clear: () => memory.clear(),
       getObject: <T>(key: string) => {
         const val = memory.get(key);
@@ -63,6 +73,8 @@ interface MMKVLike {
   getString(key: string): string | undefined;
   set(key: string, value: string): void;
   delete(key: string): void;
+  getAllKeys(): string[];
+  trim(): void;
   clearAll(): void;
 }
 

@@ -59,6 +59,7 @@ import { resolvePreviewUrl } from '../providers/preview';
 import { forgetMatch, resolveDirect } from '../providers/ytmusic';
 import { useProfileStore } from '../../features/profile/profileStore';
 import { validateDownloadDuration } from './downloadValidation';
+import { trackOf } from './libraryItems';
 import { variantIdentityKey } from './trackVariant';
 import {
   DownloadPermissionError,
@@ -720,13 +721,11 @@ function normalizeAudioQuality(
 function normalizeDownloadRecord(value: unknown): DownloadRecord | null {
   if (!isRecordObject(value)) return null;
   const jobId = value.jobId;
-  const track = value.track;
+  const track = isRecordObject(value.track) ? trackOf(value.track) : null;
   const phase = value.phase;
   if (typeof jobId !== 'string' || !jobId) return null;
   if (typeof phase !== 'string' || !DOWNLOAD_PHASES.has(phase as DownloadPhase)) return null;
-  if (!isRecordObject(track) || typeof track.id !== 'string' || !track.id) return null;
-  if (typeof track.title !== 'string') return null;
-  if (!Array.isArray(track.artists)) return null;
+  if (!track) return null;
   if (typeof value.createdAt !== 'number' || !Number.isFinite(value.createdAt)) return null;
 
   const legacyAllowEngine = value.allowEngine === true;
@@ -767,7 +766,7 @@ function normalizeDownloadRecord(value: unknown): DownloadRecord | null {
   return {
     ...(value as unknown as DownloadRecord),
     jobId,
-    track: track as unknown as CanonicalTrack,
+    track,
     phase: phase as DownloadPhase,
     requestType,
     allowEngine,

@@ -98,12 +98,14 @@ one-time ticket instead. Admins cannot be blocked or deleted here.
 ## Free-tier notes
 
 At a hobby app's scale this fits comfortably in Cloudflare's free Workers + D1
-allowance. If it ever grows, add rate limiting (Workers KV / D1 counters) and a
-retention job (`DELETE FROM events WHERE received_at < ...`).
+allowance. `/events` takes at most 32 KB at once, a limited number a day from one
+address, and 8,000 units a day in all (`src/index.ts`), so false reports cannot use up
+the free writes. The counters are in the `limits` table.
 
 ## Updating an existing deployment
 
-Apply the schema first (it only adds what is missing), then deploy:
+Apply the schema first (it only adds what is missing), then deploy. Without its
+`limits` table, `/events` and the dashboard numbers fail:
 
 ```bash
 npx wrangler d1 execute sinc-telemetry --file=schema.sql --remote

@@ -141,7 +141,6 @@ export const nativeBridge: NativeBridge = {
     requestStoragePermission: unavailable('backup.requestStoragePermission'),
     pickBackupFile: unavailable('backup.pickBackupFile'),
     saveBackupWithPicker: unavailable('backup.saveBackupWithPicker'),
-    readCustomAvatar: async () => null,
     restoreCustomAvatar: async () => null,
   },
   update: {

@@ -2,12 +2,9 @@ package com.sinc.app.modules
 
 import android.content.ContentValues
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.provider.MediaStore
 import android.util.Log
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
@@ -136,19 +133,6 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
     }
   }
 
-  /** Published copies live in Music/Sinc so they appear in music players. */
-  private val publicDirectory = "${Environment.DIRECTORY_MUSIC}/Sinc"
-  /** Pre-Q devices used the old Downloads location; kept for cleanup. */
-  private val legacyDirectory = "${Environment.DIRECTORY_DOWNLOADS}/Sinc"
-
-  private fun publicCollection(): Uri =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      // The audio collection makes MediaScanner index the file as music.
-      MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-    } else {
-      MediaStore.Files.getContentUri("external")
-    }
-
   /**
    * Publishes a finished audio file into the phone's public Music/Sinc folder
    * via MediaStore, tagged with track metadata so it shows up complete in
@@ -179,11 +163,6 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
       mimeType,
       downloadFolder,
     )
-
-  /** Deletes the public MediaStore copy, preferring the exact tracked URI. */
-  private fun removeFromPublicStorage(fileName: String, publishedUri: String? = null) {
-    SincDownloads.removePublished(fileName, publishedUri)
-  }
 
   /** Kept as a thin wrapper so the direct module path reads clearly. */
   private fun retargetExtension(file: File, extension: String): File =
@@ -878,17 +857,9 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
                 it.name.startsWith("$stem-")
             }
             ?.forEach { it.delete() }
-          // Prefer the exact URI from the completed record. The name fallback
-          // is only for legacy rows and can no longer delete a same-named
-          // different track when the URI is known.
-          removeFromPublicStorage(fileName, publishedUri)
-          if (
-            publishedUri.isNullOrBlank() &&
-            !publicFileName.isNullOrBlank() &&
-            publicFileName != fileName
-          ) {
-            removeFromPublicStorage(publicFileName)
-          }
+          // Never by the app's own file name: a song that was never published
+          // could share it with another one.
+          SincDownloads.removePublished(publicFileName, publishedUri)
         }
       } catch (_: Exception) {
       }

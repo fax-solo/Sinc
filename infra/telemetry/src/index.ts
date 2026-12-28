@@ -22,6 +22,7 @@
  *
  * "session" is the cookie of the page, or the account of an admin's app.
  */
+import { addressOf, ApiError, readJson, takeLimit } from '../../links/src/util';
 import { hasAppSession, hasSession, redeemTicket, signedOutCookie, signIn } from './adminSession';
 import type { D1Database, D1PreparedStatement } from './d1';
 import { DASHBOARD_HTML } from './dashboard';
@@ -43,6 +44,16 @@ export interface Env {
 }
 
 const MAX_EVENTS = 50;
+/** Fifty events are about 6 KB; everything else is smaller. */
+const MAX_BODY_BYTES = 32_768;
+const DAY_MS = 24 * 60 * 60 * 1000;
+/**
+ * Nobody signs in here, so anyone could send made-up phones. Counted in things
+ * stored: the free database takes 100,000 writes a day, shared with accounts,
+ * and one event is up to four of them. A phone usually sends two things a day.
+ */
+const DAILY_PER_ADDRESS = 600;
+const DAILY_IN_ALL = 8000;
 const EVENT_KINDS = new Set(['install', 'open', 'update']);
 
 function json(data: unknown, status = 200): Response {
@@ -53,6 +64,11 @@ function json(data: unknown, status = 200): Response {
       'cache-control': 'no-store',
     },
   });
+}
+
+/** Null when it is not an object, or too big. */
+function readBody(request: Request): Promise<Record<string, unknown> | null> {
+  return readJson(request, MAX_BODY_BYTES).catch(() => null);
 }
 
 /** Trims and bounds an optional string; empty becomes null. */
@@ -68,7 +84,7 @@ function sameOrigin(request: Request, url: URL): boolean {
 }
 
 async function handleLogin(request: Request, env: Env): Promise<Response> {
-  const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+  const body = await readBody(request);
   const attempt = text(body?.token, 512) ?? '';
   const result = await signIn(request, env.DB, env.ADMIN_TOKEN, attempt);
   if (!result.ok) {
@@ -83,7 +99,7 @@ async function handleLogin(request: Request, env: Env): Promise<Response> {
 }
 
 async function handleTicket(request: Request, env: Env): Promise<Response> {
-  const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+  const body = await readBody(request);
   const ticket = text(body?.ticket, 64) ?? '';
   const cookie = env.ONLINE && (await redeemTicket(env.ONLINE, env.ADMIN_TOKEN, ticket));
   if (!cookie) return json({ error: 'That link has expired. Open it from Sinc again.' }, 401);
@@ -135,6 +151,9 @@ async function handleAdmin(request: Request, url: URL, env: Env): Promise<Respon
       : json({ error: 'invalid id' }, 400);
   }
   if (route === 'GET /admin/stats') {
+    await env.DB.prepare('DELETE FROM limits WHERE since < ?')
+      .bind(Date.now() - 2 * DAY_MS)
+      .run();
     return json(await readStats(env.DB, timeZoneOf(url.searchParams.get('tz'))));
   }
   if (route === 'POST /admin/block') return handleBlock(request, env);
@@ -157,7 +176,7 @@ async function handleOnline(
     return link ? json(link) : json({ error: 'This link is gone.' }, 404);
   }
   if (request.method !== 'POST') return json({ error: 'Not found' }, 404);
-  const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+  const body = await readBody(request);
   const id = text(body?.id, 64);
   if (!id) return json({ error: 'invalid id' }, 400);
   if (route.startsWith('POST /admin/account/') && (await isAdminAccount(online, id))) {
@@ -166,14 +185,14 @@ async function handleOnline(
   if (route === 'POST /admin/account/block') {
     const blocked = body?.blocked === true;
     await blockAccount(online, installs, id, blocked, blocked ? text(body?.reason, 200) : null);
-  } else if (route === 'POST /admin/account/delete') await deleteAccount(online, id);
+  } else if (route === 'POST /admin/account/delete') await deleteAccount(online, installs, id);
   else if (route === 'POST /admin/link/delete') await deleteLink(online, id);
   else return json({ error: 'Not found' }, 404);
   return json({ ok: true });
 }
 
 async function handleEvents(request: Request, env: Env): Promise<Response> {
-  const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+  const body = await readBody(request);
   if (!body) return json({ error: 'invalid JSON' }, 400);
   const installId = text(body.installId, 128);
   if (!installId || installId.length < 8) return json({ error: 'invalid installId' }, 400);
@@ -182,6 +201,10 @@ async function handleEvents(request: Request, env: Env): Promise<Response> {
   const appVersion = text(body.appVersion, 32);
   const rawEvents = Array.isArray(body.events) ? body.events.slice(0, MAX_EVENTS) : [];
   const now = Date.now();
+  const cost = 1 + rawEvents.length;
+  // Refused phones keep their events and try again later.
+  await takeLimit(env.DB, `events:${addressOf(request)}`, DAILY_PER_ADDRESS, DAY_MS, cost);
+  await takeLimit(env.DB, 'events:all', DAILY_IN_ALL, DAY_MS, cost);
 
   const statements: D1PreparedStatement[] = [
     env.DB.prepare(
@@ -242,7 +265,7 @@ async function handleStatus(url: URL, env: Env): Promise<Response> {
 }
 
 async function handleBlock(request: Request, env: Env): Promise<Response> {
-  const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+  const body = await readBody(request);
   const installId = text(body?.installId, 128);
   if (!installId) return json({ error: 'invalid installId' }, 400);
   const blocked = body?.blocked === true;
@@ -271,6 +294,7 @@ export default {
       }
       return json({ error: 'Not found' }, 404);
     } catch (error) {
+      if (error instanceof ApiError) return json({ error: error.message }, error.status);
       // Details stay in the Worker log: they can describe the database.
       console.error(error);
       return json({ error: 'Server error' }, 500);

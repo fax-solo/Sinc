@@ -9,6 +9,7 @@
  * has. Older apps open the page with a one-time ticket (infra/links) instead.
  * Both end as soon as the account is no longer an admin.
  */
+import { addressOf, SESSION_IDLE_MS } from '../../links/src/util';
 import type { D1Database } from './d1';
 
 const COOKIE = 'sinc_admin';
@@ -81,8 +82,8 @@ export async function hasAppSession(request: Request, online?: D1Database): Prom
   if (!token || !online) return false;
   const hash = toHex(await crypto.subtle.digest('SHA-256', encoder.encode(token)));
   const row = await online
-    .prepare('SELECT account_id FROM sessions WHERE token_hash = ?')
-    .bind(hash)
+    .prepare('SELECT account_id FROM sessions WHERE token_hash = ? AND last_used > ?')
+    .bind(hash, Date.now() - SESSION_IDLE_MS)
     .first<{ account_id: string }>();
   return row !== null && isAdmin(online, row.account_id);
 }
@@ -124,12 +125,6 @@ export async function hasSession(
   );
   if (!genuine || !accountId) return genuine;
   return online ? isAdmin(online, accountId) : false;
-}
-
-/** One home connection owns a whole IPv6 /64, so those count as one address. */
-export function addressOf(request: Request): string {
-  const ip = request.headers.get('cf-connecting-ip') ?? 'unknown';
-  return ip.includes(':') ? ip.split(':').slice(0, 4).join(':') : ip;
 }
 
 export type SignInResult = { ok: true; cookie: string } | { ok: false; status: 401 | 429 };

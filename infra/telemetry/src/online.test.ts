@@ -112,6 +112,8 @@ it.skipIf(!installs || !online)('manages accounts and shared playlists', async (
   for (const table of ['accounts', 'sessions', 'docs', 'links']) {
     expect(online.prepare(`SELECT * FROM ${table}`).all(), table).toEqual([]);
   }
+  const named = installs.prepare("SELECT * FROM installs WHERE username = 'Spam'").all();
+  expect(named).toEqual([]);
 });
 
 it.skipIf(!installs || !online)('lets an admin in with a ticket, once', async () => {
@@ -178,7 +180,7 @@ it.skipIf(!installs || !online)('serves the app of an admin, with its own sessio
     onlineDb.exec(`
       INSERT INTO accounts (id, username, username_key, salt, verifier, recovery_hash, created_at, last_seen)
       VALUES ('${name}', '${name}', '${name}', 's', 'v', 'r', 1, 1);
-      INSERT INTO sessions VALUES ('${hashOf(token[name])}', '${name}', NULL, 1, 1)`);
+      INSERT INTO sessions VALUES ('${hashOf(token[name])}', '${name}', NULL, 1, ${Date.now()})`);
   }
   onlineDb.exec(`INSERT INTO admins VALUES ('boss', 1)`);
   const call = async (method: string, path: string, bearer: string, body?: unknown) =>
@@ -266,4 +268,32 @@ it('shows phones, days and songs to an admin only', async () => {
     songs: [{ title: 'One', artist: 'A, B' }],
   });
   expect((await call('GET', '/admin/link?id=nope', cookie)).status).toBe(404);
+});
+
+it.skipIf(!installs)('stops a flood of made-up phones', async () => {
+  const db = open('../schema.sql');
+  if (!db) return;
+  const env = { DB: d1(db) };
+  const send = (index: number, ip: string, extra: object = {}) =>
+    worker.fetch(
+      new Request(`${HOST}/events`, {
+        method: 'POST',
+        headers: { 'cf-connecting-ip': ip },
+        body: JSON.stringify({
+          installId: `made-up-${index}`,
+          events: Array.from({ length: 50 }, (_, k) => ({ id: `${index}-${k}`, kind: 'open' })),
+          ...extra,
+        }),
+      }),
+      env
+    );
+  const statuses: number[] = [];
+  for (let index = 0; index < 20; index += 1) statuses.push((await send(index, '1.1.1.1')).status);
+  expect(statuses.filter((status) => status === 200)).toHaveLength(11);
+  expect(statuses.at(-1)).toBe(429);
+  expect((await send(100, '2.2.2.2')).status).toBe(200);
+  for (let index = 200; index < 400; index += 1) await send(index, `3.3.3.${index}`);
+  const stored = db.prepare('SELECT COUNT(*) AS n FROM events').get() as { n: number };
+  expect(stored.n).toBeLessThanOrEqual(8000);
+  expect((await send(500, '4.4.4.4', { username: 'x'.repeat(40_000) })).status).toBe(400);
 });

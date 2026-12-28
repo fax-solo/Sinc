@@ -4,12 +4,15 @@
  * not seen (409), so one phone cannot undo another.
  */
 import type { Account } from './accounts';
-import { ApiError, json, readText, type Env } from './util';
+import { ApiError, byteLength, json, readText, reserveSpace, type Env } from './util';
 
 const KEY = /^(profile|avatar|likes|follows|playlist:[A-Za-z0-9_-]{1,80})$/;
 export const MAX_DOC_BYTES = 1_500_000;
 const MAX_DOCS = 500;
 const MAX_ACCOUNT_BYTES = 10_000_000;
+/** With the deleted ones. After that the oldest deletions are forgotten. */
+const MAX_ROWS = 2000;
+const FORGET_AT_ONCE = 500;
 
 export async function listDocs(env: Env, account: Account): Promise<Response> {
   const rows = await env.DB.prepare(
@@ -32,8 +35,14 @@ function baseRev(request: Request): number {
 
 const conflict = () => new ApiError(409, 'conflict', 'Another phone saved this first.');
 
-async function save(env: Env, account: Account, key: string, base: number, body: string | null) {
-  const bytes = body === null ? 0 : new TextEncoder().encode(body).length;
+async function save(
+  env: Env,
+  account: Account,
+  key: string,
+  base: number,
+  body: string | null,
+  bytes: number
+) {
   const now = Date.now();
   const row =
     base === 0
@@ -67,19 +76,39 @@ export async function handleDoc(
     if (!row || row.body === null) throw new ApiError(404, 'not_found', 'Not found.');
     return json(row);
   }
-  if (request.method === 'DELETE') return save(env, account, key, baseRev(request), null);
+  if (request.method === 'DELETE') {
+    const seen = baseRev(request);
+    // Nobody can have seen something that was never saved.
+    if (seen === 0) throw conflict();
+    await reserveSpace(request, env, 0);
+    return save(env, account, key, seen, null, 0);
+  }
   if (request.method !== 'PUT') throw new ApiError(405, 'invalid', 'Not allowed.');
 
   const base = baseRev(request);
   const body = await readText(request, MAX_DOC_BYTES);
+  const bytes = byteLength(body);
   const used = await env.DB.prepare(
-    `SELECT COUNT(*) AS docs, COALESCE(SUM(bytes), 0) AS bytes FROM docs
-     WHERE account_id = ? AND key <> ? AND body IS NOT NULL`
+    `SELECT COUNT(*) AS rows, COUNT(CASE WHEN key <> ?2 THEN body END) AS docs,
+            COALESCE(SUM(CASE WHEN key <> ?2 THEN bytes END), 0) AS others,
+            COALESCE(SUM(CASE WHEN key = ?2 THEN bytes END), 0) AS mine
+     FROM docs WHERE account_id = ?1`
   )
     .bind(account.id, key)
-    .first<{ docs: number; bytes: number }>();
-  if ((used?.docs ?? 0) >= MAX_DOCS || (used?.bytes ?? 0) + body.length > MAX_ACCOUNT_BYTES) {
+    .first<{ rows: number; docs: number; others: number; mine: number }>();
+  if ((used?.docs ?? 0) >= MAX_DOCS || (used?.others ?? 0) + bytes > MAX_ACCOUNT_BYTES) {
     throw new ApiError(413, 'account_full', 'Your account is full.');
   }
-  return save(env, account, key, base, body);
+  await reserveSpace(request, env, bytes - (used?.mine ?? 0));
+  if ((used?.rows ?? 0) >= MAX_ROWS) await forgetOldDeletions(env, account);
+  return save(env, account, key, base, body, bytes);
+}
+
+async function forgetOldDeletions(env: Env, account: Account): Promise<void> {
+  await env.DB.prepare(
+    `DELETE FROM docs WHERE rowid IN (
+       SELECT rowid FROM docs WHERE account_id = ? AND body IS NULL ORDER BY updated_at LIMIT ?)`
+  )
+    .bind(account.id, FORGET_AT_ONCE)
+    .run();
 }

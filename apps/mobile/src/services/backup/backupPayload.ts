@@ -21,7 +21,9 @@ import {
   type UserProfileData,
 } from '../../features/profile/profileStore';
 import { normalizePersistedDownloads, type DownloadRecord } from '../library/downloadsStore';
+import { albumsOf, artistsOf, playlistsOf, tracksOf } from '../library/libraryItems';
 import type { LocalPlaylist, PlayStat } from '../library/libraryStore';
+import { sanitizeLyrics } from '../lyrics/lyricsStore';
 import type { NotificationPreference } from '../../features/preferences/preferencesStore';
 import type {
   AppNotification,
@@ -48,6 +50,7 @@ export const BACKUP_EXCLUDED_STORAGE_KEYS = [
   'sinc.lock.pin',
   'sinc.lock.attempts',
   'sinc.lock.lockoutUntil',
+  'sinc.lock.wait',
   STORAGE_KEYS.LYRICS_SOURCES,
 ] as const;
 
@@ -180,10 +183,6 @@ function pickStringArray(value: unknown): string[] {
     : [];
 }
 
-function pickArray<T>(value: unknown): T[] {
-  return Array.isArray(value) ? (value as T[]) : [];
-}
-
 function pickNumberRecord(value: unknown): Record<string, number> {
   if (!isRecord(value)) return {};
   const result: Record<string, number> = {};
@@ -309,7 +308,8 @@ function normalizeLyrics(raw: unknown): BackupLyrics {
   const cache: Record<string, TrackLyrics> = {};
   if (isRecord(source.cache)) {
     for (const [key, value] of Object.entries(source.cache)) {
-      if (safeKey(key) && isRecord(value)) cache[key] = value as unknown as TrackLyrics;
+      const lyrics = safeKey(key) ? sanitizeLyrics(value, key) : null;
+      if (lyrics) cache[key] = lyrics;
     }
   }
   return {
@@ -338,7 +338,7 @@ function normalizePersonalization(raw: unknown): BackupPersonalization {
     source.discoveryMode === 'exploration'
       ? source.discoveryMode
       : 'balanced';
-  const events = pickArray<unknown>(source.events).filter(
+  const events = (Array.isArray(source.events) ? (source.events as unknown[]) : []).filter(
     (event): event is ListeningEvent =>
       isRecord(event) &&
       typeof event.id === 'string' &&
@@ -488,11 +488,11 @@ export function normalizeBackupPayload(raw: unknown): SincBackupPayload | null {
     createdAt,
     profile: normalizeProfile(raw.profile),
     customAvatar: normalizeCustomAvatar(raw.customAvatar),
-    favoriteTracks: pickArray<CanonicalTrack>(raw.favoriteTracks),
-    recentlyPlayed: pickArray<CanonicalTrack>(raw.recentlyPlayed),
-    followedArtists: pickArray<CanonicalArtist>(raw.followedArtists),
-    followedAlbums: pickArray<CanonicalAlbum>(raw.followedAlbums),
-    playlists: pickArray<LocalPlaylist>(raw.playlists),
+    favoriteTracks: tracksOf(raw.favoriteTracks),
+    recentlyPlayed: tracksOf(raw.recentlyPlayed),
+    followedArtists: artistsOf(raw.followedArtists),
+    followedAlbums: albumsOf(raw.followedAlbums),
+    playlists: playlistsOf(raw.playlists),
     recentlyPlayedPlaylistIds: pickStringArray(raw.recentlyPlayedPlaylistIds),
     playStats: pickPlayStats(raw.playStats),
     skipStats: pickNumberRecord(raw.skipStats),

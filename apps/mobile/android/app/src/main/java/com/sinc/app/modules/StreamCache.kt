@@ -54,6 +54,16 @@ object StreamCache {
     }
   }
 
+  fun size(context: Context): Long = get(context).cacheSpace
+
+  /** Returns the freed bytes. A song that is playing goes on from the network. */
+  fun clear(context: Context): Long {
+    val stored = get(context)
+    val before = stored.cacheSpace
+    for (key in stored.keys.toList()) stored.removeResource(key)
+    return (before - stored.cacheSpace).coerceAtLeast(0L)
+  }
+
   /** Plain upstream (network + local file/content sources), no caching. */
   fun localDataSourceFactory(context: Context): DefaultDataSource.Factory =
     localFactory ?: synchronized(lock) {

@@ -407,6 +407,8 @@ export interface StorageStatsResult {
   usedBytes: number;
   sincBytes: number;
   songCount: number;
+  /** What "Clear temporary files" can free. */
+  temporaryBytes: number;
 }
 
 export interface CacheClearResult {
@@ -440,17 +442,15 @@ export interface BackupSavePickerResult {
   sizeBytes: number;
 }
 
-export interface CustomAvatarReadResult {
-  base64: string;
-  mimeType?: string;
-  fileName?: string;
-  sizeBytes?: number;
-}
-
 export interface NativeBackupModule {
   available(): boolean;
-  saveBackup(jsonString: string): Promise<BackupSaveResult>;
-  readBackup(): Promise<BackupReadResult>;
+  /**
+   * Replaces the main copy. The others follow with `everyCopy`, or once a day,
+   * so they can stand in when a newer one is damaged. Rejects BACKUP_TOO_LARGE.
+   */
+  saveBackup(jsonString: string, everyCopy: boolean): Promise<BackupSaveResult>;
+  /** The existing copies in order, newest first. A too large one has no data. */
+  readBackup(copy: number): Promise<BackupReadResult>;
   scanDownloadedFiles(): Promise<ScannedAudioFile[]>;
   getStorageStats(): Promise<StorageStatsResult>;
   clearDownloadCache(): Promise<CacheClearResult>;
@@ -463,8 +463,6 @@ export interface NativeBackupModule {
   pickBackupFile(): Promise<BackupPickResult>;
   /** SAF fallback: saves the backup through Android's document picker. */
   saveBackupWithPicker(jsonString: string): Promise<BackupSavePickerResult>;
-  /** Reads custom profile avatar bytes from app-private storage as base64. */
-  readCustomAvatar(): Promise<CustomAvatarReadResult | null>;
   /** The profile photo as a small JPEG, base64. Missing where photos are not stored. */
   readAvatarThumbnail?(maxSize: number): Promise<string | null>;
   /** Writes backed-up avatar bytes into app-private storage and returns its file URI. */

@@ -13,7 +13,8 @@ import {
   useProfileStore,
   type UserProfileData,
 } from '../../features/profile/profileStore';
-import { useLibraryStore, type LocalPlaylist } from '../library/libraryStore';
+import { albumsOf, artistsOf, playlistOf, tracksOf } from '../library/libraryItems';
+import { useLibraryStore } from '../library/libraryStore';
 import { withPersonalizationSyncSuppressed } from '../local/personalizationStore';
 import { nativeBridge } from '../native';
 import { hashText } from './hashText';
@@ -63,30 +64,6 @@ function parse(body: string): Json {
   const value: unknown = JSON.parse(body);
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Bad document');
   return value as Json;
-}
-
-function list<T>(value: unknown, valid: (item: Json) => boolean): T[] {
-  return (Array.isArray(value) ? value : []).filter(
-    (item): item is T => Boolean(item) && typeof item === 'object' && valid(item as Json)
-  );
-}
-
-const isTrack = (item: Json) =>
-  typeof item.id === 'string' && typeof item.title === 'string' && Array.isArray(item.artists);
-const isArtist = (item: Json) => typeof item.id === 'string' && typeof item.name === 'string';
-const isAlbum = (item: Json) =>
-  typeof item.id === 'string' && typeof item.title === 'string' && Boolean(item.artist);
-
-/** A song from an old library may lack its ids. Dropping it would delete it from the account. */
-const tracksOf = (value: unknown) =>
-  list<CanonicalTrack>(value, isTrack).map((track) =>
-    track.providerIds ? track : { ...track, providerIds: {} }
-  );
-
-function playlistOf(body: string): LocalPlaylist | null {
-  const raw = parse(body);
-  if (typeof raw.id !== 'string' || typeof raw.name !== 'string') return null;
-  return { ...(raw as unknown as LocalPlaylist), tracks: tracksOf(raw.tracks) };
 }
 
 /** Everything in `first`, then what only `second` has. */
@@ -234,8 +211,8 @@ async function writeDoc(key: string, body: string): Promise<void> {
   }
   if (key === 'follows') {
     const raw = parse(body);
-    const followedArtists = list<CanonicalArtist>(raw.artists, isArtist);
-    const followedAlbums = list<CanonicalAlbum>(raw.albums, isAlbum);
+    const followedArtists = artistsOf(raw.artists);
+    const followedAlbums = albumsOf(raw.albums);
     return setLibrary({
       followedArtists,
       followedAlbums,
@@ -243,7 +220,7 @@ async function writeDoc(key: string, body: string): Promise<void> {
       followedAlbumIds: idsOf(followedAlbums),
     });
   }
-  const next = playlistOf(body);
+  const next = playlistOf(parse(body));
   if (!next || playlistKey(next.id) !== key) return;
   next.tracks = known(next.tracks);
   const { playlists } = useLibraryStore.getState();
@@ -312,18 +289,12 @@ export const accountDocs: SyncDocs = {
     }
     if (key === 'follows') {
       return JSON.stringify({
-        artists: union(
-          list<CanonicalArtist>(mine.artists, isArtist),
-          list<CanonicalArtist>(theirs.artists, isArtist)
-        ),
-        albums: union(
-          list<CanonicalAlbum>(mine.albums, isAlbum),
-          list<CanonicalAlbum>(theirs.albums, isAlbum)
-        ),
+        artists: union(artistsOf(mine.artists), artistsOf(theirs.artists)),
+        albums: union(albumsOf(mine.albums), albumsOf(theirs.albums)),
       });
     }
-    const a = playlistOf(local);
-    const b = playlistOf(remote);
+    const a = playlistOf(parse(local));
+    const b = playlistOf(parse(remote));
     if (!a || !b) return a ? local : remote;
     const [newer, older] = a.updatedAt >= b.updatedAt ? [a, b] : [b, a];
     return JSON.stringify({ ...older, ...newer, tracks: union(newer.tracks, older.tracks) });

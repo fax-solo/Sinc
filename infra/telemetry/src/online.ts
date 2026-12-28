@@ -122,13 +122,27 @@ export async function blockAccount(
   if (statements.length > 0) await installs.batch(statements);
 }
 
-export async function deleteAccount(online: D1Database, id: string): Promise<void> {
+export async function deleteAccount(
+  online: D1Database,
+  installs: D1Database,
+  id: string
+): Promise<void> {
+  const account = await online
+    .prepare('SELECT username FROM accounts WHERE id = ?')
+    .bind(id)
+    .first<{ username: string }>();
   await online.batch([
     ...['docs', 'links', 'sessions', 'email_codes'].map((table) =>
       online.prepare(`DELETE FROM ${table} WHERE account_id = ?`).bind(id)
     ),
     online.prepare('DELETE FROM accounts WHERE id = ?').bind(id),
   ]);
+  if (account) {
+    await installs
+      .prepare('UPDATE installs SET username = NULL WHERE username = ? COLLATE NOCASE')
+      .bind(account.username)
+      .run();
+  }
 }
 
 export async function deleteLink(online: D1Database, id: string): Promise<void> {

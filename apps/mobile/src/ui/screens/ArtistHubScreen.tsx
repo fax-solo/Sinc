@@ -38,9 +38,10 @@ import { queueTracksForDownload } from '../../services/library/downloadQueue';
 import { selectCurrentTrack } from '../../services/player/playerStore';
 import { playerService } from '../../services/player/PlayerService';
 import { openSongMenu } from '../songMenu/songMenuStore';
+import { safeExternalUrl } from '../../utils/externalUrl';
 import { shareEntity } from '../../utils/share';
 import { shuffled } from '../../services/local/affinity';
-import { openSpotifyUrl } from '../../services/providers/spotifyUrl';
+import { openSpotifyUrl, parseSpotifyUrl } from '../../services/providers/spotifyUrl';
 import { videoAsTrack, type ArtistVideo } from '../../services/providers/ytmusicArtist';
 import { useTrackSelection } from '../selection/useTrackSelection';
 import { TrackSelectionFooter } from '../selection/TrackSelectionFooter';
@@ -200,13 +201,16 @@ export function ArtistHubScreen({ route, navigation }: Props) {
   };
 
   const openLink = (url?: string) => {
-    if (!url) return;
+    // These come from open databases that anyone can edit.
+    const safe = safeExternalUrl(url);
     setMoreOpen(false);
-    if (url.includes('open.spotify.com')) {
-      void openSpotifyUrl(url);
-    } else {
-      void Linking.openURL(url);
+    if (!safe) {
+      if (url) toast('Could not open this link', 'error');
+      return;
     }
+    const failed = () => toast('Could not open this link', 'error');
+    if (parseSpotifyUrl(safe)) void openSpotifyUrl(safe);
+    else Linking.openURL(safe).catch(failed);
   };
 
   if (query.isLoading && !detail) {
