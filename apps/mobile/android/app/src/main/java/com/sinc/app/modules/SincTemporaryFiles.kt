@@ -14,10 +14,15 @@ internal object SincTemporaryFiles {
     fun filesIn(dir: File) = dir.listFiles()?.filter { it.isFile } ?: emptyList()
     fun List<File>.idleFor(ms: Long) = filter { now - it.lastModified() > ms }
     val unfinished =
-      listOf(File(filesDir, "sinc_downloads"), File(filesDir, "sinc_yt"), cacheDir)
+      listOf(
+        File(filesDir, "sinc_downloads"),
+        File(filesDir, "sinc_yt"),
+        File(cacheDir, "updates"),
+        cacheDir,
+      )
         .flatMap(::filesIn)
         .filter { file -> UNFINISHED.any { file.name.endsWith(it) } }
-    val made = listOf("updates", "canvas-recent").flatMap { filesIn(File(cacheDir, it)) }
+    val made = listOf("updates", "canvas-recent").flatMap { filesIn(File(cacheDir, it)) } - unfinished
     return unfinished.idleFor(PAUSED_MS) + made.idleFor(IDLE_MS)
   }
 

@@ -89,22 +89,27 @@ export function NotificationsScreen() {
               subtitle={unread > 0 ? `${unread} unread` : 'You’re all caught up'}
               onBack={() => navigation.goBack()}
               right={
-                notifications.length > 0 ? (
-                  <>
-                    {unread > 0 ? (
-                      <GlassButton
-                        icon="checkmark-done"
-                        label="Mark all as read"
-                        onPress={markAllRead}
-                      />
-                    ) : null}
+                <>
+                  {unread > 0 ? (
+                    <GlassButton
+                      icon="checkmark-done"
+                      label="Mark all as read"
+                      onPress={markAllRead}
+                    />
+                  ) : null}
+                  {notifications.length > 0 ? (
                     <GlassButton
                       icon="trash-outline"
                       label="Clear notifications"
                       onPress={() => setClearOpen(true)}
                     />
-                  </>
-                ) : null
+                  ) : null}
+                  <GlassButton
+                    icon="options-outline"
+                    label="Notification settings"
+                    onPress={() => navigation.navigate('NotificationSettings')}
+                  />
+                </>
               }
             />
           </View>

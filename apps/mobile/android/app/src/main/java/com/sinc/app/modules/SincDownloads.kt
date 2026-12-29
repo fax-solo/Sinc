@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -246,6 +247,19 @@ internal class AttemptOwnership {
     }
 }
 
+/** What the card says while no transfer runs. */
+internal fun downloadsLeftText(left: Int, state: String, stopped: Boolean): String {
+  val why = when {
+    state == SincDownloads.QUEUE_OFFLINE -> "Waiting for internet"
+    state == SincDownloads.QUEUE_WIFI -> "Waiting for Wi-Fi"
+    stopped -> "Open Sinc to continue"
+    state == SincDownloads.QUEUE_RETRYING -> "Trying again soon"
+    left > 0 -> "Getting the next song ready"
+    else -> "Preparing download…"
+  }
+  return if (left > 0) "$why · $left ${if (left == 1) "song" else "songs"} left" else why
+}
+
 /**
  * Shared registry + ongoing notification for active downloads (both the native
  * HTTP downloader and the on-device yt-dlp engine). Owns each job's process /
@@ -263,10 +277,20 @@ object SincDownloads {
   const val CHANNEL_ID = "sinc_downloads"
   const val RESULTS_CHANNEL_ID = "sinc_download_results"
   const val NOTIF_ID = 94000
+  /** Songs that wait while nothing runs, for example without internet. */
+  private const val WAITING_ID = 94001
+  private const val RESULT_ID = 94002
+  /** Results are told apart by this and their key, also after a restart. */
+  private const val RESULT_TAG = "download-result:"
 
   const val OUTCOME_COMPLETED = "completed"
   const val OUTCOME_FAILED = "failed"
   const val OUTCOME_CANCELLED = "cancelled"
+
+  const val QUEUE_RUNNING = "running"
+  const val QUEUE_RETRYING = "retrying"
+  const val QUEUE_OFFLINE = "offline"
+  const val QUEUE_WIFI = "wifi"
 
   private const val PREFS = "sinc_download_notifications"
   private const val KEY_IDS = "progress_ids"
@@ -297,7 +321,6 @@ object SincDownloads {
   private val indeterminate = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
   private val bytesDone = ConcurrentHashMap<String, Long>()
   private val bytesTotal = ConcurrentHashMap<String, Long>()
-  private val serviceStarted = AtomicBoolean(false)
   private val nextOrder = AtomicInteger(0)
   private val ownership = AttemptOwnership()
   /**
@@ -310,11 +333,24 @@ object SincDownloads {
   private fun finalizationLock(jobId: String): Any =
     finalizationLocks.computeIfAbsent(jobId) { Any() }
 
-  /** Notification ids, allocated per job attempt so retries never collide. */
+  /** Cards of all jobs but the one the service shows. */
   private val progressNotifIds = ConcurrentHashMap<String, Int>()
-  private val resultNotifIds = ConcurrentHashMap<String, Int>()
   private val nextProgressNotifId = AtomicInteger(95000)
-  private val nextResultNotifId = AtomicInteger(1_000_000)
+  /** What each card says now, so that only a card with news is posted again. */
+  private val shownCards = ConcurrentHashMap<Int, String>()
+  @Volatile private var refreshedAt = 0L
+  private val refreshPlanned = AtomicBoolean(false)
+
+  /** Android was asked for the service and has not started it yet. */
+  @Volatile private var serviceRequested = false
+
+  /** Resume was pressed on the card; the app starts the transfer in a moment. */
+  private val resuming = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+  /** Songs the app still wants, or -1 while it has not said so; see [setQueue]. */
+  @Volatile private var queueLeft = -1
+  @Volatile private var queueState = QUEUE_RUNNING
+  /** Counted in [queueLeft], so a card that calls them paused would be wrong. */
+  @Volatile private var queueWaiting: Set<String> = emptySet()
 
   /** Artwork is prefetched once per URL for the notification's large icon. */
   private val artworkCache = ConcurrentHashMap<String, Bitmap>()
@@ -339,7 +375,7 @@ object SincDownloads {
       val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
       val stale = prefs.getStringSet(KEY_IDS, null) ?: emptySet()
       val nm = NotificationManagerCompat.from(ctx)
-      (stale + NOTIF_ID.toString()).forEach { raw ->
+      (stale + NOTIF_ID.toString() + WAITING_ID.toString()).forEach { raw ->
         raw.toIntOrNull()?.let { id ->
           try {
             nm.cancel(id)
@@ -353,19 +389,13 @@ object SincDownloads {
 
   private fun persistProgressIds() {
     val ctx = react ?: return
-    val ids = progressNotifIds.values.toSet() + NOTIF_ID
+    val ids = progressNotifIds.values.toSet()
     if (ids == persistedIds) return
     persistedIds = ids
     ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
       .edit()
       .putStringSet(KEY_IDS, ids.mapTo(HashSet()) { it.toString() })
       .apply()
-  }
-
-  private fun clearPersistedIds() {
-    persistedIds = emptySet()
-    val ctx = react ?: return
-    ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_IDS).apply()
   }
 
   fun begin(
@@ -410,11 +440,10 @@ object SincDownloads {
     indeterminate.remove(jobId)
     bytesDone.remove(jobId)
     bytesTotal.remove(jobId)
-    // A retry reuses the job id: the previous result card must not linger
-    // beside the new progress card (it still gets the same id back on end).
-    cancelNotification(resultNotifIds[jobId])
+    resuming.remove(jobId)
+    // What the last try came to is no longer true.
+    cancelResult(jobId)
     loadArtwork(artworkUrl)
-    mainHandler.removeCallbacks(serviceStopRunnable)
     ensureServiceRunning()
     refresh()
     return generation
@@ -428,7 +457,7 @@ object SincDownloads {
     if (!active.containsKey(jobId)) return
     indeterminate.remove(jobId)
     progress[jobId] = percent.coerceIn(0, 99)
-    refresh()
+    refreshProgress()
   }
 
   /** HTTP transfers know real byte counts; yt-dlp only some of the time. */
@@ -440,14 +469,14 @@ object SincDownloads {
     }
     if (bytesDownloaded > 0) bytesDone[jobId] = bytesDownloaded else bytesDone.remove(jobId)
     if (totalBytes > 0) bytesTotal[jobId] = totalBytes else bytesTotal.remove(jobId)
-    refresh()
+    refreshProgress()
   }
 
   /** The transfer is running but the server did not provide a total size. */
   fun updateUnknown(jobId: String) {
     if (!active.containsKey(jobId)) return
     indeterminate.add(jobId)
-    refresh()
+    refreshProgress()
   }
 
   fun attachKill(jobId: String, kill: () -> Unit) {
@@ -511,7 +540,6 @@ object SincDownloads {
     } catch (_: Exception) {
     }
     cancelNotification(progressNotifIds.remove(jobId))
-    postResult(jobId, claimed, OUTCOME_CANCELLED)
     postAction(jobId, "cancelled")
     refresh()
   }
@@ -551,22 +579,19 @@ object SincDownloads {
     refresh()
   }
 
+  /** The job stays paused until the app starts the transfer again with begin(). */
   fun resume(jobId: String) {
-    val generation = ownership.transfer(jobId) {
-      val job = paused.remove(jobId) ?: return@transfer false
-      progress[jobId] = progress[jobId] ?: 0
-      stages.remove(jobId)
-      active[jobId] = job.copy(kill = {})
-      true
-    } ?: return
-    if (ownership.isCurrent(jobId, generation)) postAction(jobId, "resume")
+    if (!paused.containsKey(jobId) || !resuming.add(jobId)) return
+    // Android allows this start only right after the button was pressed.
+    ensureServiceRunning()
+    postAction(jobId, "resume")
     refresh()
   }
 
   /**
-   * Called when a transfer genuinely ends. Posts a result card for the real
-   * outcome ("completed", "failed", "cancelled") unless the end was caused by
-   * a pause (a pause keeps the job resumable and must not look like a failure).
+   * Called when an attempt ends. That is not the end of the download: the app
+   * may try again or wait for internet, so only the app announces results
+   * (see [showResult]).
    */
   fun end(
     jobId: String,
@@ -577,13 +602,8 @@ object SincDownloads {
     // A superseded native attempt settles asynchronously after its retry has
     // already begun. Validation and removal share AttemptOwnership's lock, so
     // there is no check-then-remove window in which a new begin() can slip in.
-    var wasActive = false
-    var wasPaused = false
-    var job: Job? = null
     val claimed = ownership.end(jobId, generation) {
-      wasActive = active.containsKey(jobId)
-      wasPaused = paused.containsKey(jobId)
-      job = active.remove(jobId) ?: paused.remove(jobId)
+      active.remove(jobId)
       paused.remove(jobId)
       progress.remove(jobId)
       stages.remove(jobId)
@@ -593,11 +613,7 @@ object SincDownloads {
     }
     if (!claimed) return false
     cancelNotification(progressNotifIds.remove(jobId))
-    // The transport aborts when the user pauses, so the module reports a
-    // cancellation; that is not a user-visible result.
-    val pauseAbort = outcome == OUTCOME_CANCELLED && wasPaused && !wasActive
-    val ended = job
-    if (ended != null && !pauseAbort) postResult(jobId, ended, outcome, message)
+    if (outcome == OUTCOME_FAILED) Log.w(LOG_TAG, "attempt failed jobId=$jobId: $message")
     refresh()
     return true
   }
@@ -1117,7 +1133,9 @@ object SincDownloads {
 
   fun isActive(jobId: String): Boolean = active.containsKey(jobId) || paused.containsKey(jobId)
 
-  fun count(): Int = active.size + paused.size
+  /** A paused job needs no service: nothing happens until someone resumes it. */
+  fun needsService(): Boolean =
+    active.isNotEmpty() || resuming.isNotEmpty() || (queueLeft > 0 && !queueIsOffline())
 
   private fun postAction(jobId: String, action: String) {
     emit(
@@ -1210,6 +1228,7 @@ object SincDownloads {
       } else {
         ctx.startService(intent)
       }
+      serviceRequested = true
     } catch (e: Exception) {
       // Android 12+ denies foreground-service starts while the app is in the
       // background (and Samsung battery management pauses them more eagerly).
@@ -1221,57 +1240,87 @@ object SincDownloads {
         "foreground service denied (${e.message}); download runs without background protection"
       )
     }
-    serviceStarted.set(true)
   }
 
-  private val serviceStopRunnable = Runnable {
-    synchronized(this) {
-      if (count() == 0 && serviceStarted.get()) {
-        val ctx = react ?: return@Runnable
-        serviceStarted.set(false)
-        cancelNotification(NOTIF_ID)
-        clearPersistedIds()
-        try {
-          ctx.stopService(Intent(ctx, SincDownloadService::class.java))
-        } catch (_: Exception) {
-        }
-      }
+  /**
+   * What the app still has to do, told by its download list. [left] counts the
+   * songs that are neither finished nor paused by the user; [state] says why
+   * none may run, and [waiting] which of them wait for a connection.
+   */
+  @Synchronized
+  fun setQueue(left: Int, state: String, waiting: Set<String>) {
+    val stoodStill = queueLeft <= 0 || queueIsOffline()
+    queueLeft = left
+    queueState = state
+    queueWaiting = waiting
+    resuming.removeAll(waiting)
+    // Finding a song takes a while too, and the app may be left meanwhile.
+    if (stoodStill && left > 0 && !queueIsOffline()) ensureServiceRunning()
+    refresh()
+  }
+
+  private fun queueIsOffline() = queueState == QUEUE_OFFLINE || queueState == QUEUE_WIFI
+
+  private val giveUpWaiting = Runnable {
+    if (active.isEmpty()) {
+      stopService()
+      // A paused card gets its Resume button back once the service is gone.
+      if (resuming.isNotEmpty()) mainHandler.postDelayed(plannedRefresh, 1_000)
+      resuming.clear()
     }
   }
 
-  fun scheduleStopServiceIfIdle(delayMs: Long = 10_000L) {
-    mainHandler.removeCallbacks(serviceStopRunnable)
-    if (count() == 0 && serviceStarted.get()) {
-      mainHandler.postDelayed(serviceStopRunnable, delayMs)
+  /** No transfer runs. The next one is protected only if the service is still there. */
+  private fun settleService(ctx: Context) {
+    mainHandler.removeCallbacks(giveUpWaiting)
+    if (queueLeft == 0 && resuming.isEmpty()) {
+      stopService()
+      return
     }
+    if (!SincDownloadService.isRunning()) {
+      if (!serviceRequested) showWaiting(ctx)
+      return
+    }
+    cancelNotification(WAITING_ID)
+    postCard(ctx, NOTIF_ID, waitingText()) { buildWaiting(ctx, ongoing = true) }
+    val patience = when {
+      resuming.isNotEmpty() -> 30_000L
+      queueLeft < 0 || queueIsOffline() -> 10_000L
+      // The longest pause between two tries, and time to look a song up.
+      else -> 200_000L
+    }
+    mainHandler.postDelayed(giveUpWaiting, patience)
   }
 
-  fun stopServiceIfIdle() {
-    mainHandler.removeCallbacks(serviceStopRunnable)
-    if (!serviceStarted.get()) return
+  fun serviceStarted() {
+    serviceRequested = false
+  }
+
+  private fun stopService() {
     val ctx = react ?: return
-    if (count() == 0) {
-      serviceStarted.set(false)
-      cancelNotification(NOTIF_ID)
-      clearPersistedIds()
-      try {
-        ctx.stopService(Intent(ctx, SincDownloadService::class.java))
-      } catch (_: Exception) {
-      }
+    SincDownloadService.stop()
+    cancelNotification(NOTIF_ID)
+    showWaiting(ctx)
+  }
+
+  /** The songs that wait without a service, or no card when there are none. */
+  private fun showWaiting(ctx: Context) {
+    if (queueLeft > 0 && SincUpdateAlerts.downloadsWanted(ctx)) {
+      val text = waitingText(stopped = true)
+      postCard(ctx, WAITING_ID, text) { buildWaiting(ctx, ongoing = false, text = text) }
+    } else {
+      cancelNotification(WAITING_ID)
     }
   }
 
   // ---------------------------------------------------------------------
   // Notifications
   //
-  // Two kinds, deliberately split:
-  //  - the foreground notification (NOTIF_ID, bound to SincDownloadService)
-  //    is also the primary job's card, so a single download produces exactly
-  //    one card — never a summary plus a duplicate progress card. Concurrent
-  //    jobs get their own card (95000+);
-  //  - one result card per job (1,000,000+) on a separate results channel for
-  //    completed / failed / cancelled, so a finished download does not
-  //    overwrite the next transfer's progress.
+  // - NOTIF_ID, bound to SincDownloadService, is the card of the first running
+  //   job, or says what the service waits for. Android requires this one.
+  // - Other running jobs, and paused ones, have a card of their own (95000+).
+  // - WAITING_ID counts the songs left when nothing runs and no service does.
+  // - Results come from the app, one for each song or each batch of songs.
   // ---------------------------------------------------------------------
 
   private data class JobView(
@@ -1322,7 +1371,7 @@ object SincDownloads {
           "Download results",
           NotificationManager.IMPORTANCE_LOW,
         ).apply {
-          description = "Completed, failed and cancelled Sinc downloads"
+          description = "Finished and failed Sinc downloads"
           setShowBadge(false)
         }
       )
@@ -1331,13 +1380,27 @@ object SincDownloads {
 
   /** The foreground notification the service is bound to (works before RN is up). */
   fun buildNotification(context: Context): Notification =
-    buildPrimary(context, orderedJobs().firstOrNull())
+    orderedJobs().firstOrNull { !it.paused }?.let { buildProgress(context, it) }
+      ?: buildWaiting(context, ongoing = true)
+
+  /** Android drops updates of an app that sends more than about five a second. */
+  private fun refreshProgress() {
+    val pause = maxOf(1_000L, active.size * 250L)
+    val wait = refreshedAt + pause - SystemClock.elapsedRealtime()
+    if (wait <= 0) refresh()
+    else if (refreshPlanned.compareAndSet(false, true)) mainHandler.postDelayed(plannedRefresh, wait)
+  }
+
+  private val plannedRefresh = Runnable { refresh() }
 
   @Synchronized
   fun refresh() {
     val ctx = react ?: return
+    refreshPlanned.set(false)
+    mainHandler.removeCallbacks(plannedRefresh)
+    refreshedAt = SystemClock.elapsedRealtime()
     val jobs = orderedJobs()
-    val primaryId = jobs.firstOrNull()?.jobId
+    val primaryId = jobs.firstOrNull { !it.paused }?.jobId
     val live = jobs.mapTo(HashSet()) { it.jobId }
     // Cancel cards whose job vanished without an end() (defensive; end/cancel
     // normally remove their own card).
@@ -1347,27 +1410,45 @@ object SincDownloads {
         progressNotifIds.remove(jobId)
       }
     }
+    val showOthers = SincUpdateAlerts.downloadsWanted(ctx)
     jobs.forEach { job ->
       if (job.jobId == primaryId) {
         // The primary job owns the stable foreground id. If it was secondary
         // before (the previous primary ended), drop its second card first.
         cancelNotification(progressNotifIds.remove(job.jobId))
-        notifySafe(ctx, NOTIF_ID, buildProgress(ctx, job))
-      } else {
+        postCard(ctx, NOTIF_ID, wording(job)) { buildProgress(ctx, job) }
+      } else if (showOthers && !(job.paused && job.jobId in queueWaiting)) {
         val id =
           progressNotifIds.computeIfAbsent(job.jobId) { nextProgressNotifId.getAndIncrement() }
-        notifySafe(ctx, id, buildProgress(ctx, job))
+        postCard(ctx, id, wording(job)) { buildProgress(ctx, job) }
+      } else {
+        cancelNotification(progressNotifIds.remove(job.jobId))
       }
     }
-    if (jobs.isEmpty()) {
-      // Grace period before tearing down the foreground service so consecutive
-      // queued tasks do not cause service churn or notification flickering.
-      scheduleStopServiceIfIdle(10_000L)
+    persistProgressIds()
+    if (primaryId == null) {
+      settleService(ctx)
     } else {
-      mainHandler.removeCallbacks(serviceStopRunnable)
-      persistProgressIds()
+      mainHandler.removeCallbacks(giveUpWaiting)
+      cancelNotification(WAITING_ID)
     }
   }
+
+  private fun postCard(ctx: Context, id: Int, wording: String, build: () -> Notification) {
+    if (shownCards.put(id, wording) == wording) return
+    notifySafe(ctx, id, build())
+  }
+
+  /** Everything a card shows, to notice when it changed. */
+  private fun wording(job: JobView): String =
+    listOf(
+      job.jobId,
+      job.title,
+      progressText(job),
+      job.pct,
+      job.paused,
+      job.artworkUrl?.let { artworkCache.containsKey(it) },
+    ).joinToString("|")
 
   private fun notifySafe(ctx: Context, id: Int, notification: Notification) {
     try {
@@ -1380,22 +1461,48 @@ object SincDownloads {
   private fun cancelNotification(id: Int?) {
     val ctx = react ?: return
     if (id == null) return
+    shownCards.remove(id)
     try {
       NotificationManagerCompat.from(ctx).cancel(id)
     } catch (_: SecurityException) {
     }
   }
 
-  private fun postResult(
-    jobId: String,
-    job: Job,
-    outcome: String,
-    message: String? = null,
+  /**
+   * How a download, or a batch of them, really ended. [key] is the job id of a
+   * single song, so that another try takes this card away.
+   */
+  fun showResult(
+    ctx: Context,
+    key: String,
+    title: String,
+    text: String,
+    artist: String?,
+    artworkUrl: String?,
   ) {
+    ensureChannel(ctx)
+    val notification = NotificationCompat.Builder(ctx, RESULTS_CHANNEL_ID)
+      .setContentTitle(title)
+      .setContentText(text)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+      .setSubText(artist)
+      .setLargeIcon(artworkUrl?.let { artworkCache[it.trim()] })
+      .setSmallIcon(R.drawable.ic_sinc_notification)
+      .setContentIntent(openDownloadsIntent(ctx))
+      .setAutoCancel(true)
+      .setCategory(NotificationCompat.CATEGORY_STATUS)
+      .setPriority(NotificationCompat.PRIORITY_LOW)
+      .build()
+    try {
+      NotificationManagerCompat.from(ctx).notify(RESULT_TAG + key, RESULT_ID, notification)
+    } catch (_: SecurityException) {
+      // Notifications are off; the app shows the result as well.
+    }
+  }
+
+  private fun cancelResult(jobId: String) {
     val ctx = react ?: return
-    val id = resultNotifIds.computeIfAbsent(jobId) { nextResultNotifId.getAndIncrement() }
-    loadArtwork(job.artworkUrl)
-    notifySafe(ctx, id, buildResult(ctx, job, outcome, message))
+    NotificationManagerCompat.from(ctx).cancel(RESULT_TAG + jobId, RESULT_ID)
   }
 
   private fun buildProgress(context: Context, job: JobView): Notification {
@@ -1407,65 +1514,60 @@ object SincDownloads {
       .setLargeIcon(job.artworkUrl?.let { artworkCache[it] })
       .setSmallIcon(R.drawable.ic_sinc_notification)
       .setContentIntent(openDownloadsIntent(context))
-      .setOngoing(true)
+      .setOngoing(!job.paused)
       .setOnlyAlertOnce(true)
       .setShowWhen(false)
       .setCategory(NotificationCompat.CATEGORY_PROGRESS)
       .setPriority(NotificationCompat.PRIORITY_LOW)
-      .setProgress(
-        100,
-        if (job.paused) 0 else job.pct,
-        job.paused || job.indeterminate || job.stage != null,
-      )
-    addActions(builder, context, job.jobId)
+    if (!job.paused) {
+      builder.setProgress(100, job.pct, job.indeterminate || job.stage != null)
+    }
+    addActions(builder, context, job)
     return builder.build()
   }
 
-  /** Foreground card: the primary job, or a placeholder during service start. */
-  private fun buildPrimary(context: Context, job: JobView?): Notification {
-    if (job != null) return buildProgress(context, job)
+  /** No transfer runs right now: how many songs are left, and why they wait. */
+  private fun buildWaiting(
+    context: Context,
+    ongoing: Boolean,
+    text: String = waitingText(),
+  ): Notification {
     ensureChannel(context)
-    return NotificationCompat.Builder(context, CHANNEL_ID)
+    val builder = NotificationCompat.Builder(context, CHANNEL_ID)
       .setContentTitle("Sinc downloads")
-      .setContentText("Preparing download…")
+      .setContentText(text)
       .setSmallIcon(R.drawable.ic_sinc_notification)
       .setContentIntent(openDownloadsIntent(context))
-      .setOngoing(true)
+      .setOngoing(ongoing)
+      .setAutoCancel(!ongoing)
       .setOnlyAlertOnce(true)
       .setShowWhen(false)
       .setCategory(NotificationCompat.CATEGORY_PROGRESS)
       .setPriority(NotificationCompat.PRIORITY_LOW)
-      .setProgress(0, 0, true)
-      .build()
+    if (ongoing && !queueIsOffline()) builder.setProgress(0, 0, true)
+    return builder.build()
   }
 
-  private fun buildResult(
-    context: Context,
-    job: Job,
-    outcome: String,
-    message: String?,
-  ): Notification {
-    ensureChannel(context)
-    val text = when (outcome) {
-      OUTCOME_COMPLETED -> "Download complete · saved to your library"
-      OUTCOME_CANCELLED -> "Download cancelled"
-      else ->
-        if (message.isNullOrBlank()) "Download failed"
-        else "Download failed — ${message.take(160)}"
+  private fun waitingText(stopped: Boolean = false): String =
+    downloadsLeftText(queueLeft, queueState, stopped)
+
+  /** A button was pressed on a card whose download ended together with the app. */
+  fun askToOpen(context: Context, notificationId: Int) {
+    if (react != null) {
+      // Sinc is still there: the download just ended by itself.
+      refresh()
+      return
     }
-    return NotificationCompat.Builder(context, RESULTS_CHANNEL_ID)
-      .setContentTitle(job.title)
-      .setContentText(text)
-      .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-      .setSubText(job.artist)
-      .setLargeIcon(job.artworkUrl?.let { artworkCache[it] })
-      .setSmallIcon(R.drawable.ic_sinc_notification)
-      .setContentIntent(openDownloadsIntent(context))
-      .setAutoCancel(true)
-      .setOnlyAlertOnce(true)
-      .setCategory(NotificationCompat.CATEGORY_STATUS)
-      .setPriority(NotificationCompat.PRIORITY_LOW)
-      .build()
+    val manager = NotificationManagerCompat.from(context)
+    manager.cancel(notificationId)
+    try {
+      manager.notify(
+        WAITING_ID,
+        buildWaiting(context, ongoing = false, text = "Open Sinc to continue this download"),
+      )
+    } catch (_: SecurityException) {
+      // The card had vanished already.
+    }
   }
 
   private fun progressText(job: JobView): String {
@@ -1479,7 +1581,8 @@ object SincDownloads {
     }
     val size = sizeText(job.doneBytes, job.totalBytes)
     return when {
-      job.paused -> "Paused · tap Resume"
+      resuming.contains(job.jobId) -> "Starting again…"
+      job.paused -> "Paused"
       stageText != null -> stageText
       job.indeterminate || (job.pct <= 0 && job.totalBytes <= 0L) ->
         if (job.doneBytes > 0) "Downloading · ${formatBytes(job.doneBytes)}" else "Downloading…"
@@ -1508,7 +1611,8 @@ object SincDownloads {
     return String.format(Locale.US, "%.2f GB", mb / 1024.0)
   }
 
-  private fun addActions(builder: NotificationCompat.Builder, context: Context, jobId: String) {
+  private fun addActions(builder: NotificationCompat.Builder, context: Context, job: JobView) {
+    val jobId = job.jobId
     val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     val action = { action: String, label: String ->
       NotificationCompat.Action.Builder(
@@ -1522,13 +1626,14 @@ object SincDownloads {
           "$jobId:$action".hashCode(),
           Intent(context, DownloadActionReceiver::class.java)
             .setAction(action)
-            .putExtra(EXTRA_JOB, jobId),
+            .putExtra(EXTRA_JOB, jobId)
+            .putExtra(EXTRA_NOTIFICATION, progressNotifIds[jobId] ?: NOTIF_ID),
           flags,
         ),
       ).build()
     }
-    if (paused.containsKey(jobId)) {
-      builder.addAction(action(ACTION_RESUME, "Resume"))
+    if (job.paused) {
+      if (!resuming.contains(jobId)) builder.addAction(action(ACTION_RESUME, "Resume"))
     } else {
       builder.addAction(action(ACTION_PAUSE, "Pause"))
     }
@@ -1612,4 +1717,5 @@ object SincDownloads {
   const val ACTION_PAUSE = "com.sinc.app.DL_PAUSE"
   const val ACTION_RESUME = "com.sinc.app.DL_RESUME"
   const val EXTRA_JOB = "extra_job"
+  const val EXTRA_NOTIFICATION = "extra_notification"
 }

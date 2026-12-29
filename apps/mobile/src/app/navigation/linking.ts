@@ -29,6 +29,8 @@ export const linking: LinkingOptions<RootStackParamList> = {
       // player session and never starts playback itself.
       Lyrics: 'lyrics',
       Downloads: 'downloads',
+      // The page with the update, for the notification about a new release.
+      About: 'updates',
     },
   },
 };

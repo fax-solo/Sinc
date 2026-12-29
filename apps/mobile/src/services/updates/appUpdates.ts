@@ -7,7 +7,10 @@
  */
 import { config } from '../../app/config';
 
-export const APP_VERSION = '0.6.1';
+export const APP_VERSION = '0.6.2';
+
+/** Also read by the phone's daily check (SincUpdateAlerts.kt). */
+export const latestReleaseUrl = `https://api.github.com/repos/${config.githubRepo}/releases/latest`;
 
 /** Compares dotted numeric versions. Returns true when a is older than b. */
 export function isVersionOlder(a: string, b: string): boolean {
@@ -27,7 +30,7 @@ interface GitHubReleasePayload {
   name: string | null;
   body: string | null;
   published_at: string | null;
-  assets: Array<{ name: string; browser_download_url: string }>;
+  assets: Array<{ name: string; browser_download_url: string; size?: number }>;
 }
 
 export interface LatestRelease {
@@ -36,6 +39,8 @@ export interface LatestRelease {
   apkUrl: string;
   /** Expected SHA-256 of the APK, published alongside it as a `.sha256` asset. */
   sha256: string | null;
+  /** Size of the APK, to show how much of it is already saved. */
+  sizeBytes?: number;
   notes: string | null;
   publishedAt: string | null;
 }
@@ -66,7 +71,7 @@ async function fetchChecksum(url: string): Promise<string | null> {
  */
 export async function fetchLatestRelease(): Promise<LatestRelease | null> {
   try {
-    const res = await fetch(`https://api.github.com/repos/${config.githubRepo}/releases/latest`, {
+    const res = await fetch(latestReleaseUrl, {
       headers: { Accept: 'application/vnd.github+json' },
     });
     if (!res.ok) return null;
@@ -84,6 +89,7 @@ export async function fetchLatestRelease(): Promise<LatestRelease | null> {
       versionCode: parseInt(match[4], 10),
       apkUrl: asset.browser_download_url,
       sha256,
+      sizeBytes: asset.size,
       notes: data.body ?? null,
       publishedAt: data.published_at ?? null,
     };

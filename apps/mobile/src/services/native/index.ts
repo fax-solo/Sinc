@@ -321,6 +321,7 @@ function createDownloadActions(): NativeDownloadActionsModule {
     available: () => true,
     pause: (jobId) => module.pause(jobId),
     cancel: (jobId) => module.cancel(jobId),
+    sleep: typeof module.sleep === 'function' ? (ms) => module.sleep(ms) : undefined,
     addActionListener: (listener: (event: NativeDownloadActionEvent) => void) => {
       const sub = emitter.addListener('SincDownloadAction', listener);
       return () => sub.remove();
@@ -425,6 +426,7 @@ function createBackup(): NativeBackupModule {
 function createUnavailableUpdate(): NativeUpdateModule {
   return {
     available: () => false,
+    getSavedDownload: unavailable('update.getSavedDownload'),
     downloadApk: unavailable('update.downloadApk'),
     installApk: unavailable('update.installApk'),
     addProgressListener: () => () => {},
@@ -437,6 +439,8 @@ function createUpdate(): NativeUpdateModule {
   const emitter = new NativeEventEmitter(module);
   return {
     available: () => true,
+    getSavedDownload: (expectedSha256, versionName) =>
+      module.getSavedDownload(expectedSha256, versionName),
     downloadApk: (url, expectedSha256, versionName) =>
       module.downloadApk(url, expectedSha256, versionName),
     installApk: () => module.installApk(),

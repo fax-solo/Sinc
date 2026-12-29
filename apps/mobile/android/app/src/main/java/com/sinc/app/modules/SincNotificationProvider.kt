@@ -51,11 +51,17 @@ class SincNotificationProvider(
         mediaSession,
         customLayout,
         actionFactory,
-        onNotificationChangedCallback,
+        // The cover often arrives later, in a second notification without our
+        // additions: those have to be made again.
+        { late -> onNotificationChangedCallback.onNotificationChanged(withLyrics(late)) },
       )
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return baseNotification
+    return withLyrics(baseNotification)
+  }
+
+  private fun withLyrics(media: MediaNotification): MediaNotification {
+    if (!supported) return media
     return try {
-      val builder = Notification.Builder.recoverBuilder(context, baseNotification.notification)
+      val builder = Notification.Builder.recoverBuilder(context, media.notification)
       builder.addAction(
         Notification.Action.Builder(
           Icon.createWithResource(context, R.drawable.ic_sinc_lyrics),
@@ -67,12 +73,12 @@ class SincNotificationProvider(
       // in place by setLyricLine() without touching the player.
       currentLine?.let { builder.setSubText(it) }
       val built = builder.build()
+      lastNotificationId = media.notificationId
       lastNotification = built
-      lastNotificationId = baseNotification.notificationId
-      MediaNotification(baseNotification.notificationId, built)
+      MediaNotification(media.notificationId, built)
     } catch (e: Exception) {
       // Never let the extra action break the media notification.
-      baseNotification
+      media
     }
   }
 
@@ -97,6 +103,15 @@ class SincNotificationProvider(
   companion object {
     const val LYRICS_REQUEST_CODE = 4201
 
+    /**
+     * From Android 13 on the system draws the player card from the media
+     * session alone. It shows neither the line nor the button, and a session
+     * button may not open the app, so there is nothing to add.
+     */
+    private val supported =
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+
     /** Current lyric line, kept even before the first notification exists. */
     @Volatile
     private var currentLine: String? = null
@@ -111,8 +126,8 @@ class SincNotificationProvider(
      */
     fun setLyricLine(context: Context, line: String?) {
       currentLine = line
+      if (!supported) return
       val base = lastNotification ?: return
-      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
       try {
         val builder = Notification.Builder.recoverBuilder(context, base)
         builder.setSubText(line)
@@ -120,6 +135,11 @@ class SincNotificationProvider(
       } catch (_: Exception) {
         // A lyric update must never break the media notification.
       }
+    }
+
+    /** Playback ended: a late line must not bring the player card back. */
+    fun forget() {
+      lastNotification = null
     }
   }
 }

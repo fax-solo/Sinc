@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { Linking, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { Text } from '../components/Text';
@@ -7,7 +8,7 @@ import { CoverRecord, useRecordTints } from '../components/Record';
 import { SettingsGroup, SettingsPage, SettingsRow } from '../components/Settings';
 import { colors, spacing } from '../theme';
 import { APP_VERSION } from '../../services/updates/appUpdates';
-import { useUpdateStore } from '../../features/updates/updateStore';
+import { isUpdateOffered, useUpdateStore } from '../../features/updates/updateStore';
 import { updateActionLabel, updateProgressMessage } from '../../features/updates/AboutUpdatesView';
 
 export function AboutScreen() {
@@ -20,12 +21,19 @@ export function AboutScreen() {
   const downloadPercent = useUpdateStore((state) => state.downloadPercent);
   const installError = useUpdateStore((state) => state.installError);
   const startUpdate = useUpdateStore((state) => state.startUpdate);
+  const offered = useUpdateStore(isUpdateOffered);
   const checking = softStatus === 'checking';
   const updateBusy =
     installStatus === 'downloading' ||
     installStatus === 'verifying' ||
     installStatus === 'installing';
   const updateMessage = updateProgressMessage(installStatus, installError);
+
+  // The phone's daily check may know a release that the app has not seen yet.
+  useEffect(() => {
+    const updates = useUpdateStore.getState();
+    if (!isUpdateOffered(updates)) void updates.check({ force: true });
+  }, []);
 
   const openLink = (url: string) => {
     void Linking.openURL(url).catch(() => toast('Could not open link', 'error'));
@@ -50,7 +58,7 @@ export function AboutScreen() {
         </View>
       </SettingsGroup>
 
-      {latest && softStatus === 'available' ? (
+      {latest && offered ? (
         <SettingsGroup plain order={1}>
           <View
             style={{

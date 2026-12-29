@@ -35,10 +35,12 @@ class SincTemporaryFilesTest {
     file("files/canvas/saved.mp4", 60)
     file("cache/sinc-yt-url-cache.json", 60)
     file("cache/updates/new.apk", 2)
+    file("cache/updates/paused.apk.part", 24 * 60)
     val old = listOf(
       file("files/sinc_yt/old.pieces.part", 8 * 24 * 60),
       file("files/sinc_downloads/old.part", 8 * 24 * 60),
       file("cache/updates/old.apk", 60),
+      file("cache/updates/forgotten.apk.part", 8 * 24 * 60),
       file("cache/canvas-recent/clip.mp4", 60),
     )
     val found = SincTemporaryFiles.list(File(root, "files"), File(root, "cache"), now)

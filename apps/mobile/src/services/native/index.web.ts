@@ -145,6 +145,7 @@ export const nativeBridge: NativeBridge = {
   },
   update: {
     available: () => false,
+    getSavedDownload: unavailable('update.getSavedDownload'),
     downloadApk: unavailable('update.downloadApk'),
     installApk: unavailable('update.installApk'),
     addProgressListener: () => () => {},

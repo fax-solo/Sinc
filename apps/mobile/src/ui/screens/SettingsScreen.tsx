@@ -10,6 +10,7 @@ import { colors, spacing } from '../theme';
 import { useProfileStore } from '../../features/profile/profileStore';
 import { ProfileAvatar } from '../components/ProfileAvatar';
 import { APP_VERSION } from '../../services/updates/appUpdates';
+import { useNotificationsEnabled } from '../../hooks/useNotificationsEnabled';
 import { refreshAccount } from '../../services/online/account';
 import { useAccountStore } from '../../services/online/accountStore';
 import { isOnlineConfigured } from '../../services/online/onlineApi';
@@ -20,6 +21,7 @@ export function SettingsScreen() {
   const profile = useProfileStore();
   const account = useAccountStore((state) => state.username);
   const admin = useAccountStore((state) => state.admin);
+  const notificationsOn = useNotificationsEnabled();
 
   useEffect(() => {
     void refreshAccount();
@@ -87,7 +89,8 @@ export function SettingsScreen() {
         <SettingsRow
           icon="notifications-outline"
           title="Notifications"
-          onPress={() => navigation.navigate('Notifications')}
+          value={notificationsOn ? undefined : 'Off'}
+          onPress={() => navigation.navigate('NotificationSettings')}
         />
         <SettingsRow icon="globe-outline" title="Language" value="English" />
       </SettingsGroup>

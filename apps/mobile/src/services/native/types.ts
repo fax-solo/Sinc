@@ -340,6 +340,8 @@ export interface NativeDownloadActionsModule {
   available(): boolean;
   pause(jobId: string): Promise<void>;
   cancel(jobId: string): Promise<void>;
+  /** Waits on the phone's own clock: `setTimeout` stands still in the background. */
+  sleep?(ms: number): Promise<void>;
   addActionListener(listener: (event: NativeDownloadActionEvent) => void): () => void;
   addYtProgressListener(listener: (event: NativeYtProgressEvent) => void): () => void;
   addStageListener(listener: (event: NativeDownloadStageEvent) => void): () => void;
@@ -470,7 +472,8 @@ export interface NativeBackupModule {
 }
 
 export interface NativeUpdateProgressEvent {
-  phase: 'downloading' | 'verifying' | 'ready';
+  /** `waiting`: no connection right now, everything received so far is saved. */
+  phase: 'downloading' | 'waiting' | 'verifying';
   bytesDownloaded: number;
   bytesTotal: number;
   /** 0..100, or -1 when Content-Length is unknown. */
@@ -482,6 +485,14 @@ export interface NativeUpdateDownloadResult {
   path: string;
   sizeBytes: number;
   sha256: string;
+  /** False when it finished in the background, where no installer can open. */
+  onScreen: boolean;
+}
+
+/** What the phone already has of a release. */
+export interface NativeSavedUpdate {
+  state: 'none' | 'partial' | 'ready';
+  bytes: number;
 }
 
 export interface NativeUpdateInstallResult {
@@ -491,7 +502,11 @@ export interface NativeUpdateInstallResult {
 
 export interface NativeUpdateModule {
   available(): boolean;
-  /** Downloads to app cache and verifies the SHA-256 before resolving. */
+  getSavedDownload(expectedSha256: string, versionName: string): Promise<NativeSavedUpdate>;
+  /**
+   * Starts, continues or joins the download and verifies the SHA-256 before
+   * resolving. It runs on natively when the app is left or closed.
+   */
   downloadApk(
     url: string,
     expectedSha256: string,

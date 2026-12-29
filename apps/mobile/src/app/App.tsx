@@ -55,6 +55,7 @@ export default function App() {
       stopAccountSync = startAccountSync();
       // Starting the tool is heavy: let the first screen load first.
       engineTimer = setTimeout(() => void playerService.warmEngine(), ENGINE_WARMUP_DELAY_MS);
+      void useUpdateStore.getState().resumeUpdate();
       void useUpdateStore.getState().check();
       // Offline-first install ledger: records locally, syncs when online.
       void initializeTelemetry();
@@ -62,6 +63,7 @@ export default function App() {
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
         useUpdateStore.getState().handleForeground();
+        void useUpdateStore.getState().resumeUpdate();
         void useUpdateStore.getState().check();
         void refreshAccessStatus(useTelemetryStore.getState().blocked);
         void flushTelemetry();

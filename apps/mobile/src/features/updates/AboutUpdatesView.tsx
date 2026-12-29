@@ -4,7 +4,7 @@ import { AppText } from '../../components/AppText';
 import { AppButton } from '../../components/AppButton';
 import { useTheme } from '../../theme';
 import { APP_VERSION } from '../../services/updates/appUpdates';
-import { useUpdateStore, type UpdateInstallStatus } from './updateStore';
+import { isUpdateOffered, useUpdateStore, type UpdateInstallStatus } from './updateStore';
 
 interface AboutUpdatesViewProps {
   onBack: () => void;
@@ -50,7 +50,9 @@ export function updateProgressMessage(
     return `${installError} Tap Install update to try opening the installer again.`;
   }
   if (status === 'error' && installError) return installError;
-  if (status === 'downloading') return 'Downloading the update and checking its SHA-256 checksum…';
+  if (status === 'downloading') {
+    return installError ?? 'You can leave or close Sinc. The download goes on and nothing is lost.';
+  }
   if (status === 'verifying') return 'Verifying the downloaded update before installing…';
   if (status === 'installing') {
     return 'Android is opening the package installer. Follow the prompt to update in place — your data stays intact.';
@@ -61,6 +63,7 @@ export function updateProgressMessage(
 export function AboutUpdatesView({ onBack }: AboutUpdatesViewProps) {
   const { colors, spacing, radii } = useTheme();
   const latest = useUpdateStore((s) => s.latest);
+  const offered = useUpdateStore(isUpdateOffered);
   const softStatus = useUpdateStore((s) => s.softStatus);
   const installStatus = useUpdateStore((s) => s.installStatus);
   const downloadPercent = useUpdateStore((s) => s.downloadPercent);
@@ -136,7 +139,7 @@ export function AboutUpdatesView({ onBack }: AboutUpdatesViewProps) {
           {statusText}
         </AppText>
 
-        {latest && softStatus === 'available' ? (
+        {latest && offered ? (
           <>
             {latest.publishedAt ? (
               <AppText variant="small" color="textMuted" style={{ marginTop: spacing.sm }}>

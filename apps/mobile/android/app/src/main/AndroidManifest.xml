@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Keeps the daily update check after the phone was restarted. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Direct access to Music/Sinc for backups, restores and library scans. -->
     <uses-permission
@@ -75,6 +77,16 @@
         android:name=".modules.SincDownloadService"
         android:exported="false"
         android:foregroundServiceType="dataSync" />
+
+      <service
+        android:name=".modules.SincUpdateService"
+        android:exported="false"
+        android:foregroundServiceType="dataSync" />
+
+      <service
+        android:name=".modules.SincUpdateCheckService"
+        android:exported="false"
+        android:permission="android.permission.BIND_JOB_SERVICE" />
 
       <receiver
         android:name=".modules.DownloadActionReceiver"

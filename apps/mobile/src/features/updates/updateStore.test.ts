@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UpdateCheckResult, LatestRelease } from '../../services/updates/appUpdates';
 import type { NativeUpdateProgressEvent } from '../../services/native/types';
 import { nativeBridge } from '../../services/native';
-import { useUpdateStore } from './updateStore';
+import { isUpdateOffered, useUpdateStore } from './updateStore';
 import { usePreferencesStore } from '../preferences/preferencesStore';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
 
@@ -10,6 +10,7 @@ const CHECKSUM = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd
 let capturedProgressListener: ((event: NativeUpdateProgressEvent) => void) | null = null;
 const mockedUpdateAvailable = vi.fn(() => true);
 const mockedDownloadApk = vi.fn();
+const mockedSavedDownload = vi.fn();
 const mockedInstallApk = vi.fn();
 const mockedAddProgressListener = vi.fn((listener: (event: NativeUpdateProgressEvent) => void) => {
   capturedProgressListener = listener;
@@ -59,12 +60,14 @@ function softResult(overrides: Partial<UpdateCheckResult> = {}): UpdateCheckResu
 
 beforeEach(() => {
   mockedCheckUpdates.mockReset();
-  mockedNotify.mockReset();
+  mockedNotify.mockReset().mockResolvedValue(true);
   mockedUpdateAvailable.mockReset().mockReturnValue(true);
   mockedDownloadApk.mockReset();
+  mockedSavedDownload.mockReset().mockResolvedValue({ state: 'none', bytes: 0 });
   mockedInstallApk.mockReset();
   Object.assign(nativeBridge.update, {
     available: mockedUpdateAvailable,
+    getSavedDownload: mockedSavedDownload,
     downloadApk: mockedDownloadApk,
     installApk: mockedInstallApk,
     addProgressListener: mockedAddProgressListener,
@@ -179,10 +182,19 @@ describe('updateStore reminders', () => {
     expect(useUpdateStore.getState().latest?.versionName).toBe('1.2.3');
     expect(useUpdateStore.getState().remindedFor).toBe('1.2.3');
     expect(mockedNotify).toHaveBeenCalledTimes(1);
-    expect(mockedNotify).toHaveBeenCalledWith(
-      '1.2.3',
-      'https://github.com/fax-solo/Sinc/releases/latest'
-    );
+    expect(mockedNotify).toHaveBeenCalledWith('1.2.3');
+  });
+
+  it('tries again while the phone blocks notifications', async () => {
+    mockedNotify.mockResolvedValue(false);
+    mockedCheckUpdates.mockResolvedValue(softResult({ available: true, latest: release() }));
+
+    await useUpdateStore.getState().check();
+    expect(useUpdateStore.getState().remindedFor).toBeNull();
+
+    mockedNotify.mockResolvedValue(true);
+    await useUpdateStore.getState().check({ force: true });
+    expect(useUpdateStore.getState().remindedFor).toBe('1.2.3');
   });
 
   it('respects the update-notification preference without burning the reminder', async () => {
@@ -293,6 +305,7 @@ describe('updateStore in-app install', () => {
       path: string;
       sizeBytes: number;
       sha256: string;
+      onScreen: boolean;
     }) => void;
     mockedDownloadApk.mockImplementation(
       () =>
@@ -333,6 +346,7 @@ describe('updateStore in-app install', () => {
       path: '/cache/updates/sinc-1.2.3.apk',
       sizeBytes: 1024,
       sha256: CHECKSUM,
+      onScreen: true,
     });
     await pending;
 
@@ -348,6 +362,7 @@ describe('updateStore in-app install', () => {
       path: '/cache/updates/sinc-1.2.3.apk',
       sizeBytes: 1024,
       sha256: CHECKSUM,
+      onScreen: true,
     });
     mockedInstallApk
       .mockResolvedValueOnce({ started: false, needsPermission: true })
@@ -395,6 +410,7 @@ describe('updateStore in-app install', () => {
       path: '/cache/updates/sinc-1.2.3.apk',
       sizeBytes: 1024,
       sha256: CHECKSUM,
+      onScreen: true,
     });
     mockedInstallApk.mockRejectedValue(new Error('No activity available'));
 
@@ -442,6 +458,7 @@ describe('updateStore in-app install', () => {
       path: '/cache/updates/sinc-1.2.3.apk',
       sizeBytes: 1024,
       sha256: CHECKSUM,
+      onScreen: true,
     });
     mockedInstallApk.mockResolvedValueOnce({ started: true, needsPermission: false });
     await useUpdateStore.getState().startUpdate();
@@ -464,5 +481,85 @@ describe('updateStore in-app install', () => {
 
     expect(useUpdateStore.getState().installStatus).toBe('downloading');
     expect(useUpdateStore.getState().downloadPercent).toBe(42);
+  });
+});
+
+describe('updateStore resume', () => {
+  const finished = {
+    success: true,
+    path: '/cache/updates/sinc-1.2.3.apk',
+    sizeBytes: 1000,
+    sha256: CHECKSUM,
+    onScreen: true,
+  };
+
+  it('goes on with a started download and shows what is saved', async () => {
+    useUpdateStore.setState({ latest: release({ sizeBytes: 1000 }), softStatus: 'available' });
+    mockedSavedDownload.mockResolvedValue({ state: 'partial', bytes: 430 });
+    let finish!: (value: typeof finished) => void;
+    mockedDownloadApk.mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+    mockedInstallApk.mockResolvedValue({ started: true, needsPermission: false });
+
+    const pending = useUpdateStore.getState().resumeUpdate();
+    await vi.waitFor(() => expect(mockedDownloadApk).toHaveBeenCalledTimes(1));
+    expect(useUpdateStore.getState().installStatus).toBe('downloading');
+    expect(useUpdateStore.getState().downloadPercent).toBe(43);
+
+    // The server has not told the size yet: the number must not jump away.
+    capturedProgressListener?.({
+      phase: 'waiting',
+      bytesDownloaded: 430,
+      bytesTotal: 0,
+      percent: -1,
+    });
+    expect(useUpdateStore.getState().downloadPercent).toBe(43);
+    expect(useUpdateStore.getState().installError).toMatch(/saved/);
+
+    finish(finished);
+    await pending;
+    expect(mockedInstallApk).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts nothing the user never started', async () => {
+    useUpdateStore.setState({ latest: release(), softStatus: 'available' });
+    await useUpdateStore.getState().resumeUpdate();
+    expect(mockedDownloadApk).not.toHaveBeenCalled();
+    expect(useUpdateStore.getState().installStatus).toBe('idle');
+  });
+
+  it('offers a finished download without fetching it again', async () => {
+    useUpdateStore.setState({ latest: release(), softStatus: 'available' });
+    mockedSavedDownload.mockResolvedValue({ state: 'ready', bytes: 1000 });
+    await useUpdateStore.getState().resumeUpdate();
+    expect(mockedDownloadApk).not.toHaveBeenCalled();
+    expect(useUpdateStore.getState().installStatus).toBe('downloaded');
+  });
+
+  it('waits with the installer when the download ends in the background', async () => {
+    useUpdateStore.setState({ latest: release(), softStatus: 'available' });
+    mockedDownloadApk.mockResolvedValue({ ...finished, onScreen: false });
+    await useUpdateStore.getState().startUpdate();
+    expect(mockedInstallApk).not.toHaveBeenCalled();
+    expect(useUpdateStore.getState().installStatus).toBe('downloaded');
+  });
+
+  it('goes back to the start after Cancel in the notification', async () => {
+    useUpdateStore.setState({ latest: release(), softStatus: 'available' });
+    mockedDownloadApk.mockRejectedValue(
+      Object.assign(new Error('stopped'), { code: 'UPDATE_CANCELLED' })
+    );
+    await useUpdateStore.getState().startUpdate();
+    expect(useUpdateStore.getState().installStatus).toBe('idle');
+    expect(useUpdateStore.getState().installError).toBeNull();
+  });
+
+  it('keeps the card on screen while a check runs', () => {
+    const latest = release();
+    expect(isUpdateOffered({ latest, softStatus: 'checking', installStatus: 'downloading' })).toBe(
+      true
+    );
+    expect(isUpdateOffered({ latest, softStatus: 'up-to-date', installStatus: 'idle' })).toBe(
+      false
+    );
   });
 });

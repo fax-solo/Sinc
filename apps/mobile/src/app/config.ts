@@ -9,7 +9,6 @@ export const config = {
   // Release distribution: Sinc is sideloaded from the public GitHub repo. The
   // app checks the latest GitHub release for a newer APK.
   githubRepo: 'fax-solo/Sinc',
-  githubReleasePageUrl: 'https://github.com/fax-solo/Sinc/releases/latest',
   // Optional: unset keys disable those direct download sources.
   jamendoClientId: '',
   fmaApiKey: '',

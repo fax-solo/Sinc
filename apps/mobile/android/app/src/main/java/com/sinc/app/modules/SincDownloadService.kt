@@ -19,12 +19,14 @@ import android.os.PowerManager
 class SincDownloadService : Service() {
 
   private var wakeLock: PowerManager.WakeLock? = null
+  private var newestStart = 0
 
   override fun onBind(intent: Intent?): IBinder? = null
 
   @SuppressLint("WakelockTimeout")
   override fun onCreate() {
     super.onCreate()
+    instance = this
     val ctx = applicationContext
     SincDownloads.ensureChannel(ctx)
     acquireWakeLock(ctx)
@@ -32,17 +34,22 @@ class SincDownloadService : Service() {
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    newestStart = startId
+    SincDownloads.serviceStarted()
     val ctx = applicationContext
     SincDownloads.ensureChannel(ctx)
     startForeground(SincDownloads.NOTIF_ID, SincDownloads.buildNotification(ctx))
-    if (SincDownloads.count() == 0) {
-      stopSelf()
+    if (!SincDownloads.needsService()) {
+      // Not when another start is on its way: that one must be answered too.
+      stopSelfResult(startId)
       return START_NOT_STICKY
     }
+    SincDownloads.refresh()
     return START_STICKY
   }
 
   override fun onDestroy() {
+    if (instance === this) instance = null
     releaseWakeLock()
     try {
       getSystemService(NotificationManager::class.java).cancel(SincDownloads.NOTIF_ID)
@@ -73,5 +80,20 @@ class SincDownloadService : Service() {
     } catch (_: Exception) {
     }
     wakeLock = null
+  }
+
+  companion object {
+    @Volatile private var instance: SincDownloadService? = null
+
+    fun isRunning() = instance != null
+
+    /**
+     * Only up to the newest start Android delivered: ending a service that was
+     * just asked to start would crash the app. That start sees for itself
+     * whether anything is left to do.
+     */
+    fun stop() {
+      instance?.let { it.stopSelfResult(it.newestStart) }
+    }
   }
 }

@@ -21,6 +21,7 @@ import { AppearanceScreen } from '../../ui/screens/AppearanceScreen';
 import { StorageDownloadsScreen } from '../../ui/screens/StorageDownloadsScreen';
 import { DownloadSettingsScreen } from '../../ui/screens/DownloadSettingsScreen';
 import { NotificationsScreen } from '../../ui/screens/NotificationsScreen';
+import { NotificationSettingsScreen } from '../../ui/screens/NotificationSettingsScreen';
 import { DownloadsScreen } from '../../ui/screens/DownloadsScreen';
 import { SettingsScreen } from '../../ui/screens/SettingsScreen';
 import { AccountScreen } from '../../ui/screens/AccountScreen';
@@ -106,6 +107,7 @@ export function RootNavigator() {
             <Stack.Screen name="StorageDownloads" component={StorageDownloadsScreen} />
             <Stack.Screen name="DownloadSettings" component={DownloadSettingsScreen} />
             <Stack.Screen name="Notifications" component={NotificationsScreen} />
+            <Stack.Screen name="NotificationSettings" component={NotificationSettingsScreen} />
             <Stack.Screen name="Downloads" component={DownloadsScreen} />
             <Stack.Screen name="Settings" component={SettingsScreen} />
             <Stack.Screen name="Account" component={AccountScreen} />

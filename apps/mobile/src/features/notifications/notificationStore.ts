@@ -23,6 +23,9 @@ export interface AppNotification {
 
 interface NotificationState {
   notifications: AppNotification[];
+  /** The release that got its entry, so that deleting it is final. */
+  updateShown: string | null;
+  /** News about something already listed replaces it, on top and unread. */
   add: (notification: Omit<AppNotification, 'createdAt' | 'read'> & { createdAt?: number }) => void;
   markRead: (id: string) => void;
   markAllRead: () => void;
@@ -36,16 +39,19 @@ export const useNotificationStore = create<NotificationState>()(
   persist(
     (set, get) => ({
       notifications: [],
+      updateShown: null,
 
       add: (input) => {
-        if (get().notifications.some((item) => item.id === input.id)) return;
         const notification: AppNotification = {
           ...input,
           createdAt: input.createdAt ?? Date.now(),
           read: false,
         };
         set({
-          notifications: [notification, ...get().notifications].slice(0, MAX_NOTIFICATIONS),
+          notifications: [
+            notification,
+            ...get().notifications.filter((item) => item.id !== input.id),
+          ].slice(0, MAX_NOTIFICATIONS),
         });
       },
 
@@ -63,8 +69,7 @@ export const useNotificationStore = create<NotificationState>()(
           ),
         }),
 
-      remove: (id) =>
-        set({ notifications: get().notifications.filter((item) => item.id !== id) }),
+      remove: (id) => set({ notifications: get().notifications.filter((item) => item.id !== id) }),
 
       clear: () => set({ notifications: [] }),
     }),
@@ -76,7 +81,7 @@ export const useNotificationStore = create<NotificationState>()(
         removeItem: (key) => storage.remove(key),
       })),
       version: 1,
-      partialize: (state) => ({ notifications: state.notifications }),
+      partialize: ({ notifications, updateShown }) => ({ notifications, updateShown }),
     }
   )
 );

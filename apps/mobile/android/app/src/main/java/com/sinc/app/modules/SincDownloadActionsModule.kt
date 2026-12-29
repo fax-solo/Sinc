@@ -1,5 +1,7 @@
 package com.sinc.app.modules
 
+import android.os.Handler
+import android.os.Looper
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -25,5 +27,11 @@ class SincDownloadActionsModule(reactContext: ReactApplicationContext) :
   fun cancel(jobId: String, promise: Promise) {
     SincDownloads.cancel(jobId)
     promise.resolve(null)
+  }
+
+  /** The app's own timers stand still while it is in the background; this one does not. */
+  @ReactMethod
+  fun sleep(milliseconds: Double, promise: Promise) {
+    Handler(Looper.getMainLooper()).postDelayed({ promise.resolve(null) }, milliseconds.toLong())
   }
 }

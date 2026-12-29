@@ -8,11 +8,11 @@ import Ionicons from '@react-native-vector-icons/ionicons';
 import { Text } from '../../ui/components/Text';
 import { PrimaryButton } from '../../ui/components/Buttons';
 import { colors, spacing } from '../../ui/theme';
-import { useUpdateStore } from './updateStore';
+import { isUpdateOffered, useUpdateStore } from './updateStore';
 
 export const UpdateBanner = memo(function UpdateBanner() {
   const latestRelease = useUpdateStore((state) => state.latest);
-  const updateStatus = useUpdateStore((state) => state.softStatus);
+  const offered = useUpdateStore(isUpdateOffered);
   const bannerDismissedFor = useUpdateStore((state) => state.bannerDismissedFor);
   const dismissUpdateBanner = useUpdateStore((state) => state.dismissBanner);
   const installStatus = useUpdateStore((state) => state.installStatus);
@@ -20,11 +20,7 @@ export const UpdateBanner = memo(function UpdateBanner() {
   const installError = useUpdateStore((state) => state.installError);
   const startUpdate = useUpdateStore((state) => state.startUpdate);
 
-  if (
-    updateStatus !== 'available' ||
-    latestRelease == null ||
-    bannerDismissedFor === latestRelease.versionName
-  ) {
+  if (!offered || latestRelease == null || bannerDismissedFor === latestRelease.versionName) {
     return null;
   }
 
@@ -84,7 +80,7 @@ export const UpdateBanner = memo(function UpdateBanner() {
         <Text variant="caption" color="error">
           {installError}
         </Text>
-      ) : installStatus === 'downloaded' && installError ? (
+      ) : (installStatus === 'downloaded' || installStatus === 'downloading') && installError ? (
         <Text variant="caption" color="textSecondary">
           {installError}
         </Text>

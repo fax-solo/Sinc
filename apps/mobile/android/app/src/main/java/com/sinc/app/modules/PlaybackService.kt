@@ -129,6 +129,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     fun stop() {
+      SincNotificationProvider.forget()
       releasePlayer()
       serviceInstance?.let { service ->
         ServiceCompat.stopForeground(service, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -386,6 +387,7 @@ class PlaybackService : MediaSessionService() {
   }
 
   override fun onDestroy() {
+    SincNotificationProvider.forget()
     mediaSession?.release()
     mediaSession = null
     serviceInstance = null

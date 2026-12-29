@@ -33,6 +33,7 @@ export type RootStackParamList = {
   StorageDownloads: undefined;
   DownloadSettings: undefined;
   Notifications: undefined;
+  NotificationSettings: undefined;
   Downloads: undefined;
   Settings: undefined;
   Account: undefined;

@@ -1090,6 +1090,16 @@ function connectionParkReason(): string | null {
   return null;
 }
 
+/** True while the job waits for internet or Wi-Fi and goes on by itself. */
+export function waitsForConnection(record: DownloadRecord): boolean {
+  return waitingForConnection.has(record.jobId) || record.pausedForPolicy === true;
+}
+
+/** What such a job waits for. */
+export function awaitedConnection(): 'offline' | 'wifi' {
+  return deviceOnline && !deviceOnWifi && wifiOnlyRequested() ? 'wifi' : 'offline';
+}
+
 /** Null when a transfer may start now, otherwise why it has to wait. */
 export async function refreshConnection(): Promise<string | null> {
   const netInfo = loadNetInfo();
@@ -1217,6 +1227,9 @@ async function ensureFreeSpace(): Promise<void> {
 }
 
 function sleep(ms: number): Promise<void> {
+  // Otherwise a retry would wait until someone opens the app again.
+  const onPhone = nativeBridge.downloads.sleep?.(ms);
+  if (onPhone) return onPhone;
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
