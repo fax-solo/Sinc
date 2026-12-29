@@ -235,6 +235,7 @@ export const musicApi = {
       limit?: number;
       mode?: 'live' | 'full';
       onPartial?: (results: SearchResults) => void;
+      onInterim?: (rank: () => SearchResults | null) => void;
     }
   ): Promise<SearchResults> {
     return searchCatalog(query, type, signal, {

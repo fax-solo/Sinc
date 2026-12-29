@@ -9,7 +9,7 @@
  * Keep groups small and unambiguous: an alias that is also a common word or a
  * different artist's name would merge unrelated identities.
  */
-import { normalizeText } from './text.js';
+import { normalizeText, remembered } from './text.js';
 
 const ARTIST_ALIAS_GROUPS: ReadonlyArray<readonly string[]> = [
   ['عمرو دياب', 'Amr Diab', 'Amr Deab'],
@@ -28,6 +28,27 @@ const ARTIST_ALIAS_GROUPS: ReadonlyArray<readonly string[]> = [
   ['أنغام', 'Angham'],
   ['محمد حماقي', 'Mohamed Hamaki', 'Hamaki'],
   ['رضا البحراوي', 'Reda El Bahrawy'],
+  ['ويجز', 'Wegz'],
+  ['مروان بابلو', 'Marwan Pablo'],
+  ['مروان موسى', 'Marwan Moussa'],
+  ['كايروكي', 'Cairokee'],
+  ['محمد رمضان', 'Mohamed Ramadan'],
+  ['رامي صبري', 'Ramy Sabry'],
+  ['تامر عاشور', 'Tamer Ashour'],
+  ['بهاء سلطان', 'Bahaa Sultan'],
+  ['حمزة نمرة', 'Hamza Namira'],
+  ['أحمد سعد', 'Ahmed Saad'],
+  ['أصالة', 'Assala', 'Assala Nasri'],
+  ['حسين الجسمي', 'Hussain Al Jassmi', 'Hussain Al Jasmi'],
+  ['جورج وسوف', 'George Wassouf'],
+  ['سعد لمجرد', 'Saad Lamjarred'],
+  ['راغب علامة', 'Ragheb Alama'],
+  ['نجوى كرم', 'Najwa Karam'],
+  ['5 Seconds of Summer', '5SOS'],
+  ['2Pac', 'Tupac'],
+  ['The Notorious B.I.G.', 'Notorious BIG', 'Biggie Smalls'],
+  ['Twenty One Pilots', '21 Pilots'],
+  ['Thirty Seconds to Mars', '30 Seconds to Mars'],
 ];
 
 const ALIAS_INDEX = new Map<string, readonly string[]>();
@@ -39,12 +60,12 @@ for (const group of ARTIST_ALIAS_GROUPS) {
 }
 
 /** Every known spelling of an artist name (including the name itself). */
-export function artistAliases(name: string): readonly string[] {
+export const artistAliases: (name: string) => readonly string[] = remembered((name) => {
   const key = normalizeText(name);
   if (!key) return [];
   const group = ALIAS_INDEX.get(key);
   return group ? [name, ...group.filter((alias) => normalizeText(alias) !== key)] : [name];
-}
+});
 
 /** True when the name belongs to a curated alias group. */
 export function hasArtistAliases(name: string): boolean {

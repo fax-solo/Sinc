@@ -17,15 +17,26 @@ export const EARLY_PAINT_MS = 900;
 export function createEarlyPaint(
   paint: (partial: SearchResults) => void,
   delayMs = EARLY_PAINT_MS
-): { offer: (partial: SearchResults) => void; stop: () => void } {
-  let latest: SearchResults | null = null;
+): {
+  offer: (partial: SearchResults) => void;
+  /** An unfinished answer that is only ranked if it is shown. */
+  offerLater: (rank: () => SearchResults | null) => void;
+  stop: () => void;
+} {
+  let latest: (() => SearchResults | null) | null = null;
   let due = false;
   let done = false;
   let stopped = false;
   const tryPaint = (): void => {
-    if (!due || done || stopped || !latest) return;
+    if (!due || done || stopped) return;
+    const partial = latest?.();
+    if (!partial) return;
     done = true;
-    paint(latest);
+    paint(partial);
+  };
+  const offerLater = (rank: () => SearchResults | null): void => {
+    latest = rank;
+    tryPaint();
   };
   const timer = setTimeout(() => {
     due = true;
@@ -34,14 +45,14 @@ export function createEarlyPaint(
   return {
     offer: (partial) => {
       if (stopped) return;
-      latest = partial;
-      if (!partial.interim) {
-        done = true;
-        paint(partial);
+      if (partial.interim) {
+        offerLater(() => partial);
         return;
       }
-      tryPaint();
+      done = true;
+      paint(partial);
     },
+    offerLater,
     stop: () => {
       stopped = true;
       clearTimeout(timer);

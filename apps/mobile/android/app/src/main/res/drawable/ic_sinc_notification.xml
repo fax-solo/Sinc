@@ -1,10 +1,33 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Android only uses its shape and picks the color. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M12,3v10.55A4,4 0,1 0,14 17V7h4V3h-6z" />
+    <group
+        android:scaleX="0.0602"
+        android:scaleY="0.0602"
+        android:translateX="-4.6754"
+        android:translateY="-3.4714">
+        <path
+            android:pathData="M212,356V160L358,124V340"
+            android:strokeWidth="42"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineJoin="round" />
+        <group
+            android:pivotX="172"
+            android:pivotY="360"
+            android:rotation="-18">
+            <path
+                android:fillColor="#FFFFFFFF"
+                android:pathData="M110,360a62,50 0 1 0 124,0a62,50 0 1 0 -124,0z" />
+        </group>
+        <path
+            android:pathData="M294,312l64,64 64,-64M358,200V370"
+            android:strokeWidth="42"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+    </group>
 </vector>

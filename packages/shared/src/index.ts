@@ -6,6 +6,7 @@ export * from './utils/text.js';
 export * from './utils/search.js';
 export * from './utils/searchAliases.js';
 export * from './utils/searchComposition.js';
+export * from './utils/searchReading.js';
 export * from './utils/queryPlan.js';
 export * from './artists/metrics.js';
 export * from './personalization/qualification.js';

@@ -13,7 +13,13 @@ import type {
   CanonicalPlaylist,
   CanonicalTrack,
 } from '../types/index.js';
-import { compactText, normalizeText, tokenize, transliterationSimilarity } from './text.js';
+import {
+  compactText,
+  normalizeText,
+  remembered,
+  tokenize,
+  transliterationSimilarity,
+} from './text.js';
 import { artistAliases } from './searchAliases.js';
 
 export type SearchConfidence = 'high' | 'medium' | 'low';
@@ -70,7 +76,7 @@ function containsWholePhrase(value: string, phrase: string): boolean {
  * not an edit. Tags are returned in the canonical KNOWN_VERSION_TAGS order,
  * without tags subsumed by a longer one ("radio edit" supersedes "edit").
  */
-export function detectVersions(text: string): string[] {
+export const detectVersions: (text: string) => string[] = remembered((text) => {
   if (!text) return [];
   // "Savage Remix (feat. Beyoncé)": the guest hides that the title ends there.
   const { name } = splitTitleCredits(text);
@@ -93,7 +99,7 @@ export function detectVersions(text: string): string[] {
     }
   }
   return found.filter((tag) => !found.some((other) => other !== tag && other.includes(tag)));
-}
+});
 
 /**
  * Detects the primary version tag only where it actually signals a version.
@@ -114,7 +120,10 @@ const OPEN_CREDIT = /\s(?:feat|ft|featuring)\b\.?\s+([^()[\]]+?)(?=\s*[([]|\s+[-
  * (Remix)" is the song "Embrace It (Remix)" with Sexyy Red. The names say who
  * sings, so they must not make the title look like a different one.
  */
-export function splitTitleCredits(title: string): { name: string; credits: string[] } {
+export const splitTitleCredits: (title: string) => {
+  name: string;
+  credits: string[];
+} = remembered((title) => {
   const credits: string[] = [];
   const take = (_match: string, names: string): string => {
     credits.push(...names.split(/\s*(?:,|&|\+)\s*|\s+(?:and|x)\s+/i).filter(Boolean));
@@ -127,13 +136,13 @@ export function splitTitleCredits(title: string): { name: string; credits: strin
     .trim();
   // A title that is nothing but a credit keeps its text.
   return name ? { name, credits } : { name: title, credits: [] };
-}
+});
 
 /**
  * Strips parentheticals and every trailing version tag to extract the core
  * stem. Unlike a blind keyword strip, "Live Forever" keeps its title.
  */
-export function extractBaseStem(title: string): string {
+export const extractBaseStem: (title: string) => string = remembered((title) => {
   const withoutParens = splitTitleCredits(title).name.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ');
   let norm = normalizeText(withoutParens);
   let changed = true;
@@ -149,7 +158,7 @@ export function extractBaseStem(title: string): string {
     }
   }
   return norm.trim().replace(/\s+/g, ' ');
-}
+});
 
 /**
  * Parses user input to extract artist hints, title hints, and requested versions.
@@ -325,6 +334,24 @@ export function stringSimilarity(a: string, b: string): number {
   return Math.max(0, 1.0 - dist / maxLen);
 }
 
+/**
+ * [stringSimilarity] when it reaches [min], otherwise 0. Texts too different to
+ * get there are given up early, which is nearly all of them in a search.
+ */
+function similarityFrom(min: number, a: string, b: string): number {
+  const normA = normalizeText(a);
+  const normB = normalizeText(b);
+  if (!normA || !normB) return 0;
+  if (normA === normB) return 1;
+  const maxLen = Math.max(normA.length, normB.length);
+  const allowed = Math.floor((1 - min) * maxLen + 1e-9);
+  const distance = damerauLevenshteinDistance(normA, normB, allowed);
+  return distance > allowed ? 0 : 1 - distance / maxLen;
+}
+
+/** Likeness from which two whole names may be the same one misspelled. */
+const FUZZY_MATCH = 0.75;
+
 const SEARCH_STOPWORDS = new Set([
   'the',
   'a',
@@ -422,8 +449,8 @@ function scoreNamePair(query: string, name: string): number {
     if (bestToken > 0) return Math.round(35 * bestToken);
   }
 
-  const fuzzy = stringSimilarity(q, n);
-  if (fuzzy >= 0.75) return Math.round(45 * fuzzy);
+  const fuzzy = similarityFrom(FUZZY_MATCH, q, n);
+  if (fuzzy > 0) return Math.round(45 * fuzzy);
   // Cross-script names ("Amr Diab" vs "عمرو دياب") never match literally.
   // The skeleton comparison is conservative and only fires across scripts.
   const translit = transliterationSimilarity(q, n);
@@ -832,7 +859,7 @@ export interface RankingFeatures {
   partialTitle: boolean;
   /** Fraction of meaningful query tokens matched by title or artist. */
   tokenCoverage: number;
-  /** Best whole-string similarity across title and artist. */
+  /** Best whole-string similarity across title and artist; 0 when unlike. */
   fuzzySimilarity: number;
   albumMatch: boolean;
   /** 0..1 from provider position (1 = first result). */
@@ -989,11 +1016,19 @@ export function rankTracksForQuery(
     row.matchReasons.some((reason) => reason.startsWith('requested_version_match'));
   const hitShare = (value: number | undefined): number =>
     Math.max(0, ((value ?? 0) - HIT_THRESHOLD) / (1 - HIT_THRESHOLD));
-  const fullTitleHit = literalScores.reduce(
-    (best, row) =>
-      isFullTitle(row) ? Math.max(best, hitShare(songPopularity.get(songKeyOf(row.track)))) : best,
-    0
-  );
+  const biggestHitNamed = (rows: ScoredTrack[]): number =>
+    rows.reduce(
+      (best, row) =>
+        isFullTitle(row)
+          ? Math.max(best, hitShare(songPopularity.get(songKeyOf(row.track))))
+          : best,
+      0
+    );
+  const fullTitleHit = biggestHitNamed(literalScores);
+  const correctedScores = parsedCorrection
+    ? merged.map((track) => scoreTrack(parsedCorrection, track))
+    : null;
+  const correctedTitleHit = correctedScores ? biggestHitNamed(correctedScores) : 0;
 
   const ranked = merged.map((track, index) => {
     const literal = literalScores[index]!;
@@ -1005,9 +1040,11 @@ export function rankTracksForQuery(
     const artistNorms = track.artists.map((artist) => normalizeText(artist.name));
     let correctedTitle = false;
     let correctedTitleArtistConfirmed = false;
+    /** The reading this row is ranked by: as typed, or as corrected. */
+    let meant: ScoredTrack = literal;
 
-    if (parsedCorrection) {
-      const corrected = scoreTrack(parsedCorrection, track);
+    if (correctedScores) {
+      const corrected = correctedScores[index]!;
       const correctedExactArtist = corrected.matchReasons.includes('exact_artist');
       // The title is the head of the corrected query ("mamazota" in
       // "mamazota arlene"), so a two-word query can confirm the artist.
@@ -1035,6 +1072,7 @@ export function rankTracksForQuery(
         const correctedBase = corrected.score + bonus;
         if (correctedBase > baseScore) {
           baseScore = correctedBase;
+          meant = corrected;
           matchReasons.push(
             correctedTitleArtistConfirmed
               ? `typo_corrected_title_artist(+${Math.round(bonus)})`
@@ -1057,15 +1095,19 @@ export function rankTracksForQuery(
             isPlainCopy(track) ? (versionPopularity.get(songKeyOf(track)) ?? 0) : 0,
             isRequestedVersion(literal) ? (bestCopyPopularity ?? 0) : 0
           );
-    const hitPoints = literal.matchReasons.includes('title_starts_with')
+    const hitPoints = meant.matchReasons.includes('title_starts_with')
       ? // Stopping inside a word ("blind" for "Blinding") shows more is coming.
         UNFINISHED_HIT_POINTS *
         hitShare(bestCopyPopularity) *
         (titleNorm[parsedQuery.normalized.length] === ' ' ? WHOLE_WORD_SHARE : 1)
-      : isFullTitle(literal)
+      : isFullTitle(meant)
         ? FULL_TITLE_HIT_POINTS *
-          (isRequestedVersion(literal) ? hitShare(bestCopyPopularity) : fullTitleHit)
-        : literal.matchReasons.includes('artist_prefix_match') &&
+          (isRequestedVersion(meant)
+            ? hitShare(bestCopyPopularity)
+            : meant === literal
+              ? fullTitleHit
+              : correctedTitleHit)
+        : meant.matchReasons.includes('artist_prefix_match') &&
             artistNorms.some((name) => name.startsWith(parsedQuery.normalized))
           ? UNFINISHED_HIT_POINTS * hitShare(bestCopyPopularity)
           : 0;
@@ -1090,8 +1132,8 @@ export function rankTracksForQuery(
               0
           ).length / queryTokens.length;
     const fuzzySimilarity = Math.max(
-      stringSimilarity(parsedQuery.normalized, titleNorm),
-      ...artistNorms.map((name) => stringSimilarity(parsedQuery.normalized, name)),
+      similarityFrom(FUZZY_MATCH, parsedQuery.normalized, titleNorm),
+      ...artistNorms.map((name) => similarityFrom(FUZZY_MATCH, parsedQuery.normalized, name)),
       0
     );
     const features: RankingFeatures = {
@@ -1213,6 +1255,9 @@ export interface CorrectionCandidate {
   providerPosition?: number;
 }
 
+/** How much more popular (0..1) a song must be to outweigh an exact title. */
+const MISSPELLED_TITLE_GAP = 0.35;
+
 export interface QueryCorrection {
   /** The rewritten query (only corrected tokens replaced). */
   corrected: string;
@@ -1253,6 +1298,7 @@ export function deriveQueryCorrection(
   // The query itself was returned by a provider (or exists in the library):
   // its spelling is real, so phrase correction must never rewrite it.
   let exactPhraseSeen = false;
+  let exactPhrasePopularity = 0;
   // The query is the beginning of something that was found ("bohem" of
   // "Bohemian Rhapsody"): the word is unfinished, not misspelled.
   let unfinishedWordSeen = false;
@@ -1264,6 +1310,7 @@ export function deriveQueryCorrection(
     }
     if (norm === queryNorm) {
       exactPhraseSeen = true;
+      exactPhrasePopularity = Math.max(exactPhrasePopularity, pop ?? 1);
     } else {
       const phrase = phrases.get(norm);
       if (phrase) {
@@ -1313,10 +1360,20 @@ export function deriveQueryCorrection(
    * two equally close phrases mean the query is ambiguous, not misspelled.
    */
   const derivePhraseCorrection = (): QueryCorrection | null => {
-    if (tokens.length < 2 || queryNorm.length < 6 || exactPhraseSeen) return null;
+    if (tokens.length < 2 || queryNorm.length < 6) return null;
     let best: { text: string; score: number; similarity: number } | undefined;
     let runnerUp = 0;
     for (const [norm, info] of phrases) {
+      // Somebody nearly always published the misspelling too. Only a far better
+      // known song may replace it: "Bohemian Rapsody" is meant to be Queen's.
+      if (
+        exactPhraseSeen &&
+        (queryNorm.length < 10 ||
+          norm[0] !== queryNorm[0] ||
+          info.popularity < exactPhrasePopularity + MISSPELLED_TITLE_GAP)
+      ) {
+        continue;
+      }
       const phraseTokens = norm.split(' ').filter(Boolean);
       // Never collapse or invent words: the phrase must keep the same shape.
       if (phraseTokens.length !== tokens.length) continue;
@@ -1577,10 +1634,10 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
   // tiers so a typo can never outrank a correct spelling.
   if (!titleMatched && qNorm) {
     const titleFuzzy = Math.max(
-      stringSimilarity(qNorm, titleNorm),
-      stringSimilarity(qNorm, baseTitleNorm)
+      similarityFrom(FUZZY_MATCH, qNorm, titleNorm),
+      similarityFrom(FUZZY_MATCH, qNorm, baseTitleNorm)
     );
-    if (titleFuzzy >= 0.75) {
+    if (titleFuzzy > 0) {
       score += Math.round(60 * titleFuzzy);
       matchReasons.push('title_fuzzy_similarity');
       titleMatched = true;
@@ -1643,9 +1700,9 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
   if (!artistMatched && qNorm && artistMatchNorms.length > 0) {
     const artistFuzzy = Math.max(
       0,
-      ...artistMatchNorms.map((name) => stringSimilarity(qNorm, name))
+      ...artistMatchNorms.map((name) => similarityFrom(FUZZY_MATCH, qNorm, name))
     );
-    if (artistFuzzy >= 0.75) {
+    if (artistFuzzy > 0) {
       score += Math.round(48 * artistFuzzy);
       matchReasons.push('artist_fuzzy_similarity');
       artistMatched = true;
@@ -1662,6 +1719,17 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
       score += Math.round(40 * translit);
       matchReasons.push('artist_transliteration');
       artistMatched = true;
+    }
+  }
+
+  // "el bakht wegz" and "البخت" by Wegz: the words left over beside the singer
+  // are the title in other letters.
+  if (!titleMatched && artistMatched) {
+    const rest = qTokens.filter((token) => tokenMatchScore(token, artistTokens) < 0.8).join(' ');
+    if (rest && transliterationSimilarity(rest, baseTitleNorm) >= 0.9) {
+      score += 55;
+      matchReasons.push('title_transliteration');
+      titleMatched = true;
     }
   }
 
@@ -1684,12 +1752,12 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
   // 3. Structured "Artist - Title" hints.
   if (parsed.hasArtistSeparator && parsed.titleHint && parsed.artistHint) {
     const hintTitleSim = Math.max(
-      stringSimilarity(parsed.titleHint, titleNorm),
-      stringSimilarity(parsed.titleHint, primaryArtist)
+      similarityFrom(0.7, parsed.titleHint, titleNorm),
+      similarityFrom(0.7, parsed.titleHint, primaryArtist)
     );
     const hintArtistSim = Math.max(
-      stringSimilarity(parsed.artistHint, primaryArtist),
-      stringSimilarity(parsed.artistHint, titleNorm)
+      similarityFrom(0.7, parsed.artistHint, primaryArtist),
+      similarityFrom(0.7, parsed.artistHint, titleNorm)
     );
     if (hintTitleSim > 0.8 && hintArtistSim > 0.7) {
       score += 80;
@@ -1738,6 +1806,25 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
     matchReasons.push('compact_title_match');
   }
 
+  // "acdc thunder struck": the singer and the song, only split differently.
+  if (
+    !matchReasons.some((reason) => reason.startsWith('artist_and_title_combo')) &&
+    compactQuery.length >= 8 &&
+    [compactTitle, extractBaseStem(track.title).replace(/ /g, '')].some((title) =>
+      artistMatchNorms.some((name) => {
+        const singer = name.replace(/ /g, '');
+        return (
+          title !== singer && (compactQuery === singer + title || compactQuery === title + singer)
+        );
+      })
+    )
+  ) {
+    score = Math.max(score, 220);
+    matchReasons.push('artist_and_title_combo(compact)');
+    titleMatched = true;
+    artistMatched = true;
+  }
+
   // 6. Album / release relevance, unless the title already says the same.
   if (qNorm && albumTitle && !titleExplainsQuery) {
     if (albumTitle === qNorm) {
@@ -1747,8 +1834,8 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
       score += 15;
       matchReasons.push('album_match');
     } else {
-      const albumFuzzy = stringSimilarity(qNorm, albumTitle);
-      if (albumFuzzy >= 0.8) {
+      const albumFuzzy = similarityFrom(0.8, qNorm, albumTitle);
+      if (albumFuzzy > 0) {
         score += Math.round(12 * albumFuzzy);
         matchReasons.push('album_fuzzy_match');
       }
@@ -1838,7 +1925,12 @@ export function scoreTrack(query: string | ParsedSearchQuery, track: CanonicalTr
     if (best === 0) unmatchedTokens += 1;
   }
   // An identifier query (ISRC) never appears in the title or artist.
-  if (unmatchedTokens > 0 && !explainedByTransliteration && !identifier.reason) {
+  if (
+    unmatchedTokens > 0 &&
+    !explainedByTransliteration &&
+    !identifier.reason &&
+    !matchReasons.includes('artist_and_title_combo(compact)')
+  ) {
     score -= unmatchedTokens * 60;
     matchReasons.push(`unmatched_tokens(-${unmatchedTokens * 60})`);
   }
@@ -1894,8 +1986,8 @@ export function scorePlaylist(query: string, playlist: CanonicalPlaylist): numbe
   else if (nameNorm.startsWith(qNorm) || (q.length >= 5 && name.startsWith(q))) s += 85;
   else if (nameNorm.includes(qNorm) || (q.length >= 5 && name.includes(q))) s += 60;
   else if (qNorm) {
-    const fuzzy = stringSimilarity(qNorm, nameNorm);
-    if (fuzzy >= 0.75) s += Math.round(55 * fuzzy);
+    const fuzzy = similarityFrom(FUZZY_MATCH, qNorm, nameNorm);
+    if (fuzzy > 0) s += Math.round(55 * fuzzy);
   }
 
   if (qNorm && playlist.owner?.name) {
@@ -1903,8 +1995,8 @@ export function scorePlaylist(query: string, playlist: CanonicalPlaylist): numbe
     if (owner === qNorm) s += 25;
     else if (owner.includes(qNorm)) s += 10;
     else {
-      const ownerFuzzy = stringSimilarity(qNorm, owner);
-      if (ownerFuzzy >= 0.8) s += Math.round(18 * ownerFuzzy);
+      const ownerFuzzy = similarityFrom(0.8, qNorm, owner);
+      if (ownerFuzzy > 0) s += Math.round(18 * ownerFuzzy);
     }
   }
   if (playlist.trackCount && playlist.trackCount > 0) {

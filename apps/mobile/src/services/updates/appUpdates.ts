@@ -7,7 +7,7 @@
  */
 import { config } from '../../app/config';
 
-export const APP_VERSION = '0.6.2';
+export const APP_VERSION = '0.6.3';
 
 /** Also read by the phone's daily check (SincUpdateAlerts.kt). */
 export const latestReleaseUrl = `https://api.github.com/repos/${config.githubRepo}/releases/latest`;

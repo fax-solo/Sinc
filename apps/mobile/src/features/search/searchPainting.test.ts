@@ -42,6 +42,34 @@ describe('createEarlyPaint', () => {
   });
 });
 
+describe('answers offered unranked', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('ranks only the one that is shown', () => {
+    const paint = vi.fn();
+    const early = createEarlyPaint(paint);
+    const first = vi.fn(() => answer('a'));
+    const second = vi.fn(() => answer('a', 'b'));
+    early.offerLater(first);
+    early.offerLater(second);
+    expect(second).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(EARLY_PAINT_MS);
+    early.offerLater(first);
+    expect(first).not.toHaveBeenCalled();
+    expect(paint.mock.calls).toEqual([[answer('a', 'b')]]);
+  });
+
+  it('waits for the next one when there is nothing to show yet', () => {
+    const paint = vi.fn();
+    const early = createEarlyPaint(paint, 0);
+    vi.advanceTimersByTime(1);
+    early.offerLater(() => null);
+    early.offerLater(() => answer('a'));
+    expect(paint).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('an answer that only lacks playlists', () => {
   it('is shown at once, also after an unfinished one, but not after the end', () => {
     const paint = vi.fn();

@@ -4,6 +4,33 @@
  * punctuation normalization, and script detection.
  */
 
+/** Texts kept per function; two searches' worth of titles and names. */
+const REMEMBERED_TEXTS = 2000;
+
+/**
+ * Remembers the answers for texts seen lately. One search looks at the same
+ * titles and names thousands of times, and cleaning a text is the slowest part
+ * of ranking on a small phone. Callers must not change what they get back.
+ */
+export function remembered<T>(
+  compute: (text: string) => T,
+  limit = REMEMBERED_TEXTS
+): (text: string) => T {
+  let recent = new Map<string, T>();
+  let older = new Map<string, T>();
+  return (text) => {
+    let answer = recent.get(text);
+    if (answer !== undefined) return answer;
+    answer = older.get(text) ?? compute(text);
+    if (recent.size >= limit) {
+      older = recent;
+      recent = new Map();
+    }
+    recent.set(text, answer);
+    return answer;
+  };
+}
+
 /** Harakat, Quranic marks and other Arabic combining marks. */
 const ARABIC_MARKS = /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED]/g;
 /** Arabic-Indic digits (٠-٩). */
@@ -34,7 +61,10 @@ function foldDigit(match: string, base: number): string {
  * for matching.
  */
 export function normalizeText(input: string): string {
-  if (!input) return '';
+  return input ? normalized(input) : '';
+}
+
+const normalized = remembered((input) => {
   return (
     input
       .normalize('NFKD')
@@ -57,7 +87,7 @@ export function normalizeText(input: string): string {
       .trim()
       .replace(/\s+/g, ' ')
   );
-}
+});
 
 /**
  * Strips whitespace and non-alphanumerics completely for compact comparison.
@@ -81,10 +111,10 @@ export function isNonLatin(query: string): boolean {
 /**
  * Splits input into normalized tokens for token-based matching.
  */
-export function tokenize(input: string): string[] {
+export const tokenize: (input: string) => string[] = remembered((input) => {
   const norm = normalizeText(input);
   return norm ? norm.split(' ').filter(Boolean) : [];
-}
+});
 
 /** Arabic letters → approximate Latin consonants (vowels are dropped later). */
 const ARABIC_LATIN: Record<string, string> = {
@@ -141,7 +171,9 @@ const LATIN_FOLDS: Array<[RegExp, string]> = [
   [/v/g, 'f'],
   [/p/g, 'b'],
 ];
-const TRANSLIT_VOWELS = /[aeiouy]/g;
+const TRANSLIT_VOWELS = /[aeiou]/g;
+/** Consonants only at the start of a word; elsewhere و and ي are long vowels. */
+const TRANSLIT_GLIDES = /(\S)[wy]+/g;
 
 function hasArabicScript(text: string): boolean {
   return /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(text);
@@ -170,11 +202,19 @@ export function transliterationKey(input: string): string {
   if (!normalized) return '';
   let text = '';
   if (hasArabicScript(normalized)) {
+    let isWordStart = true;
     for (const char of normalized) {
-      if (/\s/.test(char)) {
+      if (char === ' ') {
         text += ' ';
+        isWordStart = true;
         continue;
       }
+      if (isWordStart && (char === '\u0648' || char === '\u064A')) {
+        text += char === '\u0648' ? 'w' : 'y';
+        isWordStart = false;
+        continue;
+      }
+      isWordStart = false;
       text += ARABIC_LATIN[char] ?? (/[a-z0-9]/.test(char) ? char : '');
     }
   } else {
@@ -182,6 +222,7 @@ export function transliterationKey(input: string): string {
     for (const [pattern, replacement] of LATIN_FOLDS) text = text.replace(pattern, replacement);
   }
   return text
+    .replace(TRANSLIT_GLIDES, '$1')
     .replace(TRANSLIT_VOWELS, '')
     .replace(/(.)\1+/g, '$1')
     .replace(/\s+/g, ' ')

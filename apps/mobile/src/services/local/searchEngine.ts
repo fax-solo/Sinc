@@ -27,6 +27,7 @@ import type {
   TopResultCandidate,
 } from '@sinc/shared';
 import {
+  aliasQueryVariants,
   allProvidersFailed,
   artistPopularitySignals,
   assessCandidateQuality,
@@ -41,10 +42,12 @@ import {
   planSearch,
   rankArtistsForQuery,
   rankNamedEntities,
+  readQuery,
   playlistPopularity,
   scorePlaylist,
   selectTopResult,
   trackPopularitySignals,
+  worldwideArtistPopularity,
   type NamedEntityRankingOptions,
   type QueryCorrection,
 } from '@sinc/shared';
@@ -82,6 +85,8 @@ const PROVIDER_TIMEOUT_MS = 4500;
 const LATE_CATALOG_MS = 1200;
 /** Popularity assumed when nothing is known, as for albums and playlists. */
 const UNKNOWN_PROMINENCE = 0.2;
+/** Deezer's rank (0..1) of songs that are hits in one part of the world. */
+const LOCAL_HIT_POPULARITY = 0.2;
 
 /** How long typing must pause before YouTube is asked; it blocks busy callers. */
 const YOUTUBE_TYPING_PAUSE_MS = 700;
@@ -255,6 +260,12 @@ export interface SearchEngineOptions {
    * group settles. Only useful on page 1; the final result follows.
    */
   onPartial?: (results: SearchResults) => void;
+  /**
+   * Takes the unfinished answers in place of `onPartial`, unranked: call `rank`
+   * for the one that is really shown. Ranking each would cost a phone more than
+   * the final answer does.
+   */
+  onInterim?: (rank: () => SearchResults | null) => void;
 }
 
 export * from './searchProviders';
@@ -283,6 +294,13 @@ function pickTop(
       isKnownSong &&
       trackLeader.features.tokenCoverage === 1 &&
       trackLeader.matchReasons.some((reason) => reason.startsWith('artist_and_title_combo'));
+    // The whole title of a song that is known somewhere, only not worldwide.
+    const isLocalHit =
+      trackLeader.hitLevel !== null &&
+      trackLeader.popularity >= LOCAL_HIT_POPULARITY &&
+      trackLeader.matchReasons.some((reason) =>
+        /^(exact_title|title_transliteration|artist_and_title)/.test(reason)
+      );
     topCandidates.push({
       type: 'track' as const,
       id: trackLeader.track.id,
@@ -291,7 +309,7 @@ function pickTop(
       score: trackLeader.baseScore,
       relevance: trackRelevance(trackLeader),
       prominence:
-        (isNamedInFull ? Math.max(hit, UNKNOWN_PROMINENCE) : hit) +
+        (isNamedInFull || isLocalHit ? Math.max(hit, UNKNOWN_PROMINENCE) : hit) +
         0.3 * (tasteOf?.(trackLeader.track.artists[0]?.name ?? '') ?? 0),
     });
   }
@@ -384,14 +402,107 @@ async function inTime<T>(
   return received(slots);
 }
 
+/** Deezer's rank from which a song counts as one people know, 0..1. */
+const KNOWN_SONG_POPULARITY = 0.15;
+/** About 25,000 fans: "drake songs" means Drake, "sad songs" no band "Sad". */
+const KNOWN_ARTIST_POPULARITY = 0.6;
+
+/** The first page of Deezer's songs, shared with every search for the name. */
+function deezerSongs(
+  name: string,
+  signal?: AbortSignal,
+  limit = MIN_FETCH_LIMIT
+): Promise<ProviderOutcome<CanonicalTrack[]>> {
+  return callList(
+    'deezer',
+    `tracks:${normalizeText(name)}:1:${limit}`,
+    (queue) =>
+      deezer.searchTracks(name, limit, { timeoutMs: PROVIDER_TIMEOUT_MS, offset: 0, queue }),
+    signal
+  );
+}
+
+const NAMED_BY_QUERY = /^(exact_|title_starts_with|compact_title|artist_prefix|artist_and_title)/;
+
+/** A known song or singer accounts for every word. */
+function isKnownAs(query: string, songs: CanonicalTrack[]): boolean {
+  return rankTracks(songs, query)
+    .slice(0, 5)
+    .some(
+      (row) =>
+        row.hitLevel !== null &&
+        row.popularity >= KNOWN_SONG_POPULARITY &&
+        row.features.tokenCoverage === 1 &&
+        (row.features.exactTitle ||
+          row.features.exactArtist ||
+          row.matchReasons.some((reason) => NAMED_BY_QUERY.test(reason)))
+    );
+}
+
+/** Known, or one letter off a known name, which the search corrects by itself. */
+function isNearlyKnownAs(query: string, songs: CanonicalTrack[]): boolean {
+  return (
+    isKnownAs(query, songs) ||
+    rankTracks(songs, query).some(
+      (row) =>
+        row.hitLevel !== null &&
+        row.popularity >= KNOWN_SONG_POPULARITY &&
+        row.features.fuzzySimilarity >= 0.84
+    )
+  );
+}
+
+/**
+ * The words to search for. Most searches say what they mean and cost nothing
+ * here; the others are checked against Deezer, whose answers the search itself
+ * then finds in the cache.
+ */
+async function wordsMeant(typed: string, type: SearchType, signal?: AbortSignal): Promise<string> {
+  const reading = readQuery(typed);
+  if (!reading) return typed;
+  if (reading.sure) return wordsMeant(reading.query, type, signal);
+  // "Best of ABBA" is an album, "drake songs" a playlist.
+  if (type === 'albums' || type === 'playlists') return typed;
+  const asTyped = deezerSongs(typed, signal);
+  if (reading.wants === 'artist') {
+    const [songs, artists] = await Promise.all([
+      asTyped,
+      callList(
+        'deezer',
+        `artists:${normalizeText(reading.query)}:1:${MIN_FETCH_LIMIT}`,
+        (queue) =>
+          deezer.searchArtists(reading.query, MIN_FETCH_LIMIT, {
+            timeoutMs: PROVIDER_TIMEOUT_MS,
+            offset: 0,
+            queue,
+          }),
+        signal
+      ),
+    ]);
+    const isArtist = rankArtistsForQuery(artists.data, reading.query)
+      .slice(0, 3)
+      .some(
+        (row) =>
+          row.baseScore >= 75 && worldwideArtistPopularity(row.item) >= KNOWN_ARTIST_POPULARITY
+      );
+    return isArtist && !isKnownAs(typed, songs.data) ? reading.query : typed;
+  }
+  const [songs, meant] = await Promise.all([asTyped, deezerSongs(reading.query, signal)]);
+  return !isKnownAs(typed, songs.data) && isNearlyKnownAs(reading.query, meant.data)
+    ? reading.query
+    : typed;
+}
+
 export async function searchCatalog(
   query: string,
   type: SearchType = 'all',
   signal?: AbortSignal,
   options?: SearchEngineOptions
 ): Promise<SearchResults> {
-  const trimmed = query.trim();
-  if (!trimmed) return {};
+  const typed = query.trim();
+  if (!typed) return {};
+  if (signal?.aborted) return {};
+  const trimmed = await wordsMeant(typed, type, signal);
   if (signal?.aborted) return {};
 
   const page = Math.max(1, options?.page ?? 1);
@@ -431,17 +542,7 @@ export async function searchCatalog(
 
   // Deezer answers with popularity, so one extra list tells how big a song is.
   const songsNamed = (name: string, wanted = signal): Promise<ProviderOutcome<CanonicalTrack[]>> =>
-    callList(
-      'deezer',
-      `tracks:${normalizeText(name)}:1:${fetchLimit}`,
-      (queue) =>
-        deezer.searchTracks(name, fetchLimit, {
-          timeoutMs: PROVIDER_TIMEOUT_MS,
-          offset: 0,
-          queue,
-        }),
-      wanted
-    );
+    deezerSongs(name, wanted, fetchLimit);
   // Ends when the caller leaves, or when the first round has waited long enough.
   const firstRound = new AbortController();
   signal?.addEventListener('abort', () => firstRound.abort(), { once: true });
@@ -584,11 +685,7 @@ export async function searchCatalog(
   const playlistSlots: Slots<CanonicalPlaylist> = [];
 
   /** `complete`: songs, artists and albums are in, only playlists are missing. */
-  const emitPartial = (complete = false): void => {
-    const onPartial = options?.onPartial;
-    // Before Deezer has answered, covers nobody knows would lead the list and
-    // the real song would replace them a moment later.
-    if (!onPartial || signal?.aborted || !isRankable) return;
+  const rankPartial = (complete: boolean): SearchResults | null => {
     const partialTracks = received(trackSlots);
     const partialArtists = received(artistSlots);
     const partialAlbums = received(albumSlots);
@@ -674,16 +771,28 @@ export async function searchCatalog(
       (result.artists?.data.length ?? 0) +
       (result.albums?.data.length ?? 0) +
       (result.playlists?.data.length ?? 0);
-    if (total === 0) return;
+    if (total === 0) return null;
     settleGuesses(result, rankings);
     const top = pickTop(plan.tokens, plan.intent, tasteOf, leaders);
     if (top) result.topResult = top;
     if (complete) {
       // A doubtful answer may still be corrected; only a sure one is final.
-      if (!top || result.lowConfidence) return;
+      if (!top || result.lowConfidence) return null;
       delete result.interim;
     }
-    onPartial(result);
+    return result;
+  };
+
+  const emitPartial = (complete = false): void => {
+    // Before Deezer has answered, covers nobody knows would lead the list and
+    // the real song would replace them a moment later.
+    if (signal?.aborted || !isRankable) return;
+    if (!complete && options?.onInterim) {
+      options.onInterim(() => rankPartial(false));
+      return;
+    }
+    const partial = options?.onPartial ? rankPartial(complete) : null;
+    if (partial) options?.onPartial?.(partial);
   };
 
   /** Puts every answer in its own place, so arriving first is no advantage. */
@@ -734,15 +843,26 @@ export async function searchCatalog(
     outcomes.some((outcome) => !isSuccessStatus(outcome.status));
 
   // "embrace it sexyy red": no catalog finds a song by its title and a guest.
-  // When nothing covers every typed word, look for the first words as a title.
+  // When nothing covers every typed word, look for the first words as a title,
+  // for the last one as a singer ("el bakht wegz", filed as "البخت") and for the
+  // last two as one word ("acdc thunder struck").
   if (needTracks && page === 1 && plan.tokens.length >= 3 && !categoryFailed(trackOutcomes)) {
     const covered = rankTracks(poolFromOutcomes(trackOutcomes, nonLatin), trimmed).some(
-      (row) => row.baseScore > 0 && row.features.tokenCoverage === 1
+      (row) =>
+        row.baseScore > 0 &&
+        row.features.tokenCoverage === 1 &&
+        // A video title on Audius names everything and is not the song.
+        row.track.providerIds['audius'] === undefined
     );
     if (!covered) {
       const titles = [1, 2]
         .map((guestWords) => plan.tokens.slice(0, -guestWords))
         .filter((words) => words.length >= 2)
+        .concat([
+          // Asked for as "ويجز", Deezer also returns what is filed in Arabic.
+          [aliasQueryVariants(plan.tokens.at(-1) ?? '', 1)[0] ?? plan.tokens.at(-1) ?? ''],
+          [...plan.tokens.slice(0, -2), plan.tokens.slice(-2).join('')],
+        ])
         .map((words) => songsNamed(words.join(' ')));
       trackOutcomes.push(...(await Promise.all(titles)));
       if (signal?.aborted) return {};
@@ -1205,7 +1325,7 @@ export async function searchCatalog(
     trackCorrection ?? artistCorrection ?? albumCorrection ?? playlistCorrection;
   if (appliedCorrection) {
     results.correction = {
-      original: trimmed,
+      original: typed,
       corrected: appliedCorrection.corrected,
     };
   }

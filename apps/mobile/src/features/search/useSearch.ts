@@ -68,7 +68,11 @@ export function useSearch(
         ? undefined
         : queryClient.getQueryData<InfiniteData<SearchResults>>(queryKey)?.pages[0];
       const fetched = await musicApi
-        .search(trimmed, type, signal, { page, mode, ...(early ? { onPartial: early.offer } : {}) })
+        .search(trimmed, type, signal, {
+          page,
+          mode,
+          ...(early ? { onPartial: early.offer, onInterim: early.offerLater } : {}),
+        })
         .finally(() => early?.stop());
       // A partial refresh is not allowed to downgrade a complete page that is
       // already on screen (or cached): keep the good rows, provider failures

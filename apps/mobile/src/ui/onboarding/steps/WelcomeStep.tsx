@@ -1,5 +1,5 @@
 import { Pressable, View } from 'react-native';
-import Ionicons from '@react-native-vector-icons/ionicons';
+import { Logo } from '../../components/Logo';
 import { Text } from '../../components/Text';
 import { colors, radii, spacing } from '../../theme';
 import { BigButton, Footer, Rise, Springy } from '../parts';
@@ -23,18 +23,7 @@ export function WelcomeStep({
       <View pointerEvents="none" style={{ paddingHorizontal: spacing.lg, gap: 12 }}>
         <Rise delay={250}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <View
-              style={{
-                width: 30,
-                height: 30,
-                borderRadius: 9,
-                alignItems: 'center',
-                justifyContent: 'center',
-                backgroundColor: colors.accent,
-              }}
-            >
-              <Ionicons name="musical-notes" size={17} color={colors.onAccent} />
-            </View>
+            <Logo size={32} />
             <Text style={{ fontSize: 19, lineHeight: 25, fontWeight: '900' }}>Sinc</Text>
           </View>
         </Rise>

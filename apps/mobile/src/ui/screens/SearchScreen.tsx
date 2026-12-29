@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Keyboard, Pressable, ScrollView, View } from 'react-native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -268,14 +268,16 @@ export function SearchScreen() {
     return entities.slice(0, 500);
   }, [followedArtists, favorites, downloadedTracks, followedAlbums, playlists, data]);
 
+  // Letters come first: the suggestions may be a moment behind fast typing.
+  const suggestedFor = useDeferredValue(input);
   const suggestions = useMemo(
     () =>
       buildSearchSuggestions({
-        query: input,
+        query: suggestedFor,
         recent: recentSearches,
         entities: suggestionEntities,
       }),
-    [input, recentSearches, suggestionEntities]
+    [suggestedFor, recentSearches, suggestionEntities]
   );
   const remoteTracks = useMemo(
     () =>
