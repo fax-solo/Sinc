@@ -10,6 +10,7 @@ import {
   useDownloadsStore,
 } from '../library/downloadsStore';
 import { useDownloadPreferences } from '../library/downloadPreferences';
+import { useCrossfade } from '../player/crossfade';
 import { useLyricsPreferences } from '../lyrics/lyricsPreferences';
 import { useDisplayPreferences } from '../../features/display/displayPreferences';
 import { useAuthStore } from '../../features/auth/authStore';
@@ -962,6 +963,7 @@ export function initAutoBackup(): void {
   useLyricsPreferences.subscribe(onStoreChange);
   useDownloadPreferences.subscribe(onStoreChange);
   useDisplayPreferences.subscribe(onStoreChange);
+  useCrossfade.subscribe(onStoreChange);
   useCanvasChoices.subscribe(onStoreChange);
   usePersonalizationStore.subscribe(onStoreChange);
   useLyricsStore.subscribe(onStoreChange);

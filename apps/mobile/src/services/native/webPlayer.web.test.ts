@@ -5,6 +5,11 @@ class FakeAudio {
   static last: FakeAudio;
   static count = 0;
   src = '';
+  duration = 100;
+  volume = 1;
+  paused = false;
+  readyState = 4;
+  removeAttribute = vi.fn();
   currentTime = 0;
   error: { message: string } | null = null;
   load = vi.fn();
@@ -108,5 +113,74 @@ describe('web player', () => {
 
     await after.pause();
     expect(audio.pause).toHaveBeenCalledTimes(1);
+  });
+
+  describe('crossfade', () => {
+    const settings = {
+      enabled: true,
+      durationMs: 6000,
+      style: 'smooth',
+      keepAlbums: false,
+    } as const;
+
+    /** Song a near its end with b waiting; returns the element b plays in. */
+    async function nearTheEnd(change: Partial<typeof settings> | object = {}, album = false) {
+      const { player, audio } = await start('a');
+      const finished: string[] = [];
+      player.addCompletionListener((id) => finished.push(id));
+      await player.setCrossfade?.({ ...settings, ...change });
+      await player.prepareNext?.('b', 'https://audio.test/b', undefined, {
+        ...info,
+        continuesAlbum: album,
+      });
+      audio.currentTime = 90;
+      audio.emit('timeupdate');
+      const loaded = FakeAudio.last;
+      audio.currentTime = 94.5;
+      audio.emit('timeupdate');
+      return { player, old: audio, next: loaded, finished };
+    }
+
+    it('plays both songs while one fades into the other', async () => {
+      const { player, old, next, finished } = await nearTheEnd();
+      expect(next).not.toBe(old);
+      expect(finished).toEqual(['a']);
+      expect((await player.getState()).trackId).toBe('b');
+
+      // The app answers a finished song by loading the next; it already plays.
+      await player.load('b', 'https://audio.test/b', undefined, undefined, info);
+      expect(next.load).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(2700);
+      expect(old.pause).not.toHaveBeenCalled();
+      expect(old.volume).toBeGreaterThan(0.5);
+      expect(next.volume).toBeGreaterThan(0.5);
+
+      // The old element reaching its end is no second change of song.
+      old.emit('ended');
+      expect(finished).toEqual(['a']);
+      await vi.advanceTimersByTimeAsync(3500);
+      expect(old.pause).toHaveBeenCalled();
+      expect(next.volume).toBe(1);
+    });
+
+    it('stops at once when the listener pauses or picks another song', async () => {
+      const paused = await nearTheEnd();
+      await paused.player.pause();
+      expect(paused.old.pause).toHaveBeenCalled();
+      expect(paused.next.volume).toBe(1);
+
+      const skipped = await nearTheEnd();
+      await skipped.player.load('b', 'https://audio.test/b', undefined, undefined, info);
+      await skipped.player.load('c', 'https://audio.test/c', undefined, undefined, info);
+      expect(skipped.old.pause).toHaveBeenCalled();
+      expect(skipped.next.src).toBe('https://audio.test/c');
+    });
+
+    it('leaves songs alone when off, and on albums that stay together', async () => {
+      expect((await nearTheEnd({ enabled: false })).finished).toEqual([]);
+      expect((await nearTheEnd({ keepAlbums: true }, true)).finished).toEqual([]);
+      expect((await nearTheEnd({ keepAlbums: true }, false)).finished).toEqual(['a']);
+    });
   });
 });

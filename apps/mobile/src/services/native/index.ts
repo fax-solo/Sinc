@@ -78,6 +78,10 @@ function createPlayer(): NativePlayerModule {
             module.prepareNext(trackId, uri, mimeType ?? null, metadata ?? null)
         : undefined,
     clearNext: typeof module.clearNext === 'function' ? () => module.clearNext() : undefined,
+    setCrossfade:
+      typeof module.setCrossfade === 'function'
+        ? (settings) => module.setCrossfade(settings)
+        : undefined,
     preloadStream:
       typeof module.preloadStream === 'function'
         ? (uri, mimeType, maxBytes) => module.preloadStream(uri, mimeType ?? null, maxBytes ?? 0)

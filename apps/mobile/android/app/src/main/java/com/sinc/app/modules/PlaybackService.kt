@@ -3,6 +3,8 @@ package com.sinc.app.modules
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -31,7 +33,7 @@ import com.sinc.app.MainActivity
 import com.sinc.app.R
 
 /**
- * Foreground media service that owns the single process-wide ExoPlayer and its
+ * Foreground media service that owns the process-wide ExoPlayer and its
  * MediaSession. The module never creates players itself; it talks to this
  * service so playback keeps running (and stays controllable from the lock
  * screen / notification shade) while the app is backgrounded.
@@ -79,38 +81,87 @@ class PlaybackService : MediaSessionService() {
       synchronized(playerLock) {
         exoPlayer?.let { return it }
         appContext = context.applicationContext
-        val policy = AdaptiveBufferPolicy(DeviceMemoryProfile.isLowRam(context))
-        policy.setMetered(DeviceMemoryProfile.isMeteredNetwork(context))
-        bufferPolicy = policy
-        val player = ExoPlayer.Builder(context)
-          .setAudioAttributes(AudioAttributes.DEFAULT, true)
-          .setHandleAudioBecomingNoisy(true)
-          .setLoadControl(AdaptiveLoadControl(policy))
-          // Audio-only background playback: keep a partial wake lock (and the
-          // Wi-Fi lock for streaming) while the player is actually playing, so
-          // Doze/deep sleep cannot starve the renderer when the screen is off.
-          // ExoPlayer releases it on pause/stop.
-          .setWakeMode(C.WAKE_MODE_NETWORK)
-          .build()
-        // Native next-track preparation: Media3 buffers the playlist item
-        // after the current one with this same player/allocator, so skipping
-        // or reaching the end reuses a prepared MediaPeriod instead of
-        // reopening the stream. The target is small on purpose (compressed
-        // audio, a few hundred KB) and lower on low-RAM devices.
-        player.setPreloadConfiguration(
-          ExoPlayer.PreloadConfiguration(DeviceMemoryProfile.preloadDurationUs(context))
-        )
-        lastMediaId = player.currentMediaItem?.mediaId
-        player.addListener(playerListener)
-        player.addAnalyticsListener(analyticsListener)
-        exoPlayer = player
-        return player
+        val built = buildPlayer(context)
+        lastMediaId = built.player.currentMediaItem?.mediaId
+        adopt(built)
+        return built.player
       }
+    }
+
+    /** A player together with the policy that decides how much it buffers. */
+    class BuiltPlayer(val player: ExoPlayer, val policy: AdaptiveBufferPolicy)
+
+    /** Builds a player nobody listens to yet; [adopt] makes it the shared one. */
+    @OptIn(UnstableApi::class)
+    fun buildPlayer(context: Context): BuiltPlayer {
+      val policy = AdaptiveBufferPolicy(DeviceMemoryProfile.isLowRam(context))
+      policy.setMetered(DeviceMemoryProfile.isMeteredNetwork(context))
+      val player = ExoPlayer.Builder(context)
+        .setAudioAttributes(AudioAttributes.DEFAULT, true)
+        .setHandleAudioBecomingNoisy(true)
+        .setLoadControl(AdaptiveLoadControl(policy))
+        // Audio-only background playback: keep a partial wake lock (and the
+        // Wi-Fi lock for streaming) while the player is actually playing, so
+        // Doze/deep sleep cannot starve the renderer when the screen is off.
+        // ExoPlayer releases it on pause/stop.
+        .setWakeMode(C.WAKE_MODE_NETWORK)
+        .build()
+      // Native next-track preparation: Media3 buffers the playlist item
+      // after the current one with this same player/allocator, so skipping
+      // or reaching the end reuses a prepared MediaPeriod instead of
+      // reopening the stream. The target is small on purpose (compressed
+      // audio, a few hundred KB) and lower on low-RAM devices.
+      player.setPreloadConfiguration(
+        ExoPlayer.PreloadConfiguration(DeviceMemoryProfile.preloadDurationUs(context))
+      )
+      return BuiltPlayer(player, policy)
+    }
+
+    private fun adopt(built: BuiltPlayer) {
+      built.player.addListener(playerListener)
+      built.player.addAnalyticsListener(analyticsListener)
+      bufferPolicy = built.policy
+      exoPlayer = built.player
+    }
+
+    /**
+     * Crossfade: [built] becomes the shared player while [old] fades out on its
+     * own. For JS and the lock screen this is an automatic change of song.
+     */
+    @OptIn(UnstableApi::class)
+    fun handOver(old: ExoPlayer, built: BuiltPlayer) {
+      val oldId = old.currentMediaItem?.mediaId
+      val player = built.player
+      val newId = player.currentMediaItem?.mediaId
+      old.removeListener(playerListener)
+      old.removeAnalyticsListener(analyticsListener)
+      // Android gives audio focus to one player at a time. Left as it is, the
+      // old song would be told to stop as soon as the new one starts.
+      old.setAudioAttributes(AudioAttributes.DEFAULT, /* handleAudioFocus= */ false)
+
+      lastMediaId = newId
+      activeModule?.emitCompletion(oldId)
+      newId?.let { PlaybackMetrics.beginLoad(it, preloaded = true) }
+      PlaybackMetrics.onPrepared()
+      preferredDevice()?.let { player.setPreferredAudioDevice(it) }
+      adopt(built)
+      player.playWhenReady = true
+      serviceInstance?.let { service ->
+        service.mediaSession?.player = service.sessionPlayer(player)
+      }
+      notifyState()
+    }
+
+    private fun preferredDevice(): AudioDeviceInfo? {
+      val id = preferredAudioDeviceId ?: return null
+      val audio = appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+      return audio?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.firstOrNull { it.id == id }
     }
 
     fun playerOrNull(): ExoPlayer? = exoPlayer
 
     fun releasePlayer() {
+      SincCrossfade.cancel()
       val p = exoPlayer ?: return
       p.stop()
       p.release()
@@ -232,7 +283,16 @@ class PlaybackService : MediaSessionService() {
         PlaybackMetrics.onFirstPlay()
         PlaybackMetrics.onBufferingEnd()
       }
+      SincCrossfade.wake()
       notifyState()
+    }
+
+    override fun onPositionDiscontinuity(
+      oldPosition: Player.PositionInfo,
+      newPosition: Player.PositionInfo,
+      reason: Int,
+    ) {
+      SincCrossfade.wake()
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -311,7 +371,7 @@ class PlaybackService : MediaSessionService() {
       )
 
     mediaSession =
-      MediaSession.Builder(this, SincQueueRoutingPlayer(player) { command -> emitCommand(command) })
+      MediaSession.Builder(this, sessionPlayer(player))
         .setSessionActivity(sessionActivity)
         .setCustomLayout(customLayout())
         .setCallback(
@@ -452,6 +512,9 @@ class PlaybackService : MediaSessionService() {
       }
     }
   }
+
+  private fun sessionPlayer(player: Player): Player =
+    SincQueueRoutingPlayer(player) { command -> emitCommand(command) }
 
   private fun emitCommand(command: String) {
     activeModule?.emitCommand(command, null)

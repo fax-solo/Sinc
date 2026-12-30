@@ -32,6 +32,7 @@ export type RootStackParamList = {
   Appearance: undefined;
   StorageDownloads: undefined;
   DownloadSettings: undefined;
+  PlaybackSettings: undefined;
   Notifications: undefined;
   NotificationSettings: undefined;
   Downloads: undefined;

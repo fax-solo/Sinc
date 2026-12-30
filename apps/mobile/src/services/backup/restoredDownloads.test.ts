@@ -220,8 +220,21 @@ describe('backup settings', () => {
 
   it('drops unknown keys and impossible values', () => {
     expect(
-      normalizeBackupSettings({ lyrics: { fontSize: 'huge', autoScroll: false, evil: 1 } })
-    ).toEqual({ lyrics: { autoScroll: false }, downloads: {}, display: {} });
-    expect(normalizeBackupSettings(undefined)).toEqual({ lyrics: {}, downloads: {}, display: {} });
+      normalizeBackupSettings({
+        lyrics: { fontSize: 'huge', autoScroll: false, evil: 1 },
+        crossfade: { enabled: true, seconds: 90, style: 'soft' },
+      })
+    ).toEqual({
+      lyrics: { autoScroll: false },
+      downloads: {},
+      display: {},
+      crossfade: { enabled: true, style: 'soft' },
+    });
+    expect(normalizeBackupSettings(undefined)).toEqual({
+      lyrics: {},
+      downloads: {},
+      display: {},
+      crossfade: {},
+    });
   });
 });

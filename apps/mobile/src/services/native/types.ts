@@ -19,6 +19,17 @@ export interface NativeTrackMetadata {
   artworkUrl?: string;
   durationMs?: number;
   favorite?: boolean;
+  /** Follows the current song on the same album. */
+  continuesAlbum?: boolean;
+}
+
+/** How one song leads into the next. */
+export interface NativeCrossfade {
+  enabled: boolean;
+  durationMs: number;
+  style: 'smooth' | 'soft' | 'mix';
+  /** No fade between songs marked `continuesAlbum`. */
+  keepAlbums: boolean;
 }
 
 /** Commands issued by the lock-screen / notification media controls. */
@@ -86,6 +97,8 @@ export interface NativePlayerModule {
   ): Promise<boolean>;
   /** Drops the prepared next item after a queue change. */
   clearNext?(): Promise<void>;
+  /** Kept until it is called again. Optional on older builds. */
+  setCrossfade?(settings: NativeCrossfade): Promise<void>;
   /** Warms the first bytes of a remote stream into the shared disk cache. */
   preloadStream?(uri: string, mimeType?: string, maxBytes?: number): Promise<boolean>;
   /** Cancels one background byte warm (its track left the upcoming window). */

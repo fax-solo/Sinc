@@ -1,14 +1,21 @@
 /**
- * Browser stand-in for SincPlayer: a single <audio> element that reports the
- * same events as the Media3 service, so the player, queue and lyrics screens
- * can be exercised on localhost. No preloading, lock screen or audio focus.
+ * Browser stand-in for SincPlayer: an <audio> element that reports the same
+ * events as the Media3 service, so the player, queue and lyrics screens can be
+ * exercised on localhost. No lock screen or audio focus. As in the service, a
+ * crossfade starts the next song in a second element, which then takes over.
  *
  * Saving a file makes the dev server run this code again in an open page. Like
  * the Media3 service, the session outlives that: the new code takes over the
  * song that is playing, and only the new code hears from it. A second <audio>
  * would play on with nothing on screen able to stop it.
  */
-import type { NativePlaybackState, NativePlayerModule, NativeProgressEvent } from './types';
+import { crossfadeGains, crossfadeLengthMs } from '../player/crossfade';
+import type {
+  NativeCrossfade,
+  NativePlaybackState,
+  NativePlayerModule,
+  NativeProgressEvent,
+} from './types';
 
 function emitter<T>() {
   const listeners = new Set<(event: T) => void>();
@@ -25,6 +32,18 @@ function emitter<T>() {
 
 /** Audio servers refuse a good address now and then; asking again works. */
 const RETRY_DELAY_MS = 400;
+
+const FADE_STEP_MS = 40;
+/** How early the next song is loaded for a crossfade. */
+const PREPARE_AHEAD_MS = 10_000;
+
+interface Next {
+  trackId: string;
+  uri: string;
+  continuesAlbum: boolean;
+  /** Loaded and silent, once the current song is nearly over. */
+  audio?: HTMLAudioElement;
+}
 
 interface Session {
   audio: HTMLAudioElement;
@@ -49,10 +68,24 @@ export function createWebPlayer(): NativePlayerModule {
     retried: false,
     release: () => {},
   });
-  session.release = () => listening.abort();
-  const { audio } = session;
-  const listen = (event: string, listener: () => void) =>
-    audio.addEventListener(event, listener, { signal: listening.signal });
+  /** Replaced by the element of the next song in a crossfade. */
+  let { audio } = session;
+  const listeners: [event: string, listener: () => void][] = [];
+  const connect = (element: HTMLAudioElement) => {
+    for (const [event, listener] of listeners) {
+      element.addEventListener(
+        event,
+        // An element that only fades out has nothing to say any more.
+        () => {
+          if (element === audio) listener();
+        },
+        { signal: listening.signal }
+      );
+    }
+  };
+  const listen = (event: string, listener: () => void) => {
+    listeners.push([event, listener]);
+  };
   const progress = emitter<NativeProgressEvent>();
   const completion = emitter<string>();
   const errors = emitter<string>();
@@ -85,6 +118,7 @@ export function createWebPlayer(): NativePlayerModule {
   }
   listen('timeupdate', () => {
     if (!session.trackId) return;
+    planFade();
     progress.emit({
       trackId: session.trackId,
       positionMs: positionMs(),
@@ -113,9 +147,104 @@ export function createWebPlayer(): NativePlayerModule {
     }, RETRY_DELAY_MS);
   });
 
+  connect(audio);
+
+  let crossfade: NativeCrossfade | null = null;
+  let next: Next | null = null;
+  let fade: { old: HTMLAudioElement; timer: ReturnType<typeof setInterval> } | null = null;
+  /** Already playing because of a crossfade, so loading it changes nothing. */
+  let takenOver: string | null = null;
+
+  const silence = (element: HTMLAudioElement | undefined) => {
+    if (!element) return;
+    element.pause();
+    element.removeAttribute('src');
+    element.load();
+  };
+  const endFade = () => {
+    if (!fade) return;
+    clearInterval(fade.timer);
+    silence(fade.old);
+    fade = null;
+    audio.volume = 1;
+  };
+  const setNext = (value: Next | null) => {
+    silence(next?.audio);
+    next = value;
+  };
+  session.release = () => {
+    listening.abort();
+    endFade();
+    setNext(null);
+  };
+
+  const startFade = (
+    incoming: HTMLAudioElement,
+    lengthMs: number,
+    style: NativeCrossfade['style']
+  ) => {
+    const finished = session.trackId;
+    const old = audio;
+    takenOver = session.trackId = next?.trackId ?? null;
+    next = null;
+    session.audio = audio = incoming;
+    session.retried = false;
+    connect(audio);
+    void audio.play().catch(() => {});
+    const startedAt = Date.now();
+    const step = () => {
+      const progress = (Date.now() - startedAt) / lengthMs;
+      if (progress >= 1) return endFade();
+      const gains = crossfadeGains(style, progress);
+      old.volume = gains.outgoing;
+      audio.volume = gains.incoming;
+    };
+    fade = { old, timer: setInterval(step, FADE_STEP_MS) };
+    if (finished) completion.emit(finished);
+  };
+
+  /** Runs with every progress event; those are frequent enough to start on time. */
+  function planFade() {
+    if (!crossfade?.enabled || !next || fade || audio.paused) return;
+    if (crossfade.keepAlbums && next.continuesAlbum) return;
+    const nextMs = (next.audio?.duration ?? 0) * 1000;
+    const length = crossfadeLengthMs(crossfade.durationMs, durationMs(), nextMs);
+    const remaining = durationMs() - positionMs();
+    if (length === 0 || remaining > length + PREPARE_AHEAD_MS) return;
+    if (!next.audio) {
+      next.audio = new Audio();
+      next.audio.volume = 0;
+      next.audio.src = next.uri;
+      next.audio.load();
+    } else if (
+      remaining <= length &&
+      remaining > 500 &&
+      next.audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
+    ) {
+      startFade(next.audio, Math.min(length, remaining), crossfade.style);
+    }
+  }
+
   return {
     available: () => true,
+    setCrossfade: async (settings) => {
+      crossfade = settings;
+    },
+    prepareNext: async (trackId, uri, _mimeType, metadata) => {
+      if (next?.trackId !== trackId || next.uri !== uri) {
+        setNext({ trackId, uri, continuesAlbum: metadata?.continuesAlbum === true });
+      }
+      return true;
+    },
+    clearNext: async () => setNext(null),
     load: async (id, uri) => {
+      if (takenOver === id) {
+        takenOver = null;
+        return;
+      }
+      takenOver = null;
+      endFade();
+      setNext(null);
       session.trackId = id;
       session.wantsToPlay = false;
       session.retried = false;
@@ -136,12 +265,16 @@ export function createWebPlayer(): NativePlayerModule {
     pause: async () => {
       session.wantsToPlay = false;
       audio.pause();
+      endFade();
     },
     seekTo: async (ms) => {
       audio.currentTime = ms / 1000;
     },
     stop: async () => {
       session.trackId = null;
+      takenOver = null;
+      endFade();
+      setNext(null);
       audio.pause();
       audio.removeAttribute('src');
       audio.load();

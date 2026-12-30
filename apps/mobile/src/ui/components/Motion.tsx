@@ -23,6 +23,7 @@ export const LOOP_ON_NATIVE = Platform.OS !== 'web';
 /** A pressable that gives under the finger and springs back. */
 export function Springy({
   onPress,
+  onLongPress,
   children,
   label,
   style,
@@ -34,6 +35,7 @@ export function Springy({
   give = 0.94,
 }: {
   onPress: (event: GestureResponderEvent) => void;
+  onLongPress?: () => void;
   children: ReactNode;
   label: string;
   style?: StyleProp<ViewStyle>;
@@ -60,6 +62,7 @@ export function Springy({
   return (
     <Pressable
       onPress={onPress}
+      onLongPress={onLongPress}
       onPressIn={() => to(give)}
       onPressOut={() => to(1)}
       disabled={disabled}

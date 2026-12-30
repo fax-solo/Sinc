@@ -83,6 +83,7 @@ object SincPlaybackEngine {
       // rebuilding the source. replaceMediaItem keeps the prepared period when
       // the URI is unchanged and refreshes metadata/URL otherwise.
       PlaybackDecisions.LoadAction.PROMOTE_NEXT -> {
+        SincCrossfade.cancel()
         PlaybackMetrics.beginLoad(trackId, preloaded = true, nowMs = now)
         exo.replaceMediaItem(nextIndex, item)
         exo.seekToNextMediaItem()
@@ -95,6 +96,7 @@ object SincPlaybackEngine {
       }
 
       PlaybackDecisions.LoadAction.REBUILD -> {
+        SincCrossfade.cancel()
         PlaybackMetrics.beginLoad(trackId, preloaded = false, nowMs = now)
         exo.setMediaSource(buildSource(context, item, mimeType))
         exo.prepare()
@@ -137,6 +139,19 @@ object SincPlaybackEngine {
         uri = uri,
       )
 
+    if (action != PlaybackDecisions.NextAction.IGNORE) {
+      SincCrossfade.setNext(
+        context,
+        SincCrossfade.Next(
+          item = item,
+          mimeType = mimeType,
+          durationMs = item.mediaMetadata.durationMs ?: 0,
+          continuesAlbum =
+            metadata?.hasKey("continuesAlbum") == true && metadata.getBoolean("continuesAlbum"),
+        ),
+      )
+    }
+
     return when (action) {
       PlaybackDecisions.NextAction.IGNORE -> false
       PlaybackDecisions.NextAction.KEEP -> true
@@ -156,6 +171,7 @@ object SincPlaybackEngine {
   }
 
   fun clearNext() {
+    SincCrossfade.clearNext()
     val exo = PlaybackService.playerOrNull() ?: return
     val currentIndex = exo.currentMediaItemIndex
     if (currentIndex < 0) return

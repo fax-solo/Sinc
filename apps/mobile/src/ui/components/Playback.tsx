@@ -7,6 +7,7 @@ import { colors, miniPlayerHeight, radii, spacing } from '../theme';
 import { Text } from './Text';
 import { RoundPlayButton } from './Buttons';
 import { CoverLight } from './CoverLight';
+import { CrossfadeButton } from './Crossfade';
 import { Rise, Springy } from './Motion';
 import { CoverRecord, useRecordTints } from './Record';
 import { CanvasLayer } from '../canvas/CanvasLayer';
@@ -446,6 +447,7 @@ export function MiniPlayer() {
               </View>
             </Rise>
           </Animated.View>
+          <CrossfadeButton />
           <RoundPlayButton
             playing={playing}
             loading={loading}

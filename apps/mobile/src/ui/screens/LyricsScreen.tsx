@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Linking,
-  PanResponder,
   Pressable,
   ScrollView,
   Share,
@@ -17,6 +16,7 @@ import { useIsFocused, useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLightEffects } from '../../hooks/useLightEffects';
 import { useVisiblePlayer } from '../../hooks/useVisiblePlayer';
+import { StepSlider } from '../components/StepSlider';
 import { Text } from '../components/Text';
 import { IconButton, RoundPlayButton } from '../components/Buttons';
 import { Springy } from '../components/Motion';
@@ -96,79 +96,31 @@ function TimeLabels({ fallbackDurationMs }: { fallbackDurationMs: number }) {
   );
 }
 
-/** ±SYNC_MAX_MS slider; commits on release to avoid a write per pixel. */
+const OFFSET_STEP_MS = 50;
+
+function offsetLabel(value: number): string {
+  return value === 0 ? 'Lyrics timing' : `${value > 0 ? '+' : ''}${(value / 1000).toFixed(2)}s`;
+}
+
+/** ±SYNC_MAX_MS slider; commits on release to avoid a write per step. */
 function OffsetSlider({ value, onChange }: { value: number; onChange: (value: number) => void }) {
-  const widthRef = useRef(1);
-  const onChangeRef = useRef(onChange);
   const [dragging, setDragging] = useState<number | null>(null);
-
-  useEffect(() => {
-    onChangeRef.current = onChange;
-  }, [onChange]);
-
-  const responder = useMemo(() => {
-    const valueFromX = (x: number): number => {
-      const ratio = Math.min(1, Math.max(0, x / Math.max(1, widthRef.current)));
-      return Math.round(((ratio * SYNC_MAX_MS * 2 - SYNC_MAX_MS) / 50) * 50);
-    };
-    // Gesture callbacks read refs only after mount; the responder is stable.
-    // eslint-disable-next-line react-hooks/refs
-    return PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: () => true,
-      onPanResponderTerminationRequest: () => false,
-      onPanResponderGrant: (event) => setDragging(valueFromX(event.nativeEvent.locationX)),
-      onPanResponderMove: (event) => setDragging(valueFromX(event.nativeEvent.locationX)),
-      onPanResponderRelease: (event) => {
-        const next = valueFromX(event.nativeEvent.locationX);
-        setDragging(null);
-        onChangeRef.current(next);
-      },
-      onPanResponderTerminate: () => setDragging(null),
-    });
-  }, []);
-
   const shown = dragging ?? value;
-  const ratio = (shown + SYNC_MAX_MS) / (SYNC_MAX_MS * 2);
 
   return (
-    <View style={{ gap: 2 }}>
-      <View
-        {...responder.panHandlers}
-        onLayout={(event) => {
-          widthRef.current = event.nativeEvent.layout.width;
+    <View>
+      <StepSlider
+        value={shown / OFFSET_STEP_MS}
+        min={-SYNC_MAX_MS / OFFSET_STEP_MS}
+        max={SYNC_MAX_MS / OFFSET_STEP_MS}
+        onChange={(steps) => setDragging(steps * OFFSET_STEP_MS)}
+        onDone={(steps) => {
+          setDragging(null);
+          onChange(steps * OFFSET_STEP_MS);
         }}
-        accessibilityRole="adjustable"
-        accessibilityLabel="Lyrics timing offset"
-        accessibilityValue={{ min: -SYNC_MAX_MS, max: SYNC_MAX_MS, now: Math.round(shown) }}
-        style={{ height: 34, justifyContent: 'center' }}
-      >
-        <View style={{ height: 4, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.14)' }}>
-          <View
-            style={{
-              position: 'absolute',
-              left: 0,
-              top: 0,
-              bottom: 0,
-              width: `${ratio * 100}%`,
-              borderRadius: 2,
-              backgroundColor: colors.accent,
-            }}
-          />
-          <View
-            style={{
-              position: 'absolute',
-              top: -6,
-              left: `${ratio * 100}%`,
-              marginLeft: -8,
-              width: 16,
-              height: 16,
-              borderRadius: 8,
-              backgroundColor: '#FFFFFF',
-            }}
-          />
-        </View>
-      </View>
+        label="Lyrics timing offset"
+        valueText={offsetLabel(shown)}
+      />
       <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
         <Text variant="caption" style={{ color: 'rgba(255,255,255,0.45)' }}>
           -5s
@@ -180,7 +132,7 @@ function OffsetSlider({ value, onChange }: { value: number; onChange: (value: nu
             color: shown === 0 ? 'rgba(255,255,255,0.55)' : colors.accentBright,
           }}
         >
-          {shown === 0 ? 'Lyrics timing' : `${shown > 0 ? '+' : ''}${(shown / 1000).toFixed(2)}s`}
+          {offsetLabel(shown)}
         </Text>
         <Text variant="caption" style={{ color: 'rgba(255,255,255,0.45)' }}>
           +5s

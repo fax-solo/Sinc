@@ -36,6 +36,7 @@ import type {
   NativeProgressEvent,
 } from '../native/types';
 import { similarSongsFor } from './autoplay';
+import { continuesAlbum, useCrossfade } from './crossfade';
 import { peekShuffled, selectCurrentTrack, usePlayerStore } from './playerStore';
 import { coverForSystem } from '../../api/artwork';
 import { usePlayerProgressStore } from './playerProgressStore';
@@ -295,7 +296,16 @@ class PlayerService {
         this.prepareNextForQueue();
       }
     });
+    this.sendCrossfade();
+    useCrossfade.subscribe(() => this.sendCrossfade());
     void this.syncFromNative();
+  }
+
+  private sendCrossfade(): void {
+    const { enabled, seconds, style, keepAlbums } = useCrossfade.getState();
+    void nativeBridge.player
+      .setCrossfade?.({ enabled, durationMs: seconds * 1000, style, keepAlbums })
+      .catch(() => undefined);
   }
 
   playQueue(tracks: CanonicalTrack[], startIndex = 0): Promise<void> {
@@ -1412,6 +1422,7 @@ class PlayerService {
         artworkUrl: coverForSystem(next.artworkUrl),
         durationMs: next.durationMs > 0 ? next.durationMs : undefined,
         favorite: useLibraryStore.getState().favoriteIds.has(next.id),
+        continuesAlbum: continuesAlbum(selectCurrentTrack(usePlayerStore.getState()), next),
       })
       .then((prepared) => {
         if (!prepared) forget();

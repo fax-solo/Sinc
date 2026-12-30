@@ -14,6 +14,7 @@ import { usePlayerProgressStore } from './playerProgressStore';
 import { useLibraryStore } from '../library/libraryStore';
 import { useDownloadsStore, type DownloadRecord } from '../library/downloadsStore';
 import { storage, STORAGE_KEYS } from '../../utils/storage';
+import { useCrossfade } from './crossfade';
 
 // The native keystore is unavailable under Node; keep anything that reaches
 // for it inert.
@@ -59,6 +60,7 @@ const {
     load: vi.fn(async () => {}),
     prepareNext: vi.fn(async () => true),
     clearNext: vi.fn(async () => {}),
+    setCrossfade: vi.fn(async () => {}),
     preloadStream: vi.fn(async () => true),
     cancelPreload: vi.fn(async () => {}),
     cancelPreloads: vi.fn(async () => {}),
@@ -907,6 +909,33 @@ describe('playerService', () => {
         'application/vnd.apple.mpegurl',
         expect.objectContaining({ title: 'Track itunes:2' })
       )
+    );
+  });
+
+  it('tells the native player how to blend songs, and which belong together', async () => {
+    const album = { id: 'album:1', title: 'Album' } as CanonicalTrack['album'];
+    const tracks = [track('itunes:1'), track('itunes:2'), track('itunes:3')].map((item, index) =>
+      index < 2 ? { ...item, album } : item
+    );
+    stubResolvePlayback(tracks);
+    playerService.initialize();
+
+    useCrossfade.setState({ enabled: true, seconds: 8, style: 'soft', keepAlbums: true });
+    expect(fakePlayer.setCrossfade).toHaveBeenLastCalledWith({
+      enabled: true,
+      durationMs: 8000,
+      style: 'soft',
+      keepAlbums: true,
+    });
+
+    await playerService.playQueue(tracks);
+    await vi.waitFor(() =>
+      expect(vi.mocked(fakePlayer.prepareNext!).mock.calls.at(-1)).toEqual([
+        'itunes:2',
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({ continuesAlbum: true }),
+      ])
     );
   });
 

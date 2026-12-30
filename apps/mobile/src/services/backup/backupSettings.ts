@@ -6,6 +6,7 @@
 import { useDisplayPreferences } from '../../features/display/displayPreferences';
 import { useDownloadPreferences } from '../library/downloadPreferences';
 import { useLyricsPreferences } from '../lyrics/lyricsPreferences';
+import { useCrossfade } from '../player/crossfade';
 
 const FLAG = [true, false] as const;
 const THREE_STEPS = ['soft', 'medium', 'strong'] as const;
@@ -43,6 +44,12 @@ const ALLOWED = {
     canvasLength: [12, 20, 30],
     canvasFirst: ['video', 'cover'],
   },
+  crossfade: {
+    enabled: FLAG,
+    seconds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    style: ['smooth', 'soft', 'mix'],
+    keepAlbums: FLAG,
+  },
 } as const;
 
 type Group = keyof typeof ALLOWED;
@@ -50,7 +57,7 @@ export type BackupSettings = Record<Group, Record<string, string | number | bool
 
 /** Keeps the known settings with a possible value; anything else is dropped. */
 export function normalizeBackupSettings(raw: unknown): BackupSettings {
-  const result: BackupSettings = { lyrics: {}, downloads: {}, display: {} };
+  const result: BackupSettings = { lyrics: {}, downloads: {}, display: {}, crossfade: {} };
   const groups = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   for (const group of Object.keys(ALLOWED) as Group[]) {
     const values = groups[group];
@@ -70,6 +77,7 @@ export function currentBackupSettings(): BackupSettings {
     lyrics: useLyricsPreferences.getState(),
     downloads: useDownloadPreferences.getState(),
     display: useDisplayPreferences.getState(),
+    crossfade: useCrossfade.getState(),
   });
 }
 
@@ -78,6 +86,7 @@ export function restoreBackupSettings(settings: BackupSettings): void {
   useLyricsPreferences.setState(settings.lyrics);
   useDownloadPreferences.setState(settings.downloads);
   useDisplayPreferences.setState(settings.display);
+  useCrossfade.setState(settings.crossfade);
   const display = useDisplayPreferences.getState();
   display.setArtworkQuality(display.artworkQuality);
 }

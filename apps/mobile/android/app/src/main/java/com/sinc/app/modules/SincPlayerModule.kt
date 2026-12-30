@@ -151,6 +151,25 @@ class SincPlayerModule(reactContext: ReactApplicationContext) :
     }
   }
 
+  /** How one song leads into the next. JS owns and stores these settings. */
+  @ReactMethod
+  fun setCrossfade(settings: ReadableMap, promise: Promise) {
+    mainHandler.post {
+      try {
+        SincCrossfade.configure(
+          reactApplicationContext,
+          enabled = settings.getBoolean("enabled"),
+          durationMs = settings.getDouble("durationMs").toLong(),
+          style = CrossfadeRules.Style.of(settings.getString("style")),
+          keepAlbums = settings.getBoolean("keepAlbums"),
+        )
+        promise.resolve(null)
+      } catch (e: Exception) {
+        promise.reject("PLAYER_CROSSFADE_ERROR", e.message)
+      }
+    }
+  }
+
   /**
    * Warms the first bytes of a resolved remote stream into the shared disk
    * cache (byte preloading, not a URL hint). Resolves whether a warm started.

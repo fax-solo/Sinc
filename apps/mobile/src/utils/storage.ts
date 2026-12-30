@@ -134,4 +134,5 @@ export const STORAGE_KEYS = {
   RESTORE_REPAIRED: 'sinc.restoreRepaired',
   RESTORE_PROMPT_DISMISSED: 'sinc.restorePromptDismissed',
   DISPLAY_PREFS: 'sinc.displayPrefs',
+  CROSSFADE: 'sinc.crossfade',
 } as const;

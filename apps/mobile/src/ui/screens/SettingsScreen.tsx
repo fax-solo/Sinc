@@ -12,6 +12,7 @@ import { ProfileAvatar } from '../components/ProfileAvatar';
 import { APP_VERSION } from '../../services/updates/appUpdates';
 import { useNotificationsEnabled } from '../../hooks/useNotificationsEnabled';
 import { refreshAccount } from '../../services/online/account';
+import { useCrossfade } from '../../services/player/crossfade';
 import { useAccountStore } from '../../services/online/accountStore';
 import { isOnlineConfigured } from '../../services/online/onlineApi';
 import type { RootStackParamList } from '../../app/navigation/types';
@@ -22,6 +23,7 @@ export function SettingsScreen() {
   const account = useAccountStore((state) => state.username);
   const admin = useAccountStore((state) => state.admin);
   const notificationsOn = useNotificationsEnabled();
+  const crossfadeOn = useCrossfade((state) => state.enabled);
 
   useEffect(() => {
     void refreshAccount();
@@ -63,8 +65,9 @@ export function SettingsScreen() {
         <SettingsRow
           icon="play-outline"
           title="Playback"
-          detail="Your queue and what plays after it"
-          onPress={() => navigation.navigate('Queue')}
+          detail="Crossfade, and what plays after your queue"
+          value={crossfadeOn ? 'Crossfade on' : undefined}
+          onPress={() => navigation.navigate('PlaybackSettings')}
         />
         <SettingsRow
           icon="download-outline"
