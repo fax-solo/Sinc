@@ -8,6 +8,7 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
+import android.util.Log
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -19,7 +20,14 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.FutureTask
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 /**
  * Authorized Canvas storage (`NativeModules.SincCanvas`).
@@ -36,7 +44,11 @@ class SincCanvasModule(private val reactContext: ReactApplicationContext) :
 
   private val executor = Executors.newSingleThreadExecutor()
   /** Cutting a clip takes seconds; the songs after it must not wait for that. */
-  private val clipExecutor = Executors.newSingleThreadExecutor()
+  private val clipExecutor = Executors.newFixedThreadPool(CLIPS_AT_ONCE)
+  /** Fetches the parts of clips that are needed next. */
+  private val fetchExecutor = Executors.newFixedThreadPool(CLIPS_AT_ONCE * RangeSource.AHEAD)
+  /** Clearing waits for the clips that are being cut, and they for the clearing. */
+  private val recentLock = ReentrantReadWriteLock()
   private val metadataCache = java.util.concurrent.ConcurrentHashMap<String, VideoInfo>()
 
   private val directory: File
@@ -237,20 +249,25 @@ class SincCanvasModule(private val reactContext: ReactApplicationContext) :
       return
     }
     clipExecutor.execute {
-      val part = File(recentDirectory, ".part-$key")
+      val part = File(recentDirectory, ".part-$key-${System.nanoTime()}")
       try {
         if (!URL(url).protocol.equals("https", ignoreCase = true)) {
           throw IllegalArgumentException("Canvas media must be an https URL")
         }
-        RangeSource(url, userAgent).use { source ->
-          cutClip(source, part, startMs.toLong() * 1000, durationMs.toLong() * 1000)
+        val started = System.currentTimeMillis()
+        val asset = recentLock.read {
+          RangeSource(url, userAgent, fetchExecutor).use { source ->
+            cutClip(source, part, startMs.toLong() * 1000, durationMs.toLong() * 1000)
+          }
+          probeVideo(part, requireVideoTrack = true)
+          val target = File(recentDirectory, "$key.mp4")
+          target.delete()
+          if (!part.renameTo(target)) throw IllegalStateException("The clip could not be stored")
+          trimRecent()
+          assetFor(target)
         }
-        probeVideo(part, requireVideoTrack = true)
-        val target = File(recentDirectory, "$key.mp4")
-        target.delete()
-        if (!part.renameTo(target)) throw IllegalStateException("The clip could not be stored")
-        trimRecent()
-        promise.resolve(assetFor(target))
+        Log.i(TAG, "clip cut in ${System.currentTimeMillis() - started}ms")
+        promise.resolve(asset)
       } catch (error: Exception) {
         part.delete()
         promise.reject("CANVAS_CLIP_FAILED", error.message ?: "The clip failed", error)
@@ -291,18 +308,21 @@ class SincCanvasModule(private val reactContext: ReactApplicationContext) :
   @ReactMethod
   fun clearRecent(promise: Promise) {
     clipExecutor.execute {
-      recentDirectory.listFiles()?.forEach { it.delete() }
+      recentLock.write { recentDirectory.listFiles()?.forEach { it.delete() } }
       promise.resolve(null)
     }
   }
 
   private fun trimRecent() {
-    val clips = recentDirectory.listFiles()?.filter { it.isFile } ?: return
+    val (parts, clips) =
+      (recentDirectory.listFiles() ?: return).filter { it.isFile }.partition { it.name.startsWith(".part-") }
+    // Left behind when the app was closed while cutting.
+    parts.filter { System.currentTimeMillis() - it.lastModified() > STALE_PART_MS }.forEach { it.delete() }
     SincTemporaryFiles.beyond(clips, MAX_RECENT_CLIPS, MAX_RECENT_BYTES).forEach { it.delete() }
   }
 
   /** Copies the pictures of one part into a file of their own, without re-encoding. */
-  private fun cutClip(source: MediaDataSource, target: File, startUs: Long, lengthUs: Long) {
+  private fun cutClip(source: RangeSource, target: File, startUs: Long, lengthUs: Long) {
     val extractor = MediaExtractor()
     var muxer: MediaMuxer? = null
     try {
@@ -311,12 +331,16 @@ class SincCanvasModule(private val reactContext: ReactApplicationContext) :
         extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
       } ?: throw IllegalArgumentException("The video has no picture")
       extractor.selectTrack(track)
+      val format = extractor.getTrackFormat(track)
+      if (format.containsKey(MediaFormat.KEY_DURATION)) {
+        source.expect(startUs, lengthUs, format.getLong(MediaFormat.KEY_DURATION))
+      }
       extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
       val firstUs = extractor.sampleTime
       if (firstUs < 0) throw IllegalArgumentException("The video ends before the clip")
       val output = MediaMuxer(target.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
       muxer = output
-      val outputTrack = output.addTrack(extractor.getTrackFormat(track))
+      val outputTrack = output.addTrack(format)
       output.start()
       val buffer = ByteBuffer.allocate(MAX_SAMPLE_BYTES)
       val info = MediaCodec.BufferInfo()
@@ -344,13 +368,29 @@ class SincCanvasModule(private val reactContext: ReactApplicationContext) :
     }
   }
 
-  /** An online file read in blocks, so that a clip costs only its own part. */
-  private class RangeSource(private val url: String, private val userAgent: String) :
-    MediaDataSource() {
-    private var size = -1L
-    private val blocks = object : LinkedHashMap<Long, ByteArray>(16, 0.75f, true) {
-      override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>?) =
+  /**
+   * An online file read in blocks, so that a clip costs only its own part. The
+   * blocks that come next are fetched together: one after another, most of the
+   * time would go into waiting for answers.
+   */
+  private class RangeSource(
+    private val url: String,
+    private val userAgent: String,
+    private val executor: ExecutorService,
+  ) : MediaDataSource() {
+    @Volatile private var size = -1L
+    /** No block after this one is fetched before it is asked for. */
+    private var lastExpected = -1L
+    private val blocks = object : LinkedHashMap<Long, Future<ByteArray>>(16, 0.75f, true) {
+      override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Future<ByteArray>>?) =
         this.size > MAX_BLOCKS
+    }
+
+    /** Pictures take about the same room all along the video. */
+    fun expect(startUs: Long, lengthUs: Long, totalUs: Long) {
+      if (totalUs <= 0) return
+      val share = ((startUs + lengthUs).toDouble() / totalUs).coerceIn(0.0, 1.0)
+      lastExpected = (share * getSize()).toLong() / BLOCK_BYTES
     }
 
     @Synchronized
@@ -363,7 +403,10 @@ class SincCanvasModule(private val reactContext: ReactApplicationContext) :
     override fun readAt(position: Long, buffer: ByteArray, offset: Int, length: Int): Int {
       if (length == 0) return 0
       if (position >= getSize()) return -1
-      val data = block(position / BLOCK_BYTES)
+      val index = position / BLOCK_BYTES
+      // The index in front is one block; only the pictures come in a row.
+      if (index > 0) for (next in index + 1..minOf(index + AHEAD - 1, lastExpected)) request(next)
+      val data = block(index)
       val from = (position % BLOCK_BYTES).toInt()
       val count = minOf(length, data.size - from)
       if (count <= 0) return -1
@@ -371,7 +414,20 @@ class SincCanvasModule(private val reactContext: ReactApplicationContext) :
       return count
     }
 
-    private fun block(index: Long): ByteArray = blocks.getOrPut(index) {
+    private fun request(index: Long): Future<ByteArray> =
+      blocks.getOrPut(index) { executor.submit<ByteArray> { fetch(index) } }
+
+    private fun block(index: Long): ByteArray =
+      try {
+        request(index).get()
+      } catch (error: ExecutionException) {
+        blocks.remove(index)
+        // The video server refuses a request now and then and takes the next one.
+        Thread.sleep(RETRY_MS)
+        fetch(index).also { data -> blocks[index] = FutureTask { data }.apply { run() } }
+      }
+
+    private fun fetch(index: Long): ByteArray {
       val from = index * BLOCK_BYTES
       val connection = (URL(url).openConnection() as HttpURLConnection).apply {
         connectTimeout = 10_000
@@ -386,17 +442,26 @@ class SincCanvasModule(private val reactContext: ReactApplicationContext) :
         }
         size = connection.getHeaderField("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
           ?: throw java.io.IOException("The video server did not state a size")
-        connection.inputStream.use { it.readBytes() }
-      } finally {
+        // Read to the end, the connection serves the next block as well.
+        return connection.inputStream.use { it.readBytes() }
+      } catch (error: Exception) {
         connection.disconnect()
+        throw error
       }
     }
 
-    override fun close() = blocks.clear()
+    @Synchronized
+    override fun close() {
+      blocks.values.forEach { it.cancel(true) }
+      blocks.clear()
+    }
 
-    private companion object {
-      const val BLOCK_BYTES = 512L * 1024
-      const val MAX_BLOCKS = 8
+    companion object {
+      /** Blocks on their way at the same time. */
+      const val AHEAD = 4
+      private const val BLOCK_BYTES = 512L * 1024
+      private const val MAX_BLOCKS = 8
+      private const val RETRY_MS = 300L
     }
   }
 
@@ -480,10 +545,14 @@ class SincCanvasModule(private val reactContext: ReactApplicationContext) :
   override fun invalidate() {
     executor.shutdownNow()
     clipExecutor.shutdownNow()
+    fetchExecutor.shutdownNow()
     super.invalidate()
   }
 
   companion object {
+    private const val TAG = "SincCanvas"
+    private const val CLIPS_AT_ONCE = 2
+    private const val STALE_PART_MS = 10 * 60 * 1000L
     private val KEY_PATTERN = Regex("^[A-Za-z0-9._-]{1,128}$")
     /** A Canvas is a short loop; anything larger is not kept in memory/disk. */
     private const val MAX_BYTES = 60L * 1024 * 1024

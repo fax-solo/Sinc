@@ -27,6 +27,7 @@ function resetStore() {
     status: 'idle',
     queue: [],
     currentIndex: -1,
+    queuedIds: [],
     shuffle: 'off',
     repeat: 'off',
     errorMessage: null,
@@ -210,12 +211,70 @@ describe('playerStore', () => {
     expect(state.status).toBe('idle');
   });
 
-  it('addToQueue appends and ignores duplicate ids', () => {
+  it('addToQueue ignores a song that already waits there', () => {
     usePlayerStore.getState().playQueue([t1], 0);
     expect(usePlayerStore.getState().addToQueue(t2)).toBe(true);
     expect(usePlayerStore.getState().addToQueue(t2)).toBe(false);
     expect(usePlayerStore.getState().queue.map((t) => t.id)).toEqual(['itunes:1', 'itunes:2']);
     expect(usePlayerStore.getState().currentIndex).toBe(0);
+  });
+
+  const ids = () => usePlayerStore.getState().queue.map((song) => song.id.replace('itunes:', ''));
+
+  it('plays added songs next, in the order they were added', () => {
+    const { playQueue, addToQueue, next } = usePlayerStore.getState();
+    const album = ['a', 'b', 'c'].map((id) => track(`itunes:${id}`));
+    playQueue(album, 0);
+    for (const song of [t1, t2, t3]) expect(addToQueue(song)).toBe(true);
+    expect(ids()).toEqual(['a', '1', '2', '3', 'b', 'c']);
+    next();
+    addToQueue(t4);
+    expect(ids()).toEqual(['a', '1', '2', '3', '4', 'b', 'c']);
+    // A song further down moves up; the one that plays now is not added.
+    expect(addToQueue(album[2]!)).toBe(true);
+    expect(ids()).toEqual(['a', '1', '2', '3', '4', 'c', 'b']);
+    expect(addToQueue(t1)).toBe(false);
+    // Once they have played, a new one is first again.
+    usePlayerStore.getState().jumpTo(6);
+    addToQueue(t1);
+    expect(ids()).toEqual(['a', '1', '2', '3', '4', 'c', 'b', '1']);
+  });
+
+  it('starts over after the added songs have played', () => {
+    const { playQueue, addToQueue, jumpTo } = usePlayerStore.getState();
+    playQueue([t1, t2], 0);
+    addToQueue(t3);
+    jumpTo(0);
+    jumpTo(2);
+    jumpTo(0);
+    addToQueue(t4);
+    expect(ids()).toEqual(['1', '4', '3', '2']);
+  });
+
+  it('plays added songs before shuffle goes on', () => {
+    const { playQueue, setShuffle, addToQueue, next } = usePlayerStore.getState();
+    playQueue(
+      Array.from({ length: 20 }, (_, index) => track(`itunes:s${index}`)),
+      5
+    );
+    setShuffle('on');
+    next();
+    addToQueue(t1);
+    addToQueue(t2);
+    expect(peekShuffled(usePlayerStore.getState())?.id).toBe('itunes:1');
+    next();
+    expect(selectCurrentTrack(usePlayerStore.getState())?.id).toBe('itunes:1');
+    next();
+    expect(selectCurrentTrack(usePlayerStore.getState())?.id).toBe('itunes:2');
+    // Every other song still plays exactly once.
+    const heard = new Set<string>();
+    for (let i = 0; i < 18; i += 1) {
+      next();
+      heard.add(selectCurrentTrack(usePlayerStore.getState())!.id);
+    }
+    expect(heard.size).toBe(18);
+    next();
+    expect(usePlayerStore.getState().status).toBe('ended');
   });
 
   it('addTracksToQueue de-duplicates and starts an empty queue', () => {

@@ -1,5 +1,7 @@
 package com.sinc.app.modules
 
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.system.Os
 import android.util.Log
 import java.io.File
@@ -45,9 +47,9 @@ object SincMediaTagger {
         AudioContainer.MP3 -> remux(file, cover, title, artist, album, id3 = true)
         AudioContainer.M4A, AudioContainer.FLAC ->
           remux(file, cover, title, artist, album, id3 = false)
-        // Ogg/Opus/WebM/WAV do not support a portable attached-picture atom;
-        // write text metadata losslessly and leave the existing bytes intact.
-        AudioContainer.OGG, AudioContainer.WEBM, AudioContainer.WAV ->
+        AudioContainer.OGG -> tagOgg(file, cover, title, artist, album)
+        // These have no place for a cover that other players look at.
+        AudioContainer.WEBM, AudioContainer.WAV ->
           remux(file, cover = null, title = title, artist = artist, album = album, id3 = false)
         AudioContainer.AAC, AudioContainer.UNKNOWN -> false
       }
@@ -58,6 +60,82 @@ object SincMediaTagger {
       cover?.delete()
     }
     return SincAudioContainer.detectFormat(file).mimeType
+  }
+
+  /** How much other players find in a file. */
+  enum class Tagged { NOTHING, NAMES, NAMES_AND_COVER }
+
+  fun taggedAs(file: File): Tagged {
+    if (SincAudioContainer.detectFormat(file).container == AudioContainer.OGG) {
+      val tags = SincOggTags.read(file) ?: return Tagged.NOTHING
+      return taggedAs(tags["TITLE"], tags["ARTIST"], tags["ALBUM"], SincOggTags.PICTURE in tags)
+    }
+    val retriever = MediaMetadataRetriever()
+    return try {
+      retriever.setDataSource(file.absolutePath)
+      taggedAs(
+        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE),
+        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST),
+        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM),
+        retriever.embeddedPicture != null,
+      )
+    } catch (_: Exception) {
+      Tagged.NOTHING
+    } finally {
+      try {
+        retriever.release()
+      } catch (_: Exception) {
+        // Nothing left to free.
+      }
+    }
+  }
+
+  private fun taggedAs(title: String?, artist: String?, album: String?, cover: Boolean): Tagged = when {
+    title.isNullOrBlank() || artist.isNullOrBlank() || album.isNullOrBlank() -> Tagged.NOTHING
+    cover -> Tagged.NAMES_AND_COVER
+    else -> Tagged.NAMES
+  }
+
+  /** What a file can hold at most, given what is known about the song. */
+  fun fullyTagged(file: File, artworkUrl: String?): Tagged {
+    val container = SincAudioContainer.detectFormat(file).container
+    val takesCover = container != AudioContainer.WEBM && container != AudioContainer.WAV
+    return if (takesCover && !artworkUrl.isNullOrBlank()) Tagged.NAMES_AND_COVER else Tagged.NAMES
+  }
+
+  /**
+   * The last step before a song is saved for other players. Some ways of
+   * downloading and converting leave the names or the cover out.
+   */
+  fun complete(file: File, title: String?, artist: String?, album: String?, artworkUrl: String?) {
+    if (taggedAs(file) >= fullyTagged(file, artworkUrl)) return
+    tagInPlace(file, title, artist, album, artworkUrl)
+  }
+
+  private fun tagOgg(
+    file: File,
+    cover: File?,
+    title: String?,
+    artist: String?,
+    album: String?,
+  ): Boolean {
+    val fields = mapOf("TITLE" to title, "ARTIST" to artist, "ALBUM" to album)
+      .mapNotNull { (name, value) -> value?.takeIf { it.isNotBlank() }?.let { name to it } }
+      .toMap()
+    val picture = cover?.let {
+      val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      BitmapFactory.decodeFile(it.absolutePath, size)
+      SincOggTags.Cover(size.outMimeType ?: "image/jpeg", size.outWidth, size.outHeight, it.readBytes())
+    }
+    val target = File.createTempFile("sinc-tag-", ".ogg", file.parentFile)
+    if (!SincOggTags.write(file, target, fields, picture)) return false
+    val before = SincAudioProbe.probeAudio(file)
+    val after = SincAudioProbe.probeAudio(target)
+    if (!after.hasAudioStream || Math.abs(after.durationMs - before.durationMs) > 1_000) {
+      target.delete()
+      return false
+    }
+    return replace(target, file)
   }
 
   /**

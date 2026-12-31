@@ -234,8 +234,6 @@ class PlayerService {
   private nativeTrackId: string | null = null;
   /** Songs that failed since one last played or the user last chose one. */
   private consecutiveFailures = 0;
-  /** Songs autoplay added; songs the listener queues go before them. */
-  private autoplayIds = new Set<string>();
   private trackSkippedListeners = new Set<(track: CanonicalTrack) => void>();
 
   /** Notified when a song that cannot be played is skipped automatically. */
@@ -324,26 +322,29 @@ class PlayerService {
     return this.enqueue(() => this.loadAndPlayCurrent());
   }
 
-  /** Add a track after the queue. Starts playback if the queue was empty. */
+  /** Plays a song after the ones added before it. Starts playback if the queue was empty. */
   addToQueue(track: CanonicalTrack): Promise<boolean> {
     this.initialize();
     const before = selectCurrentTrack(usePlayerStore.getState());
     const added = usePlayerStore.getState().addToQueue(track);
     if (!added) return Promise.resolve(false);
-    this.moveBeforeAutoplay(1);
-    return before
-      ? Promise.resolve(true)
-      : this.enqueue(() => this.loadAndPlayCurrent()).then(() => true);
+    if (before) {
+      this.refreshNextPreparation();
+      return Promise.resolve(true);
+    }
+    return this.enqueue(() => this.loadAndPlayCurrent()).then(() => true);
   }
 
-  /** Append an album/playlist, skipping duplicates already in the queue. */
+  /** The same for an album, a playlist or selected songs. */
   addTracksToQueue(tracks: CanonicalTrack[]): Promise<number> {
     this.initialize();
     const before = selectCurrentTrack(usePlayerStore.getState());
     const added = usePlayerStore.getState().addTracksToQueue(tracks);
     if (added === 0) return Promise.resolve(0);
-    this.moveBeforeAutoplay(added);
-    if (before) return Promise.resolve(added);
+    if (before) {
+      this.refreshNextPreparation();
+      return Promise.resolve(added);
+    }
     return this.enqueue(() => this.loadAndPlayCurrent()).then(() => added);
   }
 
@@ -996,21 +997,8 @@ class PlayerService {
     // A changed queue has its own next song, or none because it was cleared.
     if (similar.length === 0 || latest.queue !== queue || latest.repeat !== 'off') return false;
     if (latest.currentIndex !== currentIndex) return false;
-    latest.addTracksToQueue(similar);
-    for (const song of similar) this.autoplayIds.add(song.id);
+    latest.appendToQueue(similar);
     return true;
-  }
-
-  /** Moves the last [count] songs in front of the ones autoplay had added. */
-  private moveBeforeAutoplay(count: number): void {
-    const { queue, currentIndex, reorderQueue } = usePlayerStore.getState();
-    const firstAdded = queue.length - count;
-    const target = queue.findIndex(
-      (song, index) => index > currentIndex && index < firstAdded && this.autoplayIds.has(song.id)
-    );
-    if (target < 0) return;
-    for (let i = 0; i < count; i += 1) reorderQueue(firstAdded + i, target + i);
-    this.refreshNextPreparation();
   }
 
   /** Best-effort stop that never rejects on the fire-and-forget paths. */
@@ -1354,12 +1342,12 @@ class PlayerService {
    * native playlist entry.
    */
   private peekNextTrack(): CanonicalTrack | null {
-    const { queue, currentIndex, shuffle, repeat } = usePlayerStore.getState();
+    const { queue, currentIndex, queuedIds, shuffle, repeat } = usePlayerStore.getState();
     const current = queue[currentIndex];
     if (!current || repeat === 'one') return null;
     const next =
       shuffle === 'on'
-        ? peekShuffled({ queue, currentIndex, repeat })
+        ? peekShuffled({ queue, currentIndex, queuedIds, repeat })
         : currentIndex + 1 < queue.length
           ? queue[currentIndex + 1]
           : repeat === 'all'
@@ -1466,7 +1454,6 @@ class PlayerService {
     this.nativeTrackId = null;
     this.loadedFile = null;
     this.unplayableFiles.clear();
-    this.autoplayIds.clear();
     this.consecutiveFailures = 0;
   }
 

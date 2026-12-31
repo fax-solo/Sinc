@@ -11,6 +11,7 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.ReadableType
 import com.facebook.react.modules.core.DeviceEventManagerModule
@@ -574,6 +575,7 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
               return
             }
             finalFile = prepared.file
+            SincMediaTagger.complete(finalFile, metaTitle, metaArtist, metaAlbum, metaArtworkUrl)
             val mimeType = prepared.format.mimeType ?: "application/octet-stream"
             // Public display name without an extension; the engine appends the
             // real container extension of whatever is finally published.
@@ -957,6 +959,31 @@ class SincDownloaderModule(reactContext: ReactApplicationContext) :
   fun publicCopyExists(publicUri: String, promise: Promise) {
     copyExecutor.execute {
       promise.resolve(SincStoredCopies.publicExists(reactApplicationContext, Uri.parse(publicUri)))
+    }
+  }
+
+  /**
+   * Writes the names and the cover into a saved song that lacks them. Every
+   * address must hold the same file. Resolves { status, sizeBytes }.
+   */
+  @ReactMethod
+  fun repairTags(uris: ReadableArray, song: ReadableMap, promise: Promise) {
+    copyExecutor.execute {
+      fun text(name: String) = if (song.hasKey(name)) song.getString(name) else null
+      val result = SincTagRepair.repair(
+        reactApplicationContext,
+        (0 until uris.size()).mapNotNull { uris.getString(it) }.map(Uri::parse),
+        text("title"),
+        text("artist"),
+        text("album"),
+        text("artworkUrl"),
+      )
+      promise.resolve(
+        Arguments.createMap().apply {
+          putString("status", result.status)
+          putDouble("sizeBytes", result.sizeBytes.toDouble())
+        },
+      )
     }
   }
 

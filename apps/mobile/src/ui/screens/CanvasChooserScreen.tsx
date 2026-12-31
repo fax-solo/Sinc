@@ -29,15 +29,22 @@ import {
 } from '../../services/canvas/canvasChoices';
 import {
   LOOP_FROM,
-  StillPictureError,
+  VideoUnavailableError,
   automaticVideo,
   chooseCanvas,
 } from '../../services/canvas/musicVideoCanvas';
-import { useDownloadsStore } from '../../services/library/downloadsStore';
-import { findVideoChoices, videoDetails, type VideoChoice } from '../../services/providers/ytmusic';
+import {
+  DirectRefusedError,
+  findVideoChoices,
+  PictureNotReadyError,
+  prepareVideo,
+  refusalPause,
+  videoDetails,
+  type VideoChoice,
+} from '../../services/providers/ytmusic';
 import { CanvasVideo } from '../canvas/CanvasVideo';
 import { dragFraming, uprightHeight } from '../canvas/canvasFrame';
-import { useCanvasPlayback } from '../canvas/useCanvasPlayback';
+import { keepWithDownload, useCanvasPlayback } from '../canvas/useCanvasPlayback';
 import { Artwork } from '../components/Artwork';
 import { GlassButton, PrimaryButton, TextButton } from '../components/Buttons';
 import { Field, FilterChip } from '../components/Fields';
@@ -62,6 +69,10 @@ const KIND: Record<Candidate['kind'], string> = {
   own: 'Your link',
 };
 const APPLE_SECONDS = 30;
+/** The likeliest ones are looked at before anyone picks them. */
+const PREPARED = 3;
+/** Most videos are there sooner; after this the page says what it waits for. */
+const SLOW_AFTER_MS = 5000;
 const PREVIEW_HEIGHT = 250;
 const WIDE = { width: 1280, height: 720 };
 
@@ -73,17 +84,15 @@ function kindOfSaved(video: string): Candidate['kind'] {
   return isAppleVideo(video) ? 'apple' : 'own';
 }
 
-/** Null when nobody answered. */
 async function candidatesOf(
   track: CanonicalTrack,
   signal: AbortSignal
-): Promise<Candidate[] | null> {
+): Promise<{ list: Candidate[]; youTubeAnswered: boolean }> {
   const [videos, apple, cover] = await Promise.all([
     findVideoChoices(track, signal).catch(() => null),
     findAppleVideo(track).catch(() => null),
     findMotionCover(track).catch(() => null),
   ]);
-  if (!videos && !apple && !cover) return null;
   const list: Candidate[] = [...(videos ?? [])];
   if (apple) {
     const officials = list.filter((entry) => entry.kind === 'official').length;
@@ -94,7 +103,25 @@ async function candidatesOf(
     // It repeats as a whole, so its length is no choice.
     list.unshift({ video: cover, title: track.title, seconds: 0, kind: 'cover' });
   }
-  return list;
+  return { list, youTubeAnswered: videos !== null };
+}
+
+function noAnswer(): string {
+  const minutes = Math.ceil(refusalPause() / 60_000);
+  return minutes > 0
+    ? `YouTube is taking a break from answering. Try again in ${minutes} min.`
+    : 'YouTube did not answer. Try again in a moment.';
+}
+
+function reasonOf(error: unknown): string {
+  if (error instanceof DirectRefusedError) return noAnswer();
+  if (error instanceof VideoUnavailableError) {
+    return 'YouTube only plays this video on its own site. Try another one.';
+  }
+  if (error instanceof PictureNotReadyError) {
+    return 'YouTube is holding this video back right now. Try it again later.';
+  }
+  return 'The clip could not be loaded. Check your connection and try again.';
 }
 
 export function CanvasChooserScreen() {
@@ -104,40 +131,80 @@ export function CanvasChooserScreen() {
   const length = useDisplayPreferences((state) => state.canvasLength);
   const [found, setFound] = useState<Candidate[] | null>(null);
   const [searching, setSearching] = useState(true);
+  /** Why the videos from YouTube are missing. */
+  const [problem, setProblem] = useState<string | null>(null);
   const [round, setRound] = useState(0);
   const [link, setLink] = useState('');
   const [linkError, setLinkError] = useState<string | null>(null);
   /** The video whose clip is being made. */
   const [busy, setBusy] = useState<string | null>(null);
+  const [slow, setSlow] = useState(false);
 
   useEffect(() => {
     const control = new AbortController();
-    void candidatesOf(track, control.signal).then((list) => {
+    void candidatesOf(track, control.signal).then(({ list, youTubeAnswered }) => {
       if (control.signal.aborted) return;
       setFound(list);
+      setProblem(youTubeAnswered ? null : noAnswer());
       setSearching(false);
     });
     return () => control.abort();
   }, [track, round]);
 
+  useEffect(() => {
+    if (!found) return;
+    let left = false;
+    const videos = found.filter((entry) => !isAppleVideo(entry.video)).slice(0, PREPARED);
+    const lookAt = async () => {
+      // One after another, so that YouTube does not take it for a robot.
+      for (const { video } of videos) {
+        if (left) return;
+        const { usable, clip } = await prepareVideo(track, video);
+        if (left) return;
+        setFound((now) => {
+          const entry = now?.find((one) => one.video === video);
+          if (!now || !entry) return now;
+          if (!usable) return now.filter((one) => one !== entry);
+          // Fans' lyric videos are often marked as official ones.
+          if (entry.kind !== 'official' || clip) return now;
+          return [...now.filter((one) => one !== entry), { ...entry, kind: 'other' }];
+        });
+      }
+    };
+    lookAt().catch(() => undefined);
+    return () => {
+      left = true;
+    };
+    // Only a new search brings other videos.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [track, searching]);
+
+  useEffect(() => {
+    if (!busy) return;
+    const timer = setTimeout(() => setSlow(true), SLOW_AFTER_MS);
+    return () => {
+      clearTimeout(timer);
+      setSlow(false);
+    };
+  }, [busy]);
+
+  const latestPick = useRef(0);
   const pick = async (mark: string, picked: Picked | (() => Promise<Picked>)) => {
-    if (busy) return;
+    if (busy === mark) return;
+    latestPick.current += 1;
+    const mine = latestPick.current;
     setBusy(mark);
     try {
       const next = typeof picked === 'function' ? await picked() : picked;
-      await chooseCanvas(track, next);
+      // Another tap goes before this one.
+      if (mine !== latestPick.current || !(await chooseCanvas(track, next))) return;
       if (next?.video !== null) keepWithDownload(track.id);
       if (mark === 'link') setLink('');
       toast(next?.video === null ? 'No Canvas for this song' : 'Canvas changed', 'success');
     } catch (error) {
-      toast(
-        error instanceof StillPictureError
-          ? 'That video is only a still picture. Try another one.'
-          : 'That video can’t be used right now. Nothing was changed.',
-        'error'
-      );
+      if (mine === latestPick.current) toast(reasonOf(error), 'error');
     } finally {
-      setBusy(null);
+      if (mine === latestPick.current) setBusy(null);
     }
   };
 
@@ -147,7 +214,7 @@ export function CanvasChooserScreen() {
     if (!video) return;
     void pick('link', async () => {
       const details = await videoDetails(video);
-      if (!details) throw new Error('The video does not play');
+      if (!details) throw new VideoUnavailableError();
       return { video, ...details };
     });
   };
@@ -208,10 +275,9 @@ export function CanvasChooserScreen() {
         <SettingsRow
           icon="sparkles-outline"
           title="Automatic"
-          detail="The official video or the moving cover, when there is one"
+          detail="Only the official music video, or else the moving cover"
           role="radio"
           selected={chosen === undefined}
-          disabled={busy !== null}
           right={busy === 'auto' ? <ActivityIndicator color={colors.accent} /> : undefined}
           onPress={() => void pick('auto', null)}
         />
@@ -221,7 +287,6 @@ export function CanvasChooserScreen() {
           detail="This song keeps its cover"
           role="radio"
           selected={chosen === null}
-          disabled={busy !== null}
           onPress={() => void pick('off', { video: null })}
         />
         {list.map((entry) => (
@@ -231,7 +296,7 @@ export function CanvasChooserScreen() {
             selected={chosen === entry.video}
             automatic={chosen === undefined && shown === entry.video}
             busy={busy === entry.video}
-            disabled={busy !== null}
+            slow={slow}
             onPress={() =>
               void pick(entry.video, {
                 video: entry.video,
@@ -246,12 +311,12 @@ export function CanvasChooserScreen() {
             <ActivityIndicator color={colors.accent} />
             <Text color="textSecondary">Looking for videos</Text>
           </View>
-        ) : list.length === 0 ? (
+        ) : problem || list.length === 0 ? (
           <View style={styles.message}>
             <Text color="textSecondary" style={{ flex: 1 }}>
-              {found ? 'No videos found for this song.' : 'The videos could not be loaded.'}
+              {problem ?? 'No videos found for this song.'}
             </Text>
-            {found ? null : (
+            {!problem ? null : (
               <TextButton
                 label="Try again"
                 onPress={() => {
@@ -283,7 +348,7 @@ export function CanvasChooserScreen() {
           <PrimaryButton
             label={busy === 'link' ? 'Making the clip' : 'Use this video'}
             onPress={useLink}
-            disabled={busy !== null || link.trim() === ''}
+            disabled={busy === 'link' || link.trim() === ''}
           />
         </View>
       </SettingsGroup>
@@ -291,39 +356,35 @@ export function CanvasChooserScreen() {
   );
 }
 
-/** A downloaded song keeps its new Canvas for offline, like the one before. */
-function keepWithDownload(trackId: string): void {
-  const { downloads, retryCanvasAsset } = useDownloadsStore.getState();
-  const record = downloads.find((entry) => entry.track.id === trackId);
-  if (record?.canvasAsset?.state === 'downloaded') void retryCanvasAsset(record.jobId);
-}
-
 function CandidateRow({
   entry,
   selected,
   automatic,
   busy,
-  disabled,
+  slow,
   onPress,
 }: {
   entry: Candidate;
   selected: boolean;
   automatic: boolean;
   busy: boolean;
-  disabled: boolean;
+  slow: boolean;
   onPress: () => void;
 }) {
-  const detail = [
-    KIND[entry.kind],
-    entry.seconds > 0 ? clock(entry.seconds) : null,
-    automatic ? 'on now' : null,
-  ]
-    .filter(Boolean)
-    .join(' · ');
+  const detail = busy
+    ? slow
+      ? 'YouTube is still preparing it. You can leave this page.'
+      : 'Getting the clip'
+    : [
+        KIND[entry.kind],
+        entry.seconds > 0 ? clock(entry.seconds) : null,
+        automatic ? 'on now' : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
   return (
     <Springy
       onPress={onPress}
-      disabled={disabled}
       role="radio"
       label={`${entry.title}, ${detail}`}
       state={{ checked: selected, busy }}

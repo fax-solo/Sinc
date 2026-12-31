@@ -22,6 +22,8 @@ import {
   NoDirectMatchError,
   channelVideosAmong,
   type ChannelVideo,
+  isMusicClip,
+  musicClipsAmong,
   officialVideosAmong,
   pictureOf,
   parseSongs,
@@ -571,6 +573,79 @@ describe('channelVideosAmong', () => {
   });
 });
 
+describe('music clips', () => {
+  // As YouTube really has them; YouTube Music marks all of these as official.
+  const killBill = track('SZA', 'Kill Bill', 153);
+  const goosebumps = track('Travis Scott', 'goosebumps', 243);
+  const levitating = track('Dua Lipa', 'Levitating (feat. DaBaby)', 203);
+
+  it.each([
+    [killBill, 'SZA - Kill Bill (Lyrics) ft. Doja Cat', '7clouds Rock', 176],
+    [killBill, 'SZA - Kill Bill (Behind The Scenes)', 'SZA', 199],
+    [killBill, 'SZA - Kill Bill', 'Unique Sound', 156],
+    [goosebumps, 'Travis Scott - Goosebumps ft. Kendrick Lamar (8D AUDIO)', '8D TUNES', 246],
+    [goosebumps, 'Goosebumps (Remix - Official Visualizer)', 'TravisScottVEVO', 163],
+    [goosebumps, 'Goosebumps', 'Travis Scott - Topic', 244],
+    [levitating, 'Dua Lipa - ‘Levitating’ on SNL', 'Dua Lipa', 222],
+  ])('turns away %#: %s', (song, title, author, seconds) => {
+    expect(isMusicClip(song, { title, author, seconds })).toBe(false);
+  });
+
+  it.each([
+    [killBill, 'SZA - Kill Bill (Official Video)', 'SZAVEVO', 276],
+    [
+      track('Lewis Capaldi', 'Someone You Loved', 182),
+      'Someone You Loved',
+      'LewisCapaldiVEVO',
+      185,
+    ],
+    [track('Cairokee', 'Kan Lak Maaya', 250), 'Cairokee - Kan Lak Ma’aya', 'CairokeeOfficial', 225],
+    [
+      track('Amr Diab', 'Tamally Maak', 270),
+      '@AmrDiab - Tamally Maak | Official Music Video - HD Version | عمرو دياب',
+      'Mazzika - مزيكا',
+      260,
+    ],
+  ])('takes %#: %s', (song, title, author, seconds) => {
+    expect(isMusicClip(song, { title, author, seconds })).toBe(true);
+  });
+
+  it('knows a drawn cover by its length and its stillness', () => {
+    const facts = { title: 'Drake - NOKIA', author: 'Drake', seconds: 241 };
+    const nokia = track('Drake', 'NOKIA', 241);
+    expect(isMusicClip(nokia, { ...facts, nearlyStill: true })).toBe(false);
+    expect(isMusicClip(nokia, { ...facts, nearlyStill: false })).toBe(true);
+    expect(isMusicClip(nokia, { ...facts, seconds: 265, nearlyStill: true })).toBe(true);
+  });
+
+  it('puts the labelled video of this very song first', () => {
+    const upload = (videoId: string, title: string): ChannelVideo => ({
+      videoId,
+      title,
+      channel: 'Dua Lipa',
+      artistChannel: true,
+      durationSeconds: 230,
+    });
+    const snl = song('Dua Lipa', 'Levitating', 222, { videoId: 'snl', official: true });
+    const uploads = [
+      upload('snl', 'Dua Lipa - ‘Levitating’ on SNL'),
+      upload('remix', 'Dua Lipa - Levitating [The Blessed Madonna Remix] (Official Video)'),
+      upload('mv', 'Dua Lipa - Levitating Featuring DaBaby (Official Music Video)'),
+    ];
+    const found = musicClipsAmong(levitating, [snl], uploads);
+    expect(found[0]).toBe('mv');
+    expect(found).not.toContain('snl');
+    const symphony = { ...upload('duet', 'Ed Sheeran - Perfect Symphony (Official Music Video)') };
+    expect(
+      musicClipsAmong(
+        track('Ed Sheeran', 'Perfect', 263),
+        [],
+        [{ ...symphony, channel: 'Ed Sheeran' }]
+      )
+    ).toEqual([]);
+  });
+});
+
 describe('findVideoChoices', () => {
   const upload = (videoId: string, title: string, length: string, official = false) => ({
     videoRenderer: {
@@ -660,12 +735,18 @@ describe('pictureOf', () => {
     fetchJson.mockClear();
     fetchText.mockReset().mockResolvedValue('');
     for (let index = 0; index < 4; index += 1) fetchText.mockRejectedValueOnce(refused);
-    const patient = pictureOf('cold', undefined, { patient: true });
+    const patient = pictureOf('cold', undefined, { patience: 'patient' });
     await vi.runAllTimersAsync();
     expect(await patient).not.toBeNull();
     expect(fetchText).toHaveBeenCalledTimes(5);
-    expect(fetchJson).toHaveBeenCalledTimes(1);
+    // Known from a moment ago: nobody has to be asked again.
+    expect(fetchJson).not.toHaveBeenCalled();
     vi.useRealTimers();
+  });
+
+  it('shows a still or short video to somebody who asked for that one', async () => {
+    answer(30_000);
+    expect(await pictureOf('still', undefined, { any: true })).not.toBeNull();
   });
 
   it('does not take an age limit for a refusal', async () => {

@@ -30,6 +30,12 @@ import {
   summarizeOfflineAssets,
   type OptionalAssetInfo,
 } from '../../services/library/downloadAssets';
+import {
+  startVerifying,
+  stopVerifying,
+  useVerifyDownloads,
+  verifySummary,
+} from '../../services/library/verifyDownloads';
 import { useDownloadProgressStore } from '../../services/library/downloadProgressStore';
 import {
   buildDownloadFailureReport,
@@ -363,9 +369,10 @@ export function DownloadsScreen() {
             selecting={selection.active}
             onSelect={selection.active ? selection.cancel : () => selection.begin()}
           />
+          <VerifyCard />
           {completed.every((record) => record.verificationStatus === 'verified') ? null : (
             <Text variant="small" style={{ marginTop: spacing.sm }}>
-              Some of these files have not been fully checked yet.
+              Some songs could not be compared with the original recording.
             </Text>
           )}
         </View>
@@ -531,6 +538,52 @@ export function DownloadsScreen() {
         </View>
       </BottomSheet>
     </Screen>
+  );
+}
+
+/** Tries everything again that is missing from the saved songs. */
+function VerifyCard() {
+  const { running, done, total, title, result } = useVerifyDownloads();
+  const detail = running
+    ? `${done + 1} of ${total} · ${title}`
+    : result
+      ? verifySummary(result)
+      : 'Tries missing Canvases and lyrics again, and repairs song info for other players';
+  return (
+    <View
+      style={{
+        marginTop: spacing.md,
+        padding: spacing.md,
+        borderRadius: 22,
+        backgroundColor: colors.glass,
+        gap: spacing.sm,
+      }}
+    >
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.md }}>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text variant="bodyStrong">{running ? 'Verifying songs' : 'Verify all songs'}</Text>
+          <Text variant="small" numberOfLines={running ? 1 : undefined}>
+            {detail}
+          </Text>
+        </View>
+        <TextButton
+          label={running ? 'Stop' : result ? 'Run again' : 'Start'}
+          onPress={running ? stopVerifying : () => void startVerifying()}
+        />
+      </View>
+      {running ? (
+        <View style={{ height: 6, borderRadius: 3, backgroundColor: colors.glassStrong }}>
+          <View
+            style={{
+              width: `${Math.max(2, (100 * done) / Math.max(1, total))}%`,
+              height: 6,
+              borderRadius: 3,
+              backgroundColor: colors.accent,
+            }}
+          />
+        </View>
+      ) : null}
+    </View>
   );
 }
 

@@ -58,7 +58,7 @@ function needsRelease(record: DownloadRecord): boolean {
 }
 
 /** The player may still hold the app copy of these songs open. */
-function isNearPlayback(trackId: string): boolean {
+export function isNearPlayback(trackId: string): boolean {
   const { queue, currentIndex, status } = usePlayerStore.getState();
   if (status === 'idle') return false;
   return queue

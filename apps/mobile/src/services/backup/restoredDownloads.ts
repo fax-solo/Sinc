@@ -211,7 +211,7 @@ export async function scanRestoreFiles(): Promise<RestoreFile[] | null> {
   }
 }
 
-function hasLyrics(trackId: string): boolean {
+export function hasLyrics(trackId: string): boolean {
   const cached = useLyricsStore.getState().cache[trackId];
   return Boolean(cached && (cached.lines?.length > 0 || cached.plain));
 }
@@ -279,7 +279,7 @@ function startQueued(): void {
 }
 
 /** Rows that say a Canvas is saved although its file is gone. */
-async function findLostCanvases(): Promise<boolean> {
+export async function findLostCanvases(): Promise<boolean> {
   const { canvas } = nativeBridge;
   if (!canvas?.available()) return true;
   const claims = (record: DownloadRecord): boolean =>

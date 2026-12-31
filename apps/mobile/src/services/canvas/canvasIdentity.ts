@@ -9,7 +9,7 @@
  */
 import type { CanonicalTrack } from '@sinc/shared';
 import { variantIdentityKey } from '../library/trackVariant';
-import { canvasChoiceOf } from './canvasChoices';
+import { canvasChoiceOf, type CanvasChoice } from './canvasChoices';
 
 /** Stable, human-readable fingerprint of the exact recording. */
 export function canvasTrackFingerprint(track: Pick<CanonicalTrack, 'id' | 'title'>): string {
@@ -30,13 +30,16 @@ function shortHash(input: string): string {
  * user picked gets a key of its own, so that pages notice the change and the old
  * clip stays until the new one is ready.
  */
-export function canvasStorageKey(track: Pick<CanonicalTrack, 'id' | 'title'>): string {
+export function canvasStorageKey(
+  track: Pick<CanonicalTrack, 'id' | 'title'>,
+  choice: CanvasChoice | undefined = canvasChoiceOf(track.id)
+): string {
   const fingerprint = canvasTrackFingerprint(track);
   const prefix = track.id
     .replace(/[^a-zA-Z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 32);
-  const { video, start } = canvasChoiceOf(track.id) ?? {};
+  const { video, start } = choice ?? {};
   const chosen = video ? `-${shortHash(`${video}@${start ?? ''}`)}` : '';
   return `${prefix || 'track'}-${shortHash(fingerprint)}${chosen}`;
 }

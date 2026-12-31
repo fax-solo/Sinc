@@ -186,6 +186,10 @@ function createDownloader(): NativeDownloaderModule {
       typeof module.publicCopyExists === 'function'
         ? (publicUri) => module.publicCopyExists(publicUri)
         : undefined,
+    repairTags:
+      typeof module.repairTags === 'function'
+        ? (uris, song) => module.repairTags(uris, song)
+        : undefined,
     addProgressListener: (listener: (e: NativeDownloadProgress) => void) => {
       const sub = emitter.addListener('SincDownloadProgress', listener);
       return () => sub.remove();

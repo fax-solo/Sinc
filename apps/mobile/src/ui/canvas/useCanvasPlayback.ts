@@ -23,6 +23,7 @@ import {
   forgetStreamedClip,
   musicVideoClip,
   musicVideoUnderway,
+  renewOldPick,
 } from '../../services/canvas/musicVideoCanvas';
 import { downloadStillWantsCanvas } from '../../services/library/downloadAssets';
 import { useDownloadPreferences } from '../../services/library/downloadPreferences';
@@ -64,6 +65,13 @@ function saveForDownload(track: CanonicalTrack): void {
   if (!record) return;
   if (!downloadStillWantsCanvas(record, useDownloadPreferences.getState().downloadCanvas)) return;
   void downloads.retryCanvasAsset(record.jobId);
+}
+
+/** A downloaded song keeps its new Canvas for offline, like the one before. */
+export function keepWithDownload(trackId: string): void {
+  const { downloads, retryCanvasAsset } = useDownloadsStore.getState();
+  const record = downloads.find((entry) => entry.track.id === trackId);
+  if (record?.canvasAsset?.state === 'downloaded') void retryCanvasAsset(record.jobId);
 }
 
 const EMPTY: ResolvedCanvas = { key: '', status: 'idle' };
@@ -155,6 +163,19 @@ export function useCanvasPlayback(
       clearTimeout(timer);
     };
   }, [key, known, wantsVideo, resolved, enabled, active, onlineEnabled, playing, tries]);
+
+  const onPhone = known?.uri.startsWith('file:') ?? false;
+  useEffect(() => {
+    if (!onPhone || !enabled || !active || !onlineEnabled || !playing) return;
+    const timer = setTimeout(() => {
+      const current = trackRef.current;
+      if (!current) return;
+      void renewOldPick(current).then((changed) => {
+        if (changed) keepWithDownload(current.id);
+      });
+    }, MUSIC_VIDEO_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [key, onPhone, enabled, active, onlineEnabled, playing]);
 
   const handleError = useCallback(
     (_message?: string) => {

@@ -826,6 +826,7 @@ class SincYtModule(reactContext: ReactApplicationContext) :
           file = prepared.file,
           mimeType = prepared.format.mimeType ?: result.mimeType,
         )
+        SincMediaTagger.complete(result.file, title, artist, album, artworkUrl)
         SincDownloads.postStage(jobId, "validating")
         // Final length guard on the measured file. Use FFprobe/FFmpeg to verify
         // that the file is readable, contains an audio stream, and matches the

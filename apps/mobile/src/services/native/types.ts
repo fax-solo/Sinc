@@ -234,6 +234,17 @@ export interface NativeDownloaderModule {
   ): Promise<'removed' | 'different' | 'missing' | 'unavailable'>;
   /** False only when the public file is certainly gone; null when unknown. */
   publicCopyExists?(publicUri: string): Promise<boolean | null>;
+  /**
+   * Writes the names and the cover into a saved song that lacks them. All
+   * `uris` hold the same file. `denied` when another install saved it.
+   */
+  repairTags?(
+    uris: string[],
+    song: { title: string; artist: string; album: string; artworkUrl?: string }
+  ): Promise<{
+    status: 'ok' | 'fixed' | 'failed' | 'denied' | 'missing';
+    sizeBytes: number;
+  }>;
   addProgressListener(listener: (event: NativeDownloadProgress) => void): () => void;
 }
 

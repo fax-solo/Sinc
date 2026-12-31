@@ -1100,6 +1100,12 @@ export function awaitedConnection(): 'offline' | 'wifi' {
   return deviceOnline && !deviceOnWifi && wifiOnlyRequested() ? 'wifi' : 'offline';
 }
 
+/**
+ * The album other players show. Android throws all songs without one into a
+ * single album with a single cover, so a song without one is its own.
+ */
+export const albumNameOf = (track: CanonicalTrack): string => track.album?.title || track.title;
+
 /** Null when a transfer may start now, otherwise why it has to wait. */
 export async function refreshConnection(): Promise<string | null> {
   const netInfo = loadNetInfo();
@@ -1756,7 +1762,7 @@ export const useDownloadsStore = create<DownloadsState>()(
                 track.title,
                 resumeNext,
                 track.artists[0]?.name ?? null,
-                track.album?.title ?? null,
+                albumNameOf(track),
                 coverForSystem(track.artworkUrl, 1000) ?? null,
                 publicFileName(track),
                 previewUrl,
@@ -1862,7 +1868,7 @@ export const useDownloadsStore = create<DownloadsState>()(
                   {
                     title: track.title,
                     artist: track.artists[0]?.name ?? 'Unknown Artist',
-                    album: track.album?.title,
+                    album: albumNameOf(track),
                     artworkUrl: coverForSystem(track.artworkUrl, 1000),
                     publicFileName: publicName,
                     expectedDurationMs: direct.expectedDurationMs,

@@ -1,8 +1,9 @@
 /**
  * The song's own music video as its Canvas: a short, silent piece from the
- * middle, unless the user picked a video or a moment. This is not an authorized Canvas (see canvasSources.ts); it comes from
- * YouTube, like the audio, and only from a video on the artist's own channel, or
- * from Apple's catalog when YouTube has none or does not answer. The moving cover
+ * middle, unless the user picked a video or a moment. This is not an authorized
+ * Canvas (see canvasSources.ts); it comes from YouTube, like the audio, and unasked
+ * only from the official music video, or from Apple's catalog when YouTube has
+ * none or does not answer. The moving cover
  * of the album is the other kind of Canvas; the settings say which goes first.
  * The phone cuts out the piece once and then plays the file.
  */
@@ -12,8 +13,8 @@ import { canvasLines, useDisplayPreferences } from '../../features/display/displ
 import { getDevicePerformance } from '../display/devicePerformance';
 import { nativeBridge } from '../native';
 import {
-  findChannelVideos,
-  findOfficialVideos,
+  findMusicClips,
+  forgetPicture,
   pictureOf,
   PictureNotReadyError,
   type VideoPicture,
@@ -30,7 +31,7 @@ export const LOOP_FROM = 0.35;
 /** Videos do appear later, so "there is none" is not forever. */
 const NONE_TTL_MS = 2 * 24 * 60 * 60 * 1000;
 /** Raise this when what was found before deserves another look. */
-const SEARCH_RULES = 5;
+const SEARCH_RULES = 6;
 const MAX_REMEMBERED = 500;
 /** Videos of one search tried before moving on. */
 const MAX_TRIED = 4;
@@ -63,24 +64,32 @@ function remember(trackId: string, videoId: string | null): void {
 const lines = () =>
   canvasLines(useDisplayPreferences.getState().canvasQuality, getDevicePerformance());
 
-/** The first video of the song that shows something, remembered for next time. */
-async function pictureFor(track: CanonicalTrack): Promise<VideoPicture | null> {
-  const chosen = canvasChoiceOf(track.id)?.video;
-  if (chosen === null) return null;
-  if (chosen) {
-    if (isMotionCover(chosen)) return motionPicture(chosen, lines());
-    if (isAppleVideo(chosen)) return applePicture(chosen);
-    const ask = () => pictureOf(chosen, undefined, { patient: true, lines: lines() });
-    // Someone picked exactly this one: a new address is worth another wait.
-    return ask().catch((error: unknown) => {
-      if (error instanceof PictureNotReadyError) return ask();
-      throw error;
-    });
-  }
+/** Lets a song without a video be looked up again right away. */
+export function forgetNothingFound(trackId: string): void {
+  storage.setObject(
+    STORAGE_KEYS.YT_CLIPS,
+    remembered().filter(([id, video]) => id !== trackId || video !== null)
+  );
+}
+
+/** The video somebody picked. It gets the time it needs, whatever it shows. */
+async function chosenPicture(chosen: string, signal?: AbortSignal): Promise<VideoPicture> {
+  if (isMotionCover(chosen)) return motionPicture(chosen, lines());
+  if (isAppleVideo(chosen)) return applePicture(chosen);
+  const picture = await pictureOf(chosen, signal, { patience: 'long', lines: lines(), any: true });
+  if (!picture) throw new VideoUnavailableError();
+  return picture;
+}
+
+/**
+ * The official video of the song or its moving cover, remembered for next time.
+ * `anew` forgets what was found before.
+ */
+async function automaticPicture(track: CanonicalTrack, anew = false): Promise<VideoPicture | null> {
   const saved = remembered().find(([id]) => id === track.id);
-  // Version 4 knew no moving covers, but the videos it found are still right.
-  const stillRight = saved?.[3] === 4 && saved[1] !== null && !coverFirst();
-  const known = saved?.[3] === rulesNow() || stillRight ? saved : undefined;
+  // Earlier versions took lyric videos for official ones; Apple has none of those.
+  const stillRight = Boolean(saved?.[3] && saved[1] && isAppleVideo(saved[1])) && !coverFirst();
+  const known = !anew && (saved?.[3] === rulesNow() || stillRight) ? saved : undefined;
   if (known && known[1] === null) {
     if (Date.now() - known[2] < NONE_TTL_MS) return null;
   } else if (known?.[1]) {
@@ -88,24 +97,24 @@ async function pictureFor(track: CanonicalTrack): Promise<VideoPicture | null> {
     const picture = await (
       isMotionCover(known[1])
         ? motionPicture(known[1], lines())
-        : pictureOf(known[1], undefined, { patient: true, lines: lines() })
+        : pictureOf(known[1], undefined, { patience: 'patient', lines: lines() })
     ).catch(() => null);
     if (picture) return picture;
   }
   const tried = new Set([known?.[1]]);
   /** The first video its server did not give out yet. */
   let notReady: string | null = null;
-  const onYouTube = (search: typeof findOfficialVideos) => async () => {
-    for (const videoId of (await search(track)).slice(0, MAX_TRIED)) {
+  const onYouTube = async () => {
+    for (const videoId of (await findMusicClips(track)).slice(0, MAX_TRIED)) {
       if (tried.has(videoId)) continue;
       tried.add(videoId);
-      const picture = await pictureOf(videoId, undefined, { lines: lines() }).catch(
-        (error: unknown) => {
-          if (error instanceof PictureNotReadyError) notReady ??= videoId;
-          throw error;
-        }
-      );
-      if (picture) return { video: videoId, picture };
+      try {
+        const picture = await pictureOf(videoId, undefined, { lines: lines(), clipOf: track });
+        if (picture) return { video: videoId, picture };
+      } catch (error) {
+        if (anew || !(error instanceof PictureNotReadyError)) throw error;
+        notReady ??= videoId;
+      }
     }
     return null;
   };
@@ -119,19 +128,20 @@ async function pictureFor(track: CanonicalTrack): Promise<VideoPicture | null> {
   };
   const onceReady = async () => {
     if (!notReady) return null;
-    const picture = await pictureOf(notReady, undefined, { patient: true, lines: lines() });
+    const picture = await pictureOf(notReady, undefined, {
+      patience: 'patient',
+      lines: lines(),
+    });
     return picture ? { video: notReady, picture } : null;
   };
   let unanswered: unknown = null;
-  // Official videos first; the artist's channel is mostly live performances.
   for (const look of [
     ...(coverFirst() ? [onCover] : []),
-    onYouTube(findOfficialVideos),
+    onYouTube,
     // Quicker than waiting for a video that is not ready.
     onApple,
-    ...(coverFirst() ? [] : [onCover]),
     onceReady,
-    onYouTube(findChannelVideos),
+    ...(coverFirst() ? [] : [onCover]),
   ]) {
     try {
       const found = await look();
@@ -139,6 +149,8 @@ async function pictureFor(track: CanonicalTrack): Promise<VideoPicture | null> {
       remember(track.id, found.video);
       return found.picture;
     } catch (error) {
+      // The Canvas there is may be the right one: only a real answer replaces it.
+      if (anew && look === onYouTube) throw error;
       unanswered = error;
     }
   }
@@ -148,11 +160,12 @@ async function pictureFor(track: CanonicalTrack): Promise<VideoPicture | null> {
   return null;
 }
 
-/** An Apple preview that no longer plays has to be looked up again. */
-function forgetAddress(url: string): void {
+/** An address that no longer plays has to be looked up again. */
+async function forgetAddress(url: string): Promise<void> {
   const all = remembered();
   const kept = all.filter(([, video]) => video !== url);
   if (kept.length < all.length) storage.setObject(STORAGE_KEYS.YT_CLIPS, kept);
+  await forgetPicture(url);
 }
 
 export function loopWindow(
@@ -185,29 +198,27 @@ function dropOldPieces(): void {
   forgetCanvas(oldest);
 }
 
-async function makeClip(track: CanonicalTrack, key: string): Promise<MusicVideoClip | null> {
-  if (canvasChoiceOf(track.id)?.video === null) return null;
+async function storedClip(key: string): Promise<MusicVideoClip | null> {
   const canvas = nativeBridge.canvas;
-  const onPhone = canvas.available();
-  const ready = onPhone ? await canvas.local(key) : null;
-  if (ready) return { uri: ready.localUri, sizeBytes: ready.sizeBytes };
+  const file = canvas.available() ? await canvas.local(key) : null;
+  return file ? { uri: file.localUri, sizeBytes: file.sizeBytes } : null;
+}
 
-  const picture = await pictureFor(track);
-  if (!picture) return null;
+async function cutClip(
+  picture: VideoPicture,
+  key: string,
+  startSeconds?: number
+): Promise<MusicVideoClip> {
+  const canvas = nativeBridge.canvas;
   const { startMs, endMs } = picture.whole
     ? { startMs: 0, endMs: Math.round(picture.durationSeconds * 1000) }
     : loopWindow(
         picture.durationSeconds,
         useDisplayPreferences.getState().canvasLength,
-        canvasChoiceOf(track.id)?.start
+        startSeconds
       );
-  if (onPhone) {
-    const file = await canvas
-      .clip(picture.url, picture.userAgent, key, startMs, endMs - startMs)
-      .catch((error: unknown) => {
-        forgetAddress(picture.url);
-        throw error;
-      });
+  if (canvas.available()) {
+    const file = await canvas.clip(picture.url, picture.userAgent, key, startMs, endMs - startMs);
     return { uri: file.localUri, sizeBytes: file.sizeBytes };
   }
   const piece = await canvas
@@ -215,9 +226,35 @@ async function makeClip(track: CanonicalTrack, key: string): Promise<MusicVideoC
     .catch(() => null);
   const part = picture.whole ? '' : `#t=${startMs / 1000},${endMs / 1000}`;
   const clip = piece ?? { uri: picture.url + part };
+  release(key);
   streamed.set(key, clip);
   dropOldPieces();
   return clip;
+}
+
+async function makeClip(
+  track: CanonicalTrack,
+  key: string,
+  choice: CanvasChoice | undefined,
+  signal?: AbortSignal
+): Promise<MusicVideoClip | null> {
+  if (choice?.video === null) return null;
+  const ready = await storedClip(key);
+  if (ready) return ready;
+  const chosen = choice?.video;
+  const attempt = async () => {
+    const picture = chosen ? await chosenPicture(chosen, signal) : await automaticPicture(track);
+    if (!picture) return null;
+    return cutClip(picture, key, choice?.start).catch(async (error: unknown) => {
+      await forgetAddress(picture.url);
+      throw new ClipFailedError(error);
+    });
+  };
+  return attempt().catch((error: unknown) => {
+    // Now and then an address dies early: a new one usually works.
+    if (!chosen || !(error instanceof ClipFailedError) || signal?.aborted) throw error;
+    return attempt();
+  });
 }
 
 /**
@@ -231,7 +268,7 @@ export function musicVideoClip(track: CanonicalTrack): Promise<MusicVideoClip | 
   if (done) return Promise.resolve(done);
   const running = inFlight.get(key);
   if (running) return running;
-  const work = makeClip(track, key).finally(() => inFlight.delete(key));
+  const work = makeClip(track, key, canvasChoiceOf(track.id)).finally(() => inFlight.delete(key));
   inFlight.set(key, work);
   return work;
 }
@@ -247,46 +284,117 @@ export function musicVideoUnderway(track: CanonicalTrack): boolean {
   );
 }
 
-/** The video that was picked is a cover with sound: nothing in it moves. */
-export class StillPictureError extends Error {}
+/** YouTube does not play this video in other apps, or it is gone. */
+export class VideoUnavailableError extends Error {}
+
+/** The video was found, but its piece could not be cut out. */
+class ClipFailedError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : 'The clip failed');
+  }
+}
 
 /** The video a song shows without a choice of the user, when it is known. */
 export function automaticVideo(trackId: string): string | null {
   return remembered().find(([id]) => id === trackId)?.[1] ?? null;
 }
 
+type Picked = Pick<CanvasChoice, 'video' | 'title' | 'start' | 'seconds'> | null;
+
+/** The latest change of each song that is still being made. */
+const changing = new Map<string, AbortController>();
+
+/** The choice with the framing of now, which may move while a clip is made. */
+function choiceWith(trackId: string, picked: Picked): CanvasChoice | undefined {
+  const { page, mini } = canvasChoiceOf(trackId) ?? {};
+  const next = { ...(page ? { page } : {}), ...(mini ? { mini } : {}), ...picked };
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+/**
+ * Looks for the official video anew and replaces the clip if it is another one.
+ * True when something changed.
+ */
+async function renewAutomatic(track: CanonicalTrack, signal?: AbortSignal): Promise<boolean> {
+  const key = canvasStorageKey(track, undefined);
+  const before = automaticVideo(track.id);
+  const stored = await storedClip(key);
+  const picture = await automaticPicture(track, true);
+  if (signal?.aborted) return false;
+  const same = before !== null && automaticVideo(track.id) === before;
+  if (picture && same && (stored || streamed.has(key))) return false;
+  if (!picture && !stored && !streamed.has(key)) return false;
+  await nativeBridge.canvas?.remove?.(key).catch(() => undefined);
+  release(key);
+  forgetCanvas(key);
+  if (!picture) return true;
+  const clip = await cutClip(picture, key);
+  // The file has the name of the one before; pages have to see that it is new.
+  const uri = clip.uri.startsWith('file:') ? `${clip.uri}#${Date.now()}` : clip.uri;
+  rememberCanvas(key, { uri, provider: 'music video' });
+  forgetCanvasFailure(key);
+  return true;
+}
+
+/** Songs looked at since the app started. */
+const lookedAt = new Set<string>();
+
+/**
+ * A clip from before the rules got stricter may be a lyric video. Checked once,
+ * when the song plays. True when the song has another Canvas now.
+ */
+export async function renewOldPick(track: CanonicalTrack): Promise<boolean> {
+  const saved = remembered().find(([id]) => id === track.id);
+  if (!saved?.[1] || isAppleVideo(saved[1])) return false;
+  if (Math.abs(saved[3] ?? 0) >= SEARCH_RULES || canvasChoiceOf(track.id)?.video !== undefined) {
+    return false;
+  }
+  if (lookedAt.has(track.id) || changing.has(track.id)) return false;
+  lookedAt.add(track.id);
+  return renewAutomatic(track).catch(() => {
+    lookedAt.delete(track.id);
+    return false;
+  });
+}
+
 /**
  * Switches a song to another video, another moment of it, or (null) back to
- * automatic. Nothing changes when the new clip cannot be made.
+ * automatic. The old Canvas stays on until the new clip is there, and for good
+ * when it cannot be made. False when something else was picked in the meantime.
  */
-export async function chooseCanvas(
-  track: CanonicalTrack,
-  picked: Pick<CanvasChoice, 'video' | 'title' | 'start' | 'seconds'> | null
-): Promise<void> {
-  const { set } = useCanvasChoices.getState();
-  const before = canvasChoiceOf(track.id);
+export async function chooseCanvas(track: CanonicalTrack, picked: Picked): Promise<boolean> {
+  changing.get(track.id)?.abort();
+  const control = new AbortController();
+  changing.set(track.id, control);
+  const { signal } = control;
   const oldKey = canvasStorageKey(track);
-  const { page, mini } = before ?? {};
-  const framing = { ...(page ? { page } : {}), ...(mini ? { mini } : {}) };
-  const next: CanvasChoice = { ...framing, ...picked };
-  set(track.id, Object.keys(next).length > 0 ? next : null);
-  const key = canvasStorageKey(track);
-  if (picked?.video !== null) {
-    try {
-      const clip = await musicVideoClip(track);
-      if (clip) rememberCanvas(key, { uri: clip.uri, provider: 'music video' });
-      else if (picked) throw new StillPictureError();
-      forgetCanvasFailure(key);
-    } catch (error) {
-      // Unless something else was picked in the meantime.
-      if (canvasChoiceOf(track.id) === next) set(track.id, before ?? null);
-      throw error;
+  const next = choiceWith(track.id, picked);
+  const key = canvasStorageKey(track, next);
+  try {
+    if (!picked && canvasChoiceOf(track.id)?.video === undefined) {
+      await renewAutomatic(track, signal);
+      return !signal.aborted;
     }
+    if (picked?.video !== null) {
+      const clip = await makeClip(track, key, next, signal);
+      if (signal.aborted) return false;
+      if (clip) {
+        rememberCanvas(key, { uri: clip.uri, provider: 'music video' });
+        forgetCanvasFailure(key);
+      }
+    }
+  } catch (error) {
+    if (signal.aborted) return false;
+    throw error;
+  } finally {
+    if (changing.get(track.id) === control) changing.delete(track.id);
   }
-  if (key === oldKey) return;
+  useCanvasChoices.getState().set(track.id, choiceWith(track.id, picked) ?? null);
+  if (key === oldKey) return true;
   release(oldKey);
   forgetCanvas(oldKey);
   await nativeBridge.canvas?.remove?.(oldKey).catch(() => undefined);
+  return true;
 }
 
 /** The same, stored with the download instead of only for a while. */
@@ -311,6 +419,6 @@ export async function renewClips(): Promise<void> {
 /** An online address stops working after some hours: get a new one next time. */
 export function forgetStreamedClip(key: string): void {
   const address = streamed.get(key)?.uri.split('#')[0];
-  if (address) forgetAddress(address);
+  if (address) void forgetAddress(address);
   release(key);
 }

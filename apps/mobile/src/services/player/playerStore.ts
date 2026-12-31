@@ -12,6 +12,8 @@ interface PlayerState {
   status: PlaybackStatus;
   queue: CanonicalTrack[];
   currentIndex: number;
+  /** Upcoming songs the listener added. They stand right after the current one. */
+  queuedIds: string[];
   shuffle: ShuffleMode;
   repeat: RepeatMode;
   errorMessage: string | null;
@@ -20,10 +22,12 @@ interface PlayerState {
 
   playQueue: (tracks: CanonicalTrack[], startIndex?: number) => void;
   playTrack: (track: CanonicalTrack) => void;
-  /** Appends one track. Duplicate ids already in the queue are ignored. */
+  /** Lines a song up behind the ones added before it. False when it already waits there. */
   addToQueue: (track: CanonicalTrack) => boolean;
-  /** Appends a collection, de-duplicating against the queue. Returns count added. */
+  /** The same for several songs. Returns how many were added. */
   addTracksToQueue: (tracks: CanonicalTrack[]) => number;
+  /** Puts songs nobody asked for at the very end. */
+  appendToQueue: (tracks: CanonicalTrack[]) => void;
   /** Inserts immediately after the current track. */
   playNext: (track: CanonicalTrack) => boolean;
   /** Jumps to an absolute queue index without replacing the queue. */
@@ -59,12 +63,20 @@ export function selectIsPreview(
 
 function emptyState(): Pick<
   PlayerState,
-  'status' | 'queue' | 'currentIndex' | 'shuffle' | 'repeat' | 'errorMessage' | 'previewTrackId'
+  | 'status'
+  | 'queue'
+  | 'currentIndex'
+  | 'queuedIds'
+  | 'shuffle'
+  | 'repeat'
+  | 'errorMessage'
+  | 'previewTrackId'
 > {
   return {
     status: 'idle',
     queue: [],
     currentIndex: -1,
+    queuedIds: [],
     shuffle: 'off',
     repeat: 'off',
     errorMessage: null,
@@ -88,15 +100,61 @@ function resetShuffleHistory(currentIndex: number): void {
   shufflePick = null;
 }
 
+type QueueParts = Pick<PlayerState, 'queue' | 'currentIndex' | 'queuedIds'>;
+
+/** The added songs that still wait after `index`. */
+function stillQueued({ queue, queuedIds }: QueueParts, index: number): string[] {
+  if (queuedIds.length === 0) return queuedIds;
+  const upcoming = new Set(queue.slice(index + 1).map((song) => song.id));
+  return queuedIds.filter((id) => upcoming.has(id));
+}
+
+/** Puts songs at `position`. Those that wait further down move up instead. */
+function withQueued(
+  { queue, currentIndex, queuedIds }: QueueParts,
+  added: CanonicalTrack[],
+  position: number
+): Partial<PlayerState> {
+  const ids = added.map((song) => song.id);
+  if (queue.length === 0) {
+    resetShuffleHistory(0);
+    usePlayerProgressStore.getState().reset();
+    const next = { queue: added, currentIndex: 0, queuedIds: ids };
+    return { ...next, queuedIds: stillQueued(next, 0), status: 'loading', errorMessage: null };
+  }
+  const moving = new Set(ids);
+  const before = queue.map((song, from) => ({ song, from }));
+  const next = [
+    ...before.slice(0, position),
+    ...added.map((song) => ({ song, from: -1 })),
+    ...before.slice(position).filter(({ song }) => !moving.has(song.id)),
+  ];
+  // Shuffle remembers places, and those have shifted.
+  shuffleHistory = shuffleHistory
+    .map((index) => next.findIndex(({ from }) => from === index))
+    .filter((index) => index >= 0);
+  shufflePick = null;
+  return {
+    queue: next.map(({ song }) => song),
+    currentIndex: Math.max(0, currentIndex),
+    queuedIds: [...queuedIds.filter((id) => !moving.has(id)), ...ids],
+  };
+}
+
 /** Songs shuffle may play next. A new cycle starts once every song has played. */
 function shuffleCandidates({
   queue,
   currentIndex,
+  queuedIds,
   repeat,
-}: Pick<PlayerState, 'queue' | 'currentIndex' | 'repeat'>): {
+}: QueueParts & Pick<PlayerState, 'repeat'>): {
   candidates: number[];
   newCycle: boolean;
 } {
+  // What the listener added comes first, in its order.
+  if (queuedIds.includes(queue[currentIndex + 1]?.id ?? '')) {
+    return { candidates: [currentIndex + 1], newCycle: false };
+  }
   const others = queue.map((_, index) => index).filter((index) => index !== currentIndex);
   const candidates = others.filter((index) => !shuffleHistory.includes(index));
   if (candidates.length > 0 || repeat === 'off') return { candidates, newCycle: false };
@@ -117,13 +175,13 @@ function pickShuffled(queue: CanonicalTrack[], candidates: number[]): number | n
 
 /** Chooses the song that next() will play while shuffle is on, without moving to it. */
 export function peekShuffled(
-  state: Pick<PlayerState, 'queue' | 'currentIndex' | 'repeat'>
+  state: QueueParts & Pick<PlayerState, 'repeat'>
 ): CanonicalTrack | null {
   const index = pickShuffled(state.queue, shuffleCandidates(state).candidates);
   return index === null ? null : (state.queue[index] ?? null);
 }
 
-type SavedPlayer = Pick<PlayerState, 'queue' | 'currentIndex' | 'shuffle' | 'repeat'>;
+type SavedPlayer = QueueParts & Pick<PlayerState, 'shuffle' | 'repeat'>;
 
 let saved: SavedPlayer | null = null;
 let unsaved: { key: string; value: StorageValue<SavedPlayer> } | null = null;
@@ -154,6 +212,7 @@ const playerStorage: PersistStorage<SavedPlayer> = {
       saved &&
       saved.queue === next.queue &&
       saved.currentIndex === next.currentIndex &&
+      saved.queuedIds === next.queuedIds &&
       saved.shuffle === next.shuffle &&
       saved.repeat === next.repeat
     ) {
@@ -177,6 +236,7 @@ export const usePlayerStore = create<PlayerState>()(
       status: 'idle',
       queue: [],
       currentIndex: -1,
+      queuedIds: [],
       shuffle: 'off',
       repeat: 'off',
       errorMessage: null,
@@ -194,6 +254,7 @@ export const usePlayerStore = create<PlayerState>()(
         set({
           queue: tracks,
           currentIndex: safeIndex,
+          queuedIds: [],
           status: 'loading',
           errorMessage: null,
         });
@@ -205,77 +266,32 @@ export const usePlayerStore = create<PlayerState>()(
         set({
           queue: [track],
           currentIndex: 0,
+          queuedIds: [],
           status: 'loading',
           errorMessage: null,
         });
       },
 
-      addToQueue: (track) => {
-        const { queue, currentIndex } = get();
-        if (queue.some((t) => t.id === track.id)) return false;
-        if (queue.length === 0) {
-          usePlayerProgressStore.getState().reset();
-          set({
-            queue: [track],
-            currentIndex: 0,
-            status: 'loading',
-            errorMessage: null,
-          });
-          return true;
-        }
-        set({
-          queue: [...queue, track],
-          currentIndex: currentIndex < 0 ? 0 : currentIndex,
-        });
-        return true;
-      },
+      addToQueue: (track) => get().addTracksToQueue([track]) > 0,
 
       addTracksToQueue: (tracks) => {
-        const { queue, currentIndex } = get();
-        const seen = new Set(queue.map((t) => t.id));
-        const additions: CanonicalTrack[] = [];
-        for (const track of tracks) {
-          if (seen.has(track.id)) continue;
-          seen.add(track.id);
-          additions.push(track);
-        }
-        if (additions.length === 0) return 0;
-        if (queue.length === 0) {
-          usePlayerProgressStore.getState().reset();
-          set({
-            queue: additions,
-            currentIndex: 0,
-            status: 'loading',
-            errorMessage: null,
-          });
-          return additions.length;
-        }
-        set({
-          queue: [...queue, ...additions],
-          currentIndex: currentIndex < 0 ? 0 : currentIndex,
-        });
-        return additions.length;
+        const { queue, currentIndex, queuedIds } = get();
+        // Songs added before this one keep their turn.
+        let end = currentIndex + 1;
+        while (end < queue.length && queuedIds.includes(queue[end]?.id ?? '')) end += 1;
+        const taken = new Set(queue.slice(Math.max(0, currentIndex), end).map((song) => song.id));
+        const added = tracks.filter((song) => !taken.has(song.id) && taken.add(song.id));
+        if (added.length > 0) set(withQueued(get(), added, end));
+        return added.length;
       },
+
+      appendToQueue: (tracks) => set({ queue: [...get().queue, ...tracks] }),
 
       playNext: (track) => {
         const { queue, currentIndex } = get();
-        if (queue.length === 0) {
-          usePlayerProgressStore.getState().reset();
-          set({
-            queue: [track],
-            currentIndex: 0,
-            status: 'loading',
-            errorMessage: null,
-          });
-          return true;
-        }
-        const current = queue[currentIndex];
-        if (current?.id === track.id) return false;
-        if (queue.some((t, index) => index > currentIndex && t.id === track.id)) return false;
-        const insertAt = Math.max(0, currentIndex + 1);
-        const next = [...queue];
-        next.splice(insertAt, 0, track);
-        set({ queue: next });
+        const next = currentIndex + 1;
+        if (queue[currentIndex]?.id === track.id || queue[next]?.id === track.id) return false;
+        set(withQueued(get(), [track], next));
         return true;
       },
 
@@ -284,7 +300,12 @@ export const usePlayerStore = create<PlayerState>()(
         if (index < 0 || index >= queue.length) return false;
         resetShuffleHistory(index);
         usePlayerProgressStore.getState().reset();
-        set({ currentIndex: index, status: 'loading', errorMessage: null });
+        set({
+          currentIndex: index,
+          queuedIds: stillQueued(get(), index),
+          status: 'loading',
+          errorMessage: null,
+        });
         return true;
       },
 
@@ -312,7 +333,15 @@ export const usePlayerStore = create<PlayerState>()(
         if (!moved) return false;
         next.splice(toIndex, 0, moved);
         resetShuffleHistory(currentIndex);
-        set({ queue: next });
+        const { queuedIds } = get();
+        // Dropped among the added songs, it is one of them.
+        const joins = queuedIds.includes(next[toIndex + 1]?.id ?? '');
+        set({
+          queue: next,
+          ...(joins && !queuedIds.includes(moved.id)
+            ? { queuedIds: [...queuedIds, moved.id] }
+            : {}),
+        });
         return true;
       },
 
@@ -364,6 +393,7 @@ export const usePlayerStore = create<PlayerState>()(
         usePlayerProgressStore.getState().reset();
         set({
           currentIndex: nextIndex,
+          queuedIds: stillQueued(get(), nextIndex),
           status: 'loading',
         });
       },
@@ -417,6 +447,7 @@ export const usePlayerStore = create<PlayerState>()(
       partialize: (state) => ({
         queue: state.queue,
         currentIndex: state.currentIndex,
+        queuedIds: state.queuedIds,
         shuffle: state.shuffle,
         repeat: state.repeat,
       }),
