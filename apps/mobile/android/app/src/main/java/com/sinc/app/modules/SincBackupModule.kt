@@ -26,6 +26,7 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.PermissionAwareActivity
 import com.facebook.react.modules.core.PermissionListener
@@ -35,6 +36,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.UUID
 
 /**
  * Native bridge for persistent profile, library, and downloaded songs backup.
@@ -64,12 +66,16 @@ class SincBackupModule(reactContext: ReactApplicationContext) :
     private const val MAX_AVATAR_BYTES = 10 * 1024 * 1024
     private const val MAX_PICKED_PHOTO_BYTES = 60L * 1024 * 1024
     private const val PROFILE_PHOTO_SIZE = 1024
+    /** A backup holds every cover, so they stay small. */
+    private const val PLAYLIST_COVER_SIZE = 640
+    private val COVER_NAME = Regex("cover-[0-9a-f-]{36}\\.jpg")
     private val AUDIO_EXTENSIONS =
       setOf("mp3", "m4a", "webm", "opus", "flac", "aac", "wav", "ogg")
   }
 
   private val mainHandler = Handler(Looper.getMainLooper())
   private var pendingImagePromise: Promise? = null
+  private var pickingCover = false
   private var pendingPickBackupPromise: Promise? = null
   private var pendingCreateBackupPromise: Promise? = null
   private var pendingCreateBackupJson: String? = null
@@ -229,19 +235,20 @@ class SincBackupModule(reactContext: ReactApplicationContext) :
       return
     }
     val uri = data.data!!
+    val forPlaylist = pickingCover
     Thread {
       try {
-        val dir = File(reactApplicationContext.filesDir, "sinc_profile").apply { mkdirs() }
         val picked = File(reactApplicationContext.cacheDir, "picked-photo.tmp")
         val photo = try {
           reactApplicationContext.contentResolver.openInputStream(uri)?.use { input ->
             FileOutputStream(picked).use { output -> copyPhoto(input, output) }
           } ?: throw IOException("Could not open selected image")
-          shrinkPhoto(picked, PROFILE_PHOTO_SIZE) ?: throw IOException("Could not read this image")
+          shrinkPhoto(picked, if (forPlaylist) PLAYLIST_COVER_SIZE else PROFILE_PHOTO_SIZE)
+            ?: throw IOException("Could not read this image")
         } finally {
           picked.delete()
         }
-        promise.resolve(storeAvatar(dir, photo))
+        promise.resolve(if (forPlaylist) storeCover(photo) else storeAvatar(profileDir(), photo))
       } catch (e: Exception) {
         promise.reject("PICK_IMAGE_ERROR", e.message ?: "Failed to load image", e)
       }
@@ -249,7 +256,12 @@ class SincBackupModule(reactContext: ReactApplicationContext) :
   }
 
   @ReactMethod
-  fun pickImage(promise: Promise) {
+  fun pickImage(promise: Promise) = openImagePicker(promise, "Select profile photo", false)
+
+  @ReactMethod
+  fun pickPlaylistCover(promise: Promise) = openImagePicker(promise, "Select playlist picture", true)
+
+  private fun openImagePicker(promise: Promise, title: String, forPlaylist: Boolean) {
     val activity = currentActivity
     if (activity == null) {
       promise.reject("NO_ACTIVITY", "No active screen to open the image picker")
@@ -257,19 +269,86 @@ class SincBackupModule(reactContext: ReactApplicationContext) :
     }
     pendingImagePromise?.resolve(null)
     pendingImagePromise = promise
+    pickingCover = forPlaylist
     try {
       val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
         type = "image/*"
         addCategory(Intent.CATEGORY_OPENABLE)
       }
       activity.startActivityForResult(
-        Intent.createChooser(intent, "Select profile photo"),
+        Intent.createChooser(intent, title),
         PICK_IMAGE_REQUEST,
       )
     } catch (e: Exception) {
       pendingImagePromise = null
       promise.reject("PICK_IMAGE_ERROR", e.message ?: "Could not open image picker", e)
     }
+  }
+
+  // ---- Playlist pictures ----------------------------------------------------
+
+  private fun profileDir() =
+    File(reactApplicationContext.filesDir, "sinc_profile").apply { mkdirs() }
+
+  private fun coversDir() =
+    File(reactApplicationContext.filesDir, "sinc_covers").apply { mkdirs() }
+
+  private fun storeCover(bytes: ByteArray): String {
+    val dest = File(coversDir(), "cover-${UUID.randomUUID()}.jpg")
+    FileOutputStream(dest).use { output -> output.write(bytes) }
+    return "file://${dest.absolutePath}"
+  }
+
+  /** Only pictures stored here, whatever the address says. */
+  private fun coverAt(address: String): File? =
+    address.substringAfterLast('/')
+      .takeIf { COVER_NAME.matches(it) }
+      ?.let { File(coversDir(), it) }
+      ?.takeIf { it.isFile }
+
+  /** The picture as base64, or null when it is gone. */
+  @ReactMethod
+  fun readPlaylistCover(address: String, promise: Promise) {
+    Thread {
+      try {
+        promise.resolve(
+          coverAt(address)?.let { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) }
+        )
+      } catch (e: Exception) {
+        Log.w(LOG_TAG, "Could not read a playlist picture: ${e.message}")
+        promise.resolve(null)
+      }
+    }.start()
+  }
+
+  /** Stores a picture from a backup. Null when it is none. */
+  @ReactMethod
+  fun restorePlaylistCover(base64: String, promise: Promise) {
+    Thread {
+      val temporary = File(reactApplicationContext.cacheDir, "restored-cover-${UUID.randomUUID()}.tmp")
+      try {
+        if (base64.length > MAX_AVATAR_BYTES) throw IOException("This picture is too large")
+        temporary.writeBytes(Base64.decode(base64, Base64.DEFAULT))
+        promise.resolve(shrinkPhoto(temporary, PLAYLIST_COVER_SIZE)?.let { storeCover(it) })
+      } catch (e: Exception) {
+        Log.w(LOG_TAG, "Could not restore a playlist picture: ${e.message}")
+        promise.resolve(null)
+      } finally {
+        temporary.delete()
+      }
+    }.start()
+  }
+
+  /** Deletes the pictures no playlist shows any more. */
+  @ReactMethod
+  fun keepPlaylistCovers(addresses: ReadableArray, promise: Promise) {
+    val kept = (0 until addresses.size()).map { addresses.getString(it).substringAfterLast('/') }.toSet()
+    Thread {
+      coversDir().listFiles()
+        ?.filter { COVER_NAME.matches(it.name) && it.name !in kept }
+        ?.forEach { it.delete() }
+      promise.resolve(null)
+    }.start()
   }
 
   // ---- Custom avatar bytes --------------------------------------------------
@@ -373,8 +452,7 @@ class SincBackupModule(reactContext: ReactApplicationContext) :
           promise.reject("AVATAR_RESTORE_ERROR", "Backed-up profile photo is too large")
           return@Thread
         }
-        val dir = File(reactApplicationContext.filesDir, "sinc_profile").apply { mkdirs() }
-        promise.resolve(storeAvatar(dir, bytes))
+        promise.resolve(storeAvatar(profileDir(), bytes))
       } catch (e: Exception) {
         Log.e(LOG_TAG, "Failed to restore custom avatar: ${e.message}", e)
         promise.reject(

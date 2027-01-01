@@ -316,6 +316,22 @@ describe('playerStore', () => {
     expect(usePlayerStore.getState().reorderQueue(0, 1)).toBe(false);
   });
 
+  it('plays a song moved to the top next, also with shuffle and songs added later', () => {
+    const { playQueue, reorderQueue, addToQueue, setShuffle } = usePlayerStore.getState();
+    const songs = ['a', 'b', 'c', 'd'].map((id) => ({ ...t1, id }));
+    playQueue(songs, 0);
+    setShuffle('on');
+    reorderQueue(3, 1);
+    expect(peekShuffled(usePlayerStore.getState())?.id).toBe('d');
+    addToQueue({ ...t1, id: 'new' });
+    const ids = () => usePlayerStore.getState().queue.map((song) => song.id);
+    expect(ids()).toEqual(['a', 'd', 'new', 'b', 'c']);
+    // Moved away again, it waits like the others.
+    reorderQueue(1, 4);
+    expect(ids()).toEqual(['a', 'new', 'b', 'c', 'd']);
+    expect(usePlayerStore.getState().queuedIds).toEqual(['new']);
+  });
+
   it('jumpTo loads another queue item without replacing the queue', () => {
     usePlayerStore.getState().playQueue([t1, t2, t3], 0);
     expect(usePlayerStore.getState().jumpTo(2)).toBe(true);

@@ -15,6 +15,12 @@ import { toast } from '../components/Overlays';
 import { EmptyState } from '../components/State';
 import { colors, pageGutter, radii, spacing } from '../theme';
 import { useLibraryStore } from '../../services/library/libraryStore';
+import {
+  canPickPlaylistCover,
+  isOwnPicture,
+  pickPlaylistCover,
+  tidyPlaylistCovers,
+} from '../../services/library/playlistCovers';
 import { playlistArtworkUrl } from '../../components/PlaylistCover';
 import type { RootStackParamList } from '../../app/navigation/types';
 import { usePageSides } from '../../hooks/usePageSides';
@@ -36,6 +42,10 @@ export function PlaylistEditorScreen({
   const [name, setName] = useState(playlist?.name ?? '');
   const [description, setDescription] = useState(playlist?.description ?? '');
   const [coverChoice, setCoverChoice] = useState<string | null>(playlist?.coverArtworkUrl ?? null);
+  /** Stays in the list when another cover is tried. */
+  const [ownPicture, setOwnPicture] = useState(
+    isOwnPicture(playlist?.coverArtworkUrl) ? playlist?.coverArtworkUrl : undefined
+  );
   const [error, setError] = useState<string | null>(null);
 
   const tracks = useMemo(() => playlist?.tracks ?? [], [playlist?.tracks]);
@@ -51,6 +61,17 @@ export function PlaylistEditorScreen({
     }
     return options;
   }, [tracks]);
+
+  const choosePicture = async () => {
+    try {
+      const picked = await pickPlaylistCover();
+      if (!picked) return;
+      setOwnPicture(picked);
+      setCoverChoice(picked);
+    } catch {
+      toast('Could not open that picture', 'error');
+    }
+  };
 
   if (mode === 'edit' && !playlist) {
     return (
@@ -83,6 +104,8 @@ export function PlaylistEditorScreen({
     setError(null);
     if (mode === 'create' || !playlist) {
       const id = addPlaylist(trimmed, [], description.trim() || undefined);
+      if (coverChoice) setPlaylistCover(id, coverChoice);
+      tidyPlaylistCovers();
       toast('Playlist created', 'success');
       navigation.replace('LocalPlaylist', { id });
       return;
@@ -91,9 +114,10 @@ export function PlaylistEditorScreen({
       name: trimmed,
       description: description.trim(),
     });
-    if (coverChoice !== playlist.coverArtworkUrl) {
+    if (coverChoice !== (playlist.coverArtworkUrl ?? null)) {
       setPlaylistCover(playlist.id, coverChoice ?? undefined);
     }
+    tidyPlaylistCovers();
     toast('Playlist updated', 'success');
     navigation.goBack();
   };
@@ -154,9 +178,9 @@ export function PlaylistEditorScreen({
           />
         </View>
 
-        {coverOptions.length > 0 ? (
+        {canPickPlaylistCover() || coverOptions.length > 0 ? (
           <View style={{ marginTop: spacing.xl }}>
-            <SectionHeader title="Cover" subtitle="Pick one from the songs, or let Sinc choose" />
+            <SectionHeader title="Cover" subtitle="Use your own picture, or one from the songs" />
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
               <Pressable
                 onPress={() => setCoverChoice(null)}
@@ -181,7 +205,29 @@ export function PlaylistEditorScreen({
                   Auto
                 </Text>
               </Pressable>
-              {coverOptions.map((uri) => (
+              {canPickPlaylistCover() ? (
+                <Pressable
+                  onPress={() => void choosePicture()}
+                  accessibilityRole="button"
+                  accessibilityLabel="Choose a picture from your phone"
+                  style={({ pressed }) => ({
+                    width: 74,
+                    height: 74,
+                    borderRadius: radii.md,
+                    backgroundColor: colors.glassStrong,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 3,
+                    opacity: pressed ? 0.72 : 1,
+                  })}
+                >
+                  <Ionicons name="image-outline" size={19} color={colors.textSecondary} />
+                  <Text variant="small" style={{ fontWeight: '700' }}>
+                    Gallery
+                  </Text>
+                </Pressable>
+              ) : null}
+              {[...(ownPicture ? [ownPicture] : []), ...coverOptions].map((uri) => (
                 <Pressable
                   key={uri}
                   onPress={() => setCoverChoice(uri)}

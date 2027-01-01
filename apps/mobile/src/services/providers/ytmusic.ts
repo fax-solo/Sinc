@@ -124,7 +124,12 @@ interface SongRow {
 
 interface PlayerResponse {
   playabilityStatus?: { status?: string; reason?: string };
-  videoDetails?: { lengthSeconds?: string; title?: string; author?: string };
+  videoDetails?: {
+    lengthSeconds?: string;
+    title?: string;
+    author?: string;
+    shortDescription?: string;
+  };
   streamingData?: {
     adaptiveFormats?: {
       itag?: number;
@@ -490,7 +495,7 @@ export function officialVideosAmong(track: CanonicalTrack, videos: SongCandidate
       // The artist's own channel, not somebody's cover of the song.
       sameArtist(track.artists[0]?.name ?? '', video.artists) &&
       video.durationSeconds <= MAX_VIDEO_SECONDS &&
-      !NO_PICTURE.test(video.title)
+      !showsNoPicture(track, video.title)
   );
   // As long as the song, to the second, is often only its text or cover with
   // music. When there is another one, that is the filmed video.
@@ -517,7 +522,11 @@ const LIVE =
 
 /** Those show text, a still picture, or something other than the song. */
 const NO_PICTURE =
-  /\b(?:lyrics?|letras?|paroles|audio|karaoke|instrumental|teaser|trailer|snippet|behind the scenes|making of|interview|reaction|commentary|track by track)\b/i;
+  /\b(?:lyrics?|lyrical|letras?|paroles|songtext|testo|tekst|lirik|subtitulad[ao]|subtitles?|audio|karaoke|instrumental|teaser|trailer|snippet|behind the scenes|making of|interview|reaction|commentary|track by track)\b|كلمات|مترجم|sözleri|текст|가사|歌詞|歌词/i;
+
+/** Unless the song itself is called that. */
+const showsNoPicture = (track: CanonicalTrack, title: string): boolean =>
+  NO_PICTURE.test(title) && !NO_PICTURE.test(track.title);
 
 export interface ChannelVideo {
   videoId: string;
@@ -587,7 +596,7 @@ export function channelVideosAmong(track: CanonicalTrack, videos: ChannelVideo[]
         video.channel.split(/\s+[-–|]\s+/).some((name) => sameArtist(artist, name)) &&
         ` ${normalizeVariantText(video.title)} `.includes(` ${base} `) &&
         video.durationSeconds <= MAX_VIDEO_SECONDS &&
-        !NO_PICTURE.test(video.title)
+        !showsNoPicture(track, video.title)
     )
     .map((video, index) => ({ video, order: rank(video) * 100 + index }))
     .sort((a, b) => a.order - b.order)
@@ -602,12 +611,25 @@ export interface VideoFacts {
   seconds: number;
   /** Hardly more moves than on a cover with a waveform. */
   nearlyStill?: boolean;
+  /** As much moves as in a film. */
+  moving?: boolean;
+  /** The text below the video, once the video itself was asked for. */
+  about?: string;
 }
 
 const CLIP_LABEL =
   /\b(?:official|music) .*video\b|\bM\/?V\b|\bvideo\s?clip\b|\bclip officiel\b|\bv[ií]deo\s?clipe?\b|\b(?:v[ií]deo|clipe?) oficial\b|\boffizielles (?:musik)?video\b|كليب/i;
 /** Marked as music videos by YouTube all the same. */
 const NOT_A_CLIP = /\b(?:visuali[sz]er|8d|slowed|reverb|sped up|nightcore|cover art|legendado)\b/i;
+
+/** Official channels name some lyric videos like the song, and say it only below. */
+const ABOUT_LYRICS =
+  /\b(?:lyrics?|letras?)[ -]*videos?\b|\bvideo[ -]*(?:lyrics?|(?:con )?letra)\b|\bvisuali[sz]er\b|فيديو كلمات/i;
+/** What labels have YouTube write below everything they upload. */
+const PERFORMING_LYRICS = /\bperforming\b.*\blyrics?\b/i;
+/** Somebody was behind a camera. */
+const ABOUT_FILM =
+  /^\s*(?:official )?music video by\b|\b(?:directed by|video director)\b|^\s*director\b|إخراج|اخراج|مخرج/im;
 
 function isBy(artist: string, author: string): boolean {
   if (/ - Topic$/.test(author)) return false;
@@ -619,11 +641,12 @@ function isBy(artist: string, author: string): boolean {
 
 /** The filmed video of the song: no text, visualizer, stage or upload of a fan. */
 export function isMusicClip(track: CanonicalTrack, video: VideoFacts): boolean {
-  const { title, author, seconds, nearlyStill } = video;
+  const { title, author, seconds, nearlyStill, moving, about } = video;
   for (const wrong of [NO_PICTURE, NOT_A_CLIP, LIVE]) {
     if (wrong.test(title) && !wrong.test(track.title)) return false;
   }
   if (author !== undefined && / - Topic$/.test(author)) return false;
+  if (about && PERFORMING_LYRICS.test(about)) return false;
   if (CLIP_LABEL.test(title)) return true;
   const artist = track.artists[0]?.name ?? '';
   if (author !== undefined && !isBy(artist, author) && !differentScripts(artist, author)) {
@@ -632,7 +655,11 @@ export function isMusicClip(track: CanonicalTrack, video: VideoFacts): boolean {
   // Exactly the length of the song and next to no movement: its cover, drawn.
   const asLongAsSong =
     Math.abs(seconds - track.durationMs / 1000) <= STRICT_DURATION_DIFFERENCE_SECONDS;
-  return !(asLongAsSong && nearlyStill);
+  if (asLongAsSong && nearlyStill) return false;
+  if (about === undefined) return true;
+  // Nothing in the title says what this is, so something else has to.
+  if (ABOUT_LYRICS.test(about)) return false;
+  return ABOUT_FILM.test(about) || Boolean(moving && !asLongAsSong);
 }
 
 /** Official music videos of the song, best first. */
@@ -917,6 +944,8 @@ const CHECKS_MS = {
 const MIN_ANY_SECONDS = 5;
 /** So many times a cover's bit rate is still not much of a film. */
 const NEARLY_STILL = 2.2;
+/** Official music videos measured 3.2 to 4.3, most lyric videos below 2.6. */
+const FILM = 3;
 /**
  * A refused song usually stays refused for about a minute, for every address.
  * So these only bridge a hiccup: another route is quicker than waiting.
@@ -947,6 +976,8 @@ async function addressOf(
     author: response?.videoDetails?.author,
     seconds: durationSeconds,
     nearlyStill: movement < NEARLY_STILL,
+    moving: movement >= FILM,
+    about: response?.videoDetails?.shortDescription ?? '',
   };
   if (clipOf && !isMusicClip(clipOf, facts)) return null;
   for (const itag of PICTURE_FORMATS[lines]) {

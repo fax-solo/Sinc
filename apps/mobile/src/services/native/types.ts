@@ -481,6 +481,14 @@ export interface NativeBackupModule {
   getStorageStats(): Promise<StorageStatsResult>;
   clearDownloadCache(): Promise<CacheClearResult>;
   pickImage?(): Promise<string | null>;
+  /** A picture for a playlist, stored small in the app. Null when none was chosen. */
+  pickPlaylistCover?(): Promise<string | null>;
+  /** That picture as base64, or null when it is gone. */
+  readPlaylistCover?(address: string): Promise<string | null>;
+  /** Stores a picture from a backup and returns its address. */
+  restorePlaylistCover?(base64: string): Promise<string | null>;
+  /** Deletes all playlist pictures but these. */
+  keepPlaylistCovers?(addresses: string[]): Promise<void>;
   /** Backup/restore storage access state (All files access on Android 11+). */
   getStoragePermissionStatus(): Promise<BackupStoragePermissionStatus>;
   /** Requests the platform storage permission; resolves with the final grant state. */

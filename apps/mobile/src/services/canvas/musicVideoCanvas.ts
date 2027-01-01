@@ -31,7 +31,7 @@ export const LOOP_FROM = 0.35;
 /** Videos do appear later, so "there is none" is not forever. */
 const NONE_TTL_MS = 2 * 24 * 60 * 60 * 1000;
 /** Raise this when what was found before deserves another look. */
-const SEARCH_RULES = 6;
+const SEARCH_RULES = 7;
 const MAX_REMEMBERED = 500;
 /** Videos of one search tried before moving on. */
 const MAX_TRIED = 4;

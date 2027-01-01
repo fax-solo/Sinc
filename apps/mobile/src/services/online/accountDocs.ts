@@ -15,6 +15,7 @@ import {
 } from '../../features/profile/profileStore';
 import { albumsOf, artistsOf, playlistOf, tracksOf } from '../library/libraryItems';
 import { useLibraryStore } from '../library/libraryStore';
+import { isOwnPicture } from '../library/playlistCovers';
 import { withPersonalizationSyncSuppressed } from '../local/personalizationStore';
 import { nativeBridge } from '../native';
 import { hashText } from './hashText';
@@ -224,6 +225,9 @@ async function writeDoc(key: string, body: string): Promise<void> {
   if (!next || playlistKey(next.id) !== key) return;
   next.tracks = known(next.tracks);
   const { playlists } = useLibraryStore.getState();
+  // A picture stored on this phone is not in the document.
+  const cover = playlists.find((item) => item.id === next.id)?.coverArtworkUrl;
+  next.coverArtworkUrl = webUrl(next.coverArtworkUrl) ?? (isOwnPicture(cover) ? cover : undefined);
   setLibrary({
     playlists: playlists.some((item) => item.id === next.id)
       ? playlists.map((item) => (item.id === next.id ? next : item))
@@ -267,7 +271,14 @@ export const accountDocs: SyncDocs = {
       });
     }
     const playlist = library.playlists.find((item) => playlistKey(item.id) === key);
-    return playlist && JSON.stringify({ ...playlist, tracks: playlist.tracks.map(slimTrack) });
+    return (
+      playlist &&
+      JSON.stringify({
+        ...playlist,
+        coverArtworkUrl: webUrl(playlist.coverArtworkUrl),
+        tracks: playlist.tracks.map(slimTrack),
+      })
+    );
   },
 
   write: (key, body) => applying(() => writeDoc(key, body)),

@@ -334,14 +334,14 @@ export const usePlayerStore = create<PlayerState>()(
         next.splice(toIndex, 0, moved);
         resetShuffleHistory(currentIndex);
         const { queuedIds } = get();
-        // Dropped among the added songs, it is one of them.
-        const joins = queuedIds.includes(next[toIndex + 1]?.id ?? '');
-        set({
-          queue: next,
-          ...(joins && !queuedIds.includes(moved.id)
-            ? { queuedIds: [...queuedIds, moved.id] }
-            : {}),
-        });
+        const isQueued = (index: number) => queuedIds.includes(next[index]?.id ?? '');
+        // First in line, or dropped among the added songs, it is one of them:
+        // shuffle keeps its place too. Dropped further down, it no longer is.
+        const first = toIndex === currentIndex + 1;
+        const joins =
+          first || isQueued(toIndex + 1) || (isQueued(toIndex) && isQueued(toIndex - 1));
+        const others = queuedIds.filter((id) => id !== moved.id);
+        set({ queue: next, queuedIds: joins ? [...others, moved.id] : others });
         return true;
       },
 

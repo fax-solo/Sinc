@@ -1,10 +1,10 @@
-import { useState } from 'react';
-import { FlatList, Pressable, View } from 'react-native';
+import { useCallback, useMemo, useState } from 'react';
+import { Pressable, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useNavigation } from '@react-navigation/native';
-import { LIST_PACE } from '../components/listPace';
+import { ReorderList } from '../components/ReorderList';
 import { useVisiblePlayer } from '../../hooks/useVisiblePlayer';
 import { PageHeader, Screen, SectionHeader } from '../components/Screen';
 import { Text } from '../components/Text';
@@ -41,7 +41,16 @@ export function QueueScreen() {
   const [name, setName] = useState('');
   const [clearOpen, setClearOpen] = useState(false);
 
-  const upcoming = queue.slice(currentIndex + 1);
+  const upcoming = useMemo(() => queue.slice(currentIndex + 1), [queue, currentIndex]);
+  const move = useCallback(
+    (from: number, to: number) => {
+      // Playback may have gone on since the song was picked up.
+      const live = usePlayerStore.getState();
+      if (live.queue !== queue || live.currentIndex !== currentIndex) return false;
+      return playerService.reorderQueue(currentIndex + 1 + from, currentIndex + 1 + to);
+    },
+    [queue, currentIndex]
+  );
   const played = queue.slice(0, Math.max(0, currentIndex));
 
   const saveQueue = () => {
@@ -176,26 +185,30 @@ export function QueueScreen() {
 
   return (
     <Screen light>
-      <FlatList
-        {...LIST_PACE}
-        data={upcoming}
-        keyExtractor={(track, index) => `${track.id}-${index}`}
-        ListHeaderComponent={header}
+      <ReorderList
+        rows={upcoming}
+        onMove={move}
+        header={header}
         contentContainerStyle={{ paddingBottom: spacing.xxl + insets.bottom }}
-        showsVerticalScrollIndicator={false}
-        renderItem={({ item, index }) => {
+        renderRow={(item, index, grip) => {
           const absoluteIndex = currentIndex + 1 + index;
           return (
             <Pressable
               onPress={() => void playerService.jumpToQueueIndex(absoluteIndex)}
+              onLongPress={grip.lift}
+              delayLongPress={260}
+              onPressOut={grip.release}
               accessibilityRole="button"
+              accessibilityHint="Hold and drag to move it"
               accessibilityLabel={`Play ${item.title} by ${item.artists.map((artist) => artist.name).join(', ')}`}
               style={({ pressed }) => ({
                 flexDirection: 'row',
                 alignItems: 'center',
                 gap: spacing.sm,
                 paddingVertical: 7,
-                opacity: pressed ? 0.68 : 1,
+                borderRadius: 16,
+                backgroundColor: grip.carried ? colors.cardPressed : 'transparent',
+                opacity: pressed && !grip.carried ? 0.68 : 1,
               })}
             >
               <Artwork uri={item.artworkUrl} size={54} radius={10} />
@@ -207,6 +220,15 @@ export function QueueScreen() {
                   {item.artists.map((artist) => artist.name).join(', ')}
                 </Text>
               </View>
+              <Pressable
+                onPressIn={grip.lift}
+                onPressOut={grip.release}
+                unstable_pressDelay={0}
+                accessible={false}
+                style={{ width: 36, height: 44, alignItems: 'center', justifyContent: 'center' }}
+              >
+                <Ionicons name="reorder-two" size={22} color={colors.textMuted} />
+              </Pressable>
               <Pressable
                 onPress={(event) => {
                   event.stopPropagation();
@@ -252,7 +274,7 @@ export function QueueScreen() {
             </Pressable>
           );
         }}
-        ListFooterComponent={
+        footer={
           queue.length === 0 ? (
             <EmptyState
               icon="list-outline"

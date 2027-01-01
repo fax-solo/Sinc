@@ -5,6 +5,7 @@
  */
 import { useProfileStore } from '../../features/profile/profileStore';
 import { useLibraryStore, type LocalPlaylist, type PlaylistShare } from '../library/libraryStore';
+import { isOwnPicture } from '../library/playlistCovers';
 import { useAccountStore } from './accountStore';
 import { onlineJson, OnlineError } from './onlineApi';
 import { useTelemetryStore } from '../telemetry/installLedger';
@@ -17,7 +18,7 @@ export function toShared(playlist: LocalPlaylist, by: string) {
     name: playlist.name,
     description: playlist.description,
     by: by || undefined,
-    cover: playlist.coverArtworkUrl,
+    cover: isOwnPicture(playlist.coverArtworkUrl) ? undefined : playlist.coverArtworkUrl,
     tracks: playlist.tracks.slice(0, MAX_SHARED_TRACKS).map((track): SharedTrack => ({
       id: track.id,
       title: track.title,

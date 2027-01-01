@@ -97,6 +97,8 @@ export interface SincBackupPayload {
   followedArtists: CanonicalArtist[];
   followedAlbums: CanonicalAlbum[];
   playlists: LocalPlaylist[];
+  /** Pictures chosen from the phone, base64, by playlist. */
+  playlistCovers: Record<string, string>;
   recentlyPlayedPlaylistIds: string[];
   playStats: Record<string, PlayStat>;
   skipStats: Record<string, number>;
@@ -303,6 +305,15 @@ export function normalizeCustomAvatar(raw: unknown): BackupCustomAvatar | null {
   };
 }
 
+function normalizeCovers(raw: unknown): Record<string, string> {
+  if (!isRecord(raw)) return {};
+  return Object.fromEntries(
+    Object.entries(raw).filter(
+      (entry): entry is [string, string] => safeKey(entry[0]) && typeof entry[1] === 'string'
+    )
+  );
+}
+
 function normalizeLyrics(raw: unknown): BackupLyrics {
   const source = isRecord(raw) ? raw : {};
   const cache: Record<string, TrackLyrics> = {};
@@ -493,6 +504,7 @@ export function normalizeBackupPayload(raw: unknown): SincBackupPayload | null {
     followedArtists: artistsOf(raw.followedArtists),
     followedAlbums: albumsOf(raw.followedAlbums),
     playlists: playlistsOf(raw.playlists),
+    playlistCovers: normalizeCovers(raw.playlistCovers),
     recentlyPlayedPlaylistIds: pickStringArray(raw.recentlyPlayedPlaylistIds),
     playStats: pickPlayStats(raw.playStats),
     skipStats: pickNumberRecord(raw.skipStats),

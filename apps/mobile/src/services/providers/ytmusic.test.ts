@@ -618,6 +618,33 @@ describe('music clips', () => {
     expect(isMusicClip(nokia, { ...facts, seconds: 265, nearlyStill: true })).toBe(true);
   });
 
+  it('believes the text below a video whose title says nothing', () => {
+    const song = track('Sherine', 'Hobbo Ganna', 290);
+    const facts = { title: 'Sherine - Hobbo Ganna', author: 'Sherine', seconds: 304 };
+    const takes = (about: string, more = {}) => isMusicClip(song, { ...facts, about, ...more });
+    expect(takes('The official "Hobbo Ganna" lyric video is now out.', { moving: true })).toBe(
+      false
+    );
+    expect(takes('Music video by Sherine performing Hobbo Ganna.')).toBe(true);
+    expect(takes('Lyrics: somebody\nDirected by somebody')).toBe(true);
+    expect(takes('كلمات: فلان\nإخراج: فلان')).toBe(true);
+    // Nothing says what it is: only a film of its own length counts.
+    expect(takes('Listen everywhere')).toBe(false);
+    expect(takes('Listen everywhere', { moving: true })).toBe(true);
+    expect(takes('Listen everywhere', { moving: true, seconds: 290 })).toBe(false);
+    const labelled = { title: 'Sherine - Hobbo Ganna (Official Video)' };
+    expect(takes('Watch the lyric video too', labelled)).toBe(true);
+    expect(takes('Music video by Sherine performing it (Lyric Video).', labelled)).toBe(false);
+  });
+
+  it.each(['شيرين - حبه جنة (كلمات)', 'Hobbo Ganna مترجمة', 'Hobbo Ganna (Lyrical Video)'])(
+    'takes no video with its text in it: %s',
+    (title) => {
+      const song = track('Sherine', 'Hobbo Ganna', 290);
+      expect(isMusicClip(song, { title, author: 'Sherine', seconds: 304 })).toBe(false);
+    }
+  );
+
   it('puts the labelled video of this very song first', () => {
     const upload = (videoId: string, title: string): ChannelVideo => ({
       videoId,

@@ -415,6 +415,14 @@ function createBackup(): NativeBackupModule {
     getStorageStats: () => module.getStorageStats(),
     clearDownloadCache: () => module.clearDownloadCache(),
     pickImage: () => (module.pickImage ? module.pickImage() : Promise.resolve(null)),
+    ...(typeof module.pickPlaylistCover === 'function'
+      ? {
+          pickPlaylistCover: () => module.pickPlaylistCover(),
+          readPlaylistCover: (address: string) => module.readPlaylistCover(address),
+          restorePlaylistCover: (base64: string) => module.restorePlaylistCover(base64),
+          keepPlaylistCovers: (addresses: string[]) => module.keepPlaylistCovers(addresses),
+        }
+      : {}),
     getStoragePermissionStatus: () => module.getStoragePermissionStatus(),
     requestStoragePermission: () => module.requestStoragePermission(),
     pickBackupFile: () => module.pickBackupFile(),

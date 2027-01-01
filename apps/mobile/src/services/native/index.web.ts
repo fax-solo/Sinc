@@ -106,6 +106,32 @@ const yt: NativeYtModule = {
   download: unavailable('yt.download'),
 };
 
+/** The browser's own file window; the picture is kept as text with the playlist. */
+function pickPicture(): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.oncancel = () => resolve(null);
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return resolve(null);
+      try {
+        const picture = await createImageBitmap(file);
+        const scale = Math.min(1, 640 / Math.max(picture.width, picture.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(picture.width * scale);
+        canvas.height = Math.round(picture.height * scale);
+        canvas.getContext('2d')?.drawImage(picture, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', 0.85));
+      } catch (error) {
+        reject(error);
+      }
+    };
+    input.click();
+  });
+}
+
 export const nativeBridge: NativeBridge = {
   player: createWebPlayer(),
   http,
@@ -137,6 +163,7 @@ export const nativeBridge: NativeBridge = {
     getStorageStats: unavailable('backup.getStorageStats'),
     clearDownloadCache: unavailable('backup.clearDownloadCache'),
     pickImage: async () => null,
+    pickPlaylistCover: pickPicture,
     getStoragePermissionStatus: unavailable('backup.getStoragePermissionStatus'),
     requestStoragePermission: unavailable('backup.requestStoragePermission'),
     pickBackupFile: unavailable('backup.pickBackupFile'),

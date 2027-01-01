@@ -16,6 +16,7 @@ import { colors, spacing } from '../theme';
 
 import { useLibraryStore } from '../../services/library/libraryStore';
 
+import { tidyPlaylistCovers } from '../../services/library/playlistCovers';
 import { queueTracksForDownload } from '../../services/library/downloadQueue';
 import { selectCurrentTrack } from '../../services/player/playerStore';
 import { playerService } from '../../services/player/PlayerService';
@@ -264,6 +265,14 @@ export function LocalPlaylistScreen({
           }}
         />
         <SheetRow
+          icon="image-outline"
+          label="Change picture"
+          onPress={() => {
+            setActionsOpen(false);
+            navigation.navigate('PlaylistEditor', { playlistId: playlist.id, mode: 'edit' });
+          }}
+        />
+        <SheetRow
           icon="add"
           label="Add songs"
           onPress={() => {
@@ -340,6 +349,7 @@ export function LocalPlaylistScreen({
           // Its link would stay online with nobody able to remove it.
           if (playlist.share) void removeSharedLink(playlist.share).catch(() => undefined);
           deletePlaylist(playlist.id);
+          tidyPlaylistCovers();
           toast('Playlist deleted', 'success');
           navigation.navigate('Main', {
             screen: 'Library',

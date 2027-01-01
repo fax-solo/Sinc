@@ -5,6 +5,11 @@ import { nativeBridge } from '../native';
 import type { BackupStoragePermissionStatus } from '../native/types';
 import { useLibraryStore } from '../library/libraryStore';
 import {
+  readPlaylistCovers,
+  restorePlaylistCovers,
+  tidyPlaylistCovers,
+} from '../library/playlistCovers';
+import {
   deriveDownloadedIds,
   normalizePersistedDownloads,
   useDownloadsStore,
@@ -138,7 +143,8 @@ export function setBackupIncludesHistory(include: boolean): void {
  * persisted user datastore is included explicitly; security/lock keys are not.
  */
 export function buildBackupPayload(
-  customAvatar: BackupCustomAvatar | null = null
+  customAvatar: BackupCustomAvatar | null = null,
+  playlistCovers: Record<string, string> = {}
 ): SincBackupPayload {
   const includeHistory = backupIncludesHistory();
   const library = useLibraryStore.getState();
@@ -167,6 +173,7 @@ export function buildBackupPayload(
     followedArtists: library.followedArtists ?? [],
     followedAlbums: library.followedAlbums ?? [],
     playlists: library.playlists ?? [],
+    playlistCovers,
     recentlyPlayedPlaylistIds: library.recentlyPlayedPlaylistIds ?? [],
     playStats: library.playStats ?? {},
     skipStats: library.skipStats ?? {},
@@ -232,7 +239,10 @@ function errorCodeOf(error: unknown): string | undefined {
 async function writeBackup<T>(
   write: (json: string) => Promise<T>
 ): Promise<{ result: T; payload: SincBackupPayload }> {
-  const payload = buildBackupPayload(await readAvatarForBackup());
+  const payload = buildBackupPayload(
+    await readAvatarForBackup(),
+    await readPlaylistCovers(useLibraryStore.getState().playlists)
+  );
   const downloaded = new Set(payload.downloads.map((record) => record.track.id));
   const lyricsToKeep = [() => true, (id: string) => downloaded.has(id), () => false];
   for (let attempt = 0; ; attempt += 1) {
@@ -521,6 +531,8 @@ export async function restoreFromBackup(
       pausedIds: new Set<string>(),
     });
 
+    const playlists = await restorePlaylistCovers(payload.playlists, payload.playlistCovers);
+
     // 2. Restore library data, rebuilding lookup sets and suppressing the
     // personalization listener so restore does not synthesize new events.
     withPersonalizationSyncSuppressed(() => {
@@ -532,7 +544,7 @@ export async function restoreFromBackup(
         followedArtistIds: new Set(payload.followedArtists.map((a) => a.id)),
         followedAlbums: payload.followedAlbums,
         followedAlbumIds: new Set(payload.followedAlbums.map((a) => a.id)),
-        playlists: payload.playlists,
+        playlists,
         recentlyPlayedPlaylistIds: payload.recentlyPlayedPlaylistIds,
         playStats: payload.playStats,
         skipStats: payload.skipStats,
@@ -544,6 +556,8 @@ export async function restoreFromBackup(
         discoveryPreference: payload.discoveryPreference,
       });
     });
+
+    tidyPlaylistCovers();
 
     // 3. Restore profile + custom avatar file.
     const restoredAvatarUri = await restoreCustomAvatarFromBackup(payload);

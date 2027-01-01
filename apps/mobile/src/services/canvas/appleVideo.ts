@@ -5,7 +5,7 @@
  */
 import type { CanonicalTrack } from '@sinc/shared';
 import { itunes } from '../providers/itunes';
-import { officialVideosAmong, type VideoPicture } from '../providers/ytmusic';
+import { isMusicClip, officialVideosAmong, type VideoPicture } from '../providers/ytmusic';
 
 const PREVIEW_SECONDS = 30;
 const OTHER_STORE = 'FR';
@@ -32,6 +32,7 @@ export async function findAppleVideo(track: CanonicalTrack): Promise<string | nu
     videos
       // A shorter one is a trailer, and has no full preview to repeat.
       .filter((video) => video.seconds >= PREVIEW_SECONDS && isAppleVideo(video.previewUrl))
+      .filter(({ title: name, seconds }) => isMusicClip(track, { title: name, seconds }))
       .map((video) => ({
         videoId: video.previewUrl,
         title: video.title,
