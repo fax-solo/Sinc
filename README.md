@@ -33,8 +33,8 @@
   <tr>
     <td align="center"><img src="docs/screenshots/lyrics.webp" alt="Lyrics of Amazing Grace lighting up word by word" /><br /><sub><b>Lyrics</b></sub></td>
     <td align="center"><img src="docs/screenshots/artist.webp" alt="Artist page with Spotify and YouTube Music audience numbers and the newest release" /><br /><sub><b>Artist</b></sub></td>
-    <td align="center"><img src="docs/screenshots/song-menu.webp" alt="Song menu with play next, download, Canvas and share" /><br /><sub><b>Song menu</b></sub></td>
-    <td align="center"><img src="docs/screenshots/appearance.webp" alt="Appearance settings with theme, accent color, effects and Canvas quality" /><br /><sub><b>Appearance</b></sub></td>
+    <td align="center"><img src="docs/screenshots/queue.webp" alt="Queue with a song being dragged to an earlier place" /><br /><sub><b>Queue</b></sub></td>
+    <td align="center"><img src="docs/screenshots/crossfade.webp" alt="Crossfade settings with a picture of two songs blending, the length and three styles" /><br /><sub><b>Crossfade</b></sub></td>
   </tr>
 </table>
 
@@ -42,8 +42,9 @@
 
 ### Find
 
-- **Search that puts the popular original first**, ahead of covers and remixes, and
-  copes with typos. Your own library is searched too.
+- **Search that understands how you type.** The popular original comes before covers and
+  remixes, also with typos, split words or extras like "lyrics" and "official video". Arabic
+  typed with numbers works too ("nour el 3en"). Your own library is searched as well.
 - **Artist pages** with top songs, albums, singles, videos, similar artists and audience
   numbers from Spotify, YouTube Music and Deezer, each under its own name.
 - **Mixes made on your phone** from what you play, skip and like. Choose how familiar or
@@ -54,8 +55,13 @@
 
 - **Lyrics, word by word** where they exist, otherwise line by line or as plain text.
   Tap a line to jump there, adjust the timing, or import your own TTML or LRC file.
-- **Canvas**: a short silent loop from the song's video, or the album's moving cover. Pick
-  another video or moment when you like a different one better.
+- **Canvas**: a short silent loop from the official music video, or the album's moving cover
+  when there is none. Sinc skips videos that say they only show lyrics. Pick another video or
+  moment when you like a different one better.
+- **A queue you can arrange.** Songs you add play next, in the order you added them. Hold a
+  song and drag it to where you want it.
+- **Crossfade** blends the end of one song into the next, for 1 to 12 seconds in three styles.
+  Switch it on or off from the mini player, and leave albums as they are if you like.
 - **Plays in the background** with controls in the notification and on the lock screen.
   Similar songs can carry on when the queue ends.
 - **Dark and light themes**, six accent colors, and lighter effects on entry-level phones.
@@ -65,9 +71,13 @@
 - **Real audio files** in `Music/Sinc`, `Downloads/Sinc` or `Documents/Sinc`, with title,
   artist, album and cover inside. Any other music player can open them.
 - **Lyrics and Canvas are saved with the song**, so they work offline.
+- **Verify all songs** goes through your downloads, looks again for missing lyrics and
+  Canvases, and repairs the song info that other players read.
+- **Playlists with your own picture**, from your phone or from one of the songs.
 - **Up to six downloads at once**, with pause, resume and retry. Sinc compares a download
   with the song you asked for and tells you when it could not be sure.
-- **Backups** of your library, likes, playlists and settings that restore on a new phone.
+- **Backups** of your library, likes, playlists with their pictures, and settings that restore
+  on a new phone.
 
 ### Share and sync (optional)
 
@@ -83,8 +93,9 @@
 2. Open it. Android may ask you to allow installs from your browser or file manager first.
 3. Start Sinc, pick a few favorites, and play.
 
-Sinc is made for Android 8.0 and newer. It is not on Google Play; the app tells you about new
-versions, checks the download and hands it to Android's installer.
+Sinc is made for Android 8.0 and newer. It is not on Google Play. The app looks for a new version
+about once a day, also while it is closed, and can tell you with a notification. The update
+downloads in the background, continues where it stopped, and is checked before Android installs it.
 
 > [!TIP]
 > Some phones stop apps in the background to save battery. If long downloads stop, allow Sinc
@@ -98,6 +109,7 @@ they see its requests like those of any other app.
 | What                                                                   | Where it goes                                               |
 | ---------------------------------------------------------------------- | ----------------------------------------------------------- |
 | Listening history, taste, searches in the app, downloads               | Stay on your phone. History is in backups if you allow it   |
+| Playlist pictures from your phone                                      | Stay on your phone and in its backups                       |
 | Playlists, likes, follows, profile, settings                           | Online only with an account                                 |
 | Playlists you share                                                    | Online, visible to anyone with the link                     |
 | Random install id, app version, phone model, Android version, username | Sent to the developer when the app is opened. **Always on** |
